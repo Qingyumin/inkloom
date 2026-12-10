@@ -1,8 +1,8 @@
-import { createElement, FolderTree, Hash, Star, ListTree, Network, Table2, Calendar, Search, CircleDot, ArrowUp, ArrowDown, Pin, Eye, EyeOff, ArrowLeft, RotateCcw, PanelsTopLeft, Bell, X, PencilRuler, BookOpen, Sparkles, ChevronRight, Download } from 'lucide';
+import { createElement, FolderTree, Hash, Star, ListTree, Network, Table2, Calendar, Search, CircleDot, ArrowUp, ArrowDown, Pin, Eye, EyeOff, ArrowLeft, RotateCcw, PanelsTopLeft, Bell, X, PencilRuler, BookOpen, Sparkles, ChevronRight, Download, ShieldCheck } from 'lucide';
 import { PluginHost } from '../../core/plugin-host.mjs';
 import { createPluginTemplatePackage, installPluginPackage, rollbackPluginPackage, removePluginPackage, normalizePluginRegistryState, defaultExtensionCatalog } from '../../core/plugin-package.mjs';
+import { computeSlidingCapsuleMetrics, reorderListById, resolveDropRelativePosition, computeFlipDeltas } from '../../core/sidebar-micro-interactions.mjs';
 import unlinkedManifest from '../../plugins/unlinked-notes/manifest.json';
-import { activate as activateUnlinked } from '../../plugins/unlinked-notes/main.js';
 import { shortcutFromEvent } from '../../vendor/inklet/core/shortcuts.mjs';
 import { sandboxedActivation } from './sandboxed-plugin.js';
 import noteViewsManifest from '../../plugins/note-views/manifest.json';
@@ -56,7 +56,7 @@ export async function mountWorkbench(options) {
   const specialTools = element('details', 'special-tools-menu'); specialTools.id = 'special-tools-menu';
   const specialTrigger = element('summary', 'icon-button'); specialTrigger.title = '导入与库管理'; specialTrigger.setAttribute('aria-label', '导入与库管理'); specialTrigger.dataset.iconTone = 'amber'; specialTrigger.append(createElement(Download, { width: 14, height: 14, 'aria-hidden': 'true' }));
   const specialItems = element('div', 'special-tools-items');
-  for (const [action, label, icon] of [['vault-archive', '全库便携归档 (.zip)', Download], ['onenote-import', 'OneNote 迁入', Download], ['vault-manage', '知识库管理', FolderTree]]) {
+  for (const [action, label, icon] of [['web-clipper', '网页剪藏净化入库', BookOpen], ['onenote-import', 'OneNote 迁入', Download], ['open-vault-doctor-hub', '守护与体检中心', ShieldCheck], ['release-upgrader', '版本验签与差分升级', ShieldCheck], ['vault-manage', '知识库管理', FolderTree]]) {
     const item = tool(icon, label, () => { specialTools.open = false; }); item.dataset.action = action;
     item.append(element('span', '', label)); specialItems.append(item);
   }
@@ -81,7 +81,7 @@ export async function mountWorkbench(options) {
   let savedSourceScrollTop = 0; let savedRichScrollTop = 0;
   let packageStatusText = '支持离线 .inkloom-plugin.json 扩展包校验安装、版本升级备份与一键回退（沙箱隔离运行）';
   let packageDraftJson = '';
-  const reminders = element('aside', 'home-reminders'); reminders.setAttribute('aria-live', 'polite'); document.querySelector('#app').append(reminders);
+  const reminders = element('aside', 'home-reminders'); reminders.id = 'home-reminders'; reminders.setAttribute('aria-label', '任务与温习提醒'); reminders.setAttribute('aria-live', 'polite'); document.querySelector('#app').append(reminders);
   const flyout = element('aside', 'activity-flyout-popover'); flyout.id = 'activity-flyout-popover'; flyout.hidden = true; flyout.setAttribute('aria-label', '二级功能直达菜单'); document.querySelector('#app').append(flyout);
   let flyoutShowTimer = null; let flyoutHideTimer = null;
   const activityFlyoutMenus = {
@@ -105,7 +105,7 @@ export async function mountWorkbench(options) {
         ['温习与守护', [
           ['flashcards', '闪卡温习', '到期闪卡温习与一键提炼闪卡'],
           ['skills', '常用方法卡', '从笔记提炼可复用的方法模板'],
-          ['doctor', '格式与断链体检', '检查并修复断链与属性格式'],
+          ['doctor', '守护与体检中心', 'YAML规范、附件管家、内嵌修复、替换与归档'],
           ['snapshot', '历史快照', '保存全库快照并支持无损回退'],
           ['sync', '文件夹同步', '与本地备份目录双向增量比对'],
           ['config', '模型连接', '配置本地小模型或在线接口'],
@@ -140,6 +140,22 @@ export async function mountWorkbench(options) {
         ['月度与季度规划', [
           ['periodic:monthly', '本月复盘手记 (Monthly)', '按自然月汇总知识沉淀与待推进重点'],
           ['periodic:quarterly', '本季规划手记 (Quarterly)', '按季度梳理北极星目标与路线复盘'],
+        ]],
+      ],
+    },
+    'note-views:database-view': {
+      title: '笔记视图 · 多维数据库与看板直达',
+      event: 'inkloom:database-switch-view',
+      groups: [
+        ['核心视图模式', [
+          ['table', '属性全表 (Table)', '多列 YAML 属性与派生公式实时编辑'],
+          ['board', '状态看板 (Board)', '按状态泳道拖拽笔记推进项目进度'],
+        ]],
+        ['预设与多维聚合', [
+          ['preset:active-projects', '进行中项目 (Projects)', '按项目分组查看任务进度与待办聚焦'],
+          ['preset:reading-sources', '待读文献 (Sources)', '按作者与阅读状态梳理研究文献'],
+          ['group:folder', '目录归档矩阵 (Folders)', '按知识库文件夹分组盘点全库笔记'],
+          ['sort:date', '时间序脉络 (Timeline)', '按最近记录日期倒序检视笔记脉络'],
         ]],
       ],
     },
@@ -208,7 +224,12 @@ export async function mountWorkbench(options) {
     queryAi: (query, runtime) => options.queryAi(query, runtime), aiConfig: (action, payload) => options.aiConfig(action, payload), aiComplete: (payload, runtime) => options.aiComplete(payload, runtime),
     createNote: (title, values) => options.createNote(title, values),
     activeDocument: () => options.activeDocument(), updateActiveDocument: (id, revision, source) => options.updateActiveDocument(id, revision, source), saveActiveDocument: id => options.saveActiveDocument(id),
-    navigate: target => { closeView(false); return options.navigate(target); },
+    navigate: async target => {
+      closeView(false);
+      const res = await options.navigate(target);
+      scheduleRender();
+      return res;
+    },
     notify: note => { if (reminders.children.length >= 3) reminders.firstElementChild.remove(); const reminder = element('div', 'home-reminder'); reminder.append(createElement(Bell, { width: 16, height: 16 })); const open = element('button', '', note.title); open.type = 'button'; open.onclick = () => { reminder.remove(); closeView(); options.open(note.noteId).catch(options.failure); }; reminder.append(open, tool(X, '关闭任务提醒', () => reminder.remove())); reminders.append(reminder); },
     getSettings: id => options.settings().pluginSettings?.[id] || {},
     setSetting: (id, key, value) => options.changeSettings({ pluginSettings: { ...options.settings().pluginSettings, [id]: { ...options.settings().pluginSettings?.[id], [key]: value } } }),
@@ -267,6 +288,53 @@ export async function mountWorkbench(options) {
     const values = new Set(options.settings()[key] || []); if (enabled) values.add(id); else values.delete(id);
     options.changeSettings({ [key]: [...values] }); scheduleRender();
   }
+  const activityCapsule = element('span', 'sliding-active-capsule');
+  activityCapsule.id = 'activity-rail-active-capsule';
+  activityCapsule.setAttribute('aria-hidden', 'true');
+  activityCapsule.dataset.visible = 'false';
+  let draggingActivityId = '';
+  let pendingFlipRects = null;
+  function syncActivityCapsule() {
+    const activeBtn = entries.querySelector('.activity-button[aria-pressed="true"]');
+    const metrics = computeSlidingCapsuleMetrics(
+      entries.getBoundingClientRect(),
+      activeBtn?.getBoundingClientRect() || null,
+      { scrollLeft: entries.scrollLeft, scrollTop: entries.scrollTop },
+    );
+    activityCapsule.dataset.visible = String(metrics.visible);
+    activityCapsule.dataset.tx = String(metrics.tx);
+    activityCapsule.dataset.ty = String(metrics.ty);
+    if (metrics.visible) {
+      activityCapsule.style.width = `${metrics.width}px`;
+      activityCapsule.style.height = `${metrics.height}px`;
+      activityCapsule.style.transform = metrics.transform;
+    }
+  }
+  function captureActivityRects() {
+    const map = new Map();
+    for (const btn of entries.querySelectorAll('.activity-button[data-activity-id]')) {
+      map.set(btn.dataset.activityId, btn.getBoundingClientRect());
+    }
+    return map;
+  }
+  function playActivityFlip(beforeRects) {
+    if (!beforeRects?.size) return;
+    const afterRects = captureActivityRects();
+    const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches;
+    const deltas = computeFlipDeltas(beforeRects, afterRects, { reducedMotion });
+    entries.dataset.lastFlipCount = String(deltas.length);
+    for (const delta of deltas) {
+      const btn = entries.querySelector(`.activity-button[data-activity-id="${CSS.escape(delta.id)}"]`);
+      if (!btn) continue;
+      btn.style.transition = 'none';
+      btn.style.transform = delta.invertTransform;
+      void btn.offsetHeight;
+      requestAnimationFrame(() => {
+        btn.style.transition = '';
+        btn.style.transform = delta.playTransform;
+      });
+    }
+  }
   function render() {
     renderQueued = false;
     const settings = options.settings(); rail.dataset.labels = settings.activityLabels ? 'true' : 'false';
@@ -274,20 +342,78 @@ export async function mountWorkbench(options) {
     document.documentElement.dataset.textNavigation = settings.textNavigation ? 'true' : 'false';
     const focusId = document.activeElement?.dataset.activityId;
     const order = viewsInOrder(); const hidden = new Set(settings.activityHidden || []);
-    entries.replaceChildren();
+    const flipSnapshot = pendingFlipRects;
+    pendingFlipRects = null;
+    entries.replaceChildren(activityCapsule);
     for (const view of order.filter(view => !hidden.has(view.id))) {
-      const active = selected === view.id || (!selected && options.activeView() === view.target);
+      const activeTarget = options.activeView();
+      const fallbackWriteVault = activeTarget === 'write' && view.id === 'core-navigation:vault-view';
+      const active = selected === view.id || (!selected && (activeTarget === view.target || fallbackWriteVault));
       const button = tool(icons[view.icon] || CircleDot, view.name, () => { hideFlyoutImmediate(); host.openView(view.id).catch(options.failure); });
       if (view.target === 'graph') button.id = 'global-graph-button';
       if (view.target === 'database') button.id = 'database-button';
       if (view.target === 'search') button.id = 'quick-switcher-trigger';
       button.classList.add('activity-button'); button.dataset.activityId = view.id; button.setAttribute('aria-pressed', String(active));
+      button.dataset.reorderItem = 'true';
+      button.draggable = true;
       button.dataset.iconTone = iconTones[view.name] || 'teal';
+      button.addEventListener('dragstart', event => {
+        draggingActivityId = view.id;
+        button.classList.add('is-reorder-dragging');
+        event.dataTransfer?.setData('application/x-inkloom-activity-id', view.id);
+        if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
+      });
+      button.addEventListener('dragend', () => {
+        draggingActivityId = '';
+        button.classList.remove('is-reorder-dragging');
+        for (const peer of entries.querySelectorAll('.activity-button')) {
+          peer.classList.remove('is-drop-before', 'is-drop-after');
+        }
+      });
+      button.addEventListener('dragover', event => {
+        const fromId = draggingActivityId || event.dataTransfer?.getData('application/x-inkloom-activity-id') || '';
+        if (!fromId || fromId === view.id) return;
+        event.preventDefault();
+        const pos = resolveDropRelativePosition(button.getBoundingClientRect(), event, 'vertical');
+        button.classList.toggle('is-drop-before', pos === 'before');
+        button.classList.toggle('is-drop-after', pos === 'after');
+      });
+      button.addEventListener('dragleave', () => {
+        button.classList.remove('is-drop-before', 'is-drop-after');
+      });
+      button.addEventListener('drop', event => {
+        event.preventDefault();
+        button.classList.remove('is-drop-before', 'is-drop-after');
+        const fromId = draggingActivityId || event.dataTransfer?.getData('application/x-inkloom-activity-id') || '';
+        draggingActivityId = '';
+        if (!fromId || fromId === view.id) return;
+        const pos = resolveDropRelativePosition(button.getBoundingClientRect(), event, 'vertical');
+        const currentIds = order.map(item => item.id);
+        const nextIds = reorderListById(currentIds, fromId, view.id, pos);
+        pendingFlipRects = captureActivityRects();
+        options.changeSettings({ activityOrder: nextIds });
+        scheduleRender();
+      });
+      if (['vault', 'tags', 'starred', 'outline'].includes(view.target)) {
+        button.addEventListener('mouseenter', () => {
+          if (document.body.classList.contains('hide-sidebar') && window.__inkloomOpenQuickPeekDrawer) {
+            window.__inkloomOpenQuickPeekDrawer(view.target, button.getBoundingClientRect());
+          }
+        });
+        button.addEventListener('mouseleave', () => {
+          window.__inkloomScheduleHideQuickPeekDrawer?.();
+        });
+      }
       if (activityFlyoutMenus[view.id]) {
         button.classList.add('has-flyout');
+        button.addEventListener('pointerdown', () => hideFlyoutImmediate());
         button.addEventListener('mouseenter', () => {
+          if (selected === view.id && !stage.hidden) return;
           clearTimeout(flyoutShowTimer);
-          flyoutShowTimer = setTimeout(() => openFlyoutForButton(view.id, button), 260);
+          flyoutShowTimer = setTimeout(() => {
+            if (!button.matches(':hover') || (selected === view.id && !stage.hidden)) return;
+            openFlyoutForButton(view.id, button);
+          }, 260);
         });
         button.addEventListener('mouseleave', () => scheduleHideFlyout());
         button.addEventListener('contextmenu', event => {
@@ -299,9 +425,12 @@ export async function mountWorkbench(options) {
       if (settings.activityPinned?.includes(view.id)) button.classList.add('pinned');
       entries.append(button);
     }
-    if (!entries.querySelector('[tabindex="0"]')) entries.firstElementChild?.setAttribute('tabindex', '0');
-    if (focusId) [...entries.children].find(button => button.dataset.activityId === focusId)?.focus();
+    if (!entries.querySelector('[tabindex="0"]')) entries.querySelector('.activity-button')?.setAttribute('tabindex', '0');
+    if (focusId) [...entries.querySelectorAll('.activity-button')].find(button => button.dataset.activityId === focusId)?.focus();
     options.decorateIcons?.();
+    if (flipSnapshot) playActivityFlip(flipSnapshot);
+    syncActivityCapsule();
+    requestAnimationFrame(syncActivityCapsule);
     if (selected && !host.views.has(selected)) closeView();
     if (selected) {
       const activeDoc = options.activeDocument?.();
@@ -556,7 +685,7 @@ export async function mountWorkbench(options) {
 
   entries.addEventListener('keydown', event => {
     if (!['ArrowUp', 'ArrowDown', 'Home', 'End'].includes(event.key)) return;
-    event.preventDefault(); const buttons = [...entries.children]; const index = buttons.indexOf(document.activeElement);
+    event.preventDefault(); const buttons = [...entries.querySelectorAll('.activity-button')]; const index = buttons.indexOf(document.activeElement);
     const next = event.key === 'Home' ? 0 : event.key === 'End' ? buttons.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
     buttons[next]?.focus();
   }, { signal });
@@ -572,7 +701,7 @@ export async function mountWorkbench(options) {
       api.registerView({ id: target + '-view', target, name, icon, order: order * 10, location: 'activity', run: () => api.navigate(target) });
     }
   }, { trusted: true, essential: true });
-  host.register(unlinkedManifest, activateUnlinked, { trusted: true });
+  host.register(unlinkedManifest, async api => { const { activate } = await import('../../plugins/unlinked-notes/main.js'); return activate(api); }, { trusted: true });
   host.register(noteViewsManifest, async api => { const { activate } = await import('../../plugins/note-views/main.js'); return activate(api); }, { trusted: true });
   host.register(graphManifest, async api => { const { activate } = await import('../../plugins/knowledge-graph/main.js'); return activate(api); }, { trusted: true });
   host.register(homeManifest, async api => { const { activate } = await import('../../plugins/workspace-home/main.js'); return activate(api); }, { trusted: true });

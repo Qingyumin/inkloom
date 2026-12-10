@@ -112,13 +112,20 @@ export class PluginHost {
       queryAi: (options, runtime) => { if (!plugin.trusted) return Promise.reject(new Error('AI context queries require a trusted plugin')); return readTask('vault.read', 'queryAi', options, runtime); },
       aiConfig: (action = 'get', payload = {}) => {
         requirePermission('settings');
-        if (!plugin.trusted || !['get', 'save', 'local-status', 'local-start', 'local-stop', 'scan-raw', 'list-reading-docs', 'read-raw', 'import-raw', 'reveal-raw'].includes(action)) return Promise.reject(new Error('AI configuration requires a trusted plugin'));
+        if (!plugin.trusted || !['get', 'save', 'local-status', 'local-start', 'local-select', 'local-download', 'local-cancel-download', 'local-stop', 'scan-raw', 'list-reading-docs', 'read-raw', 'import-raw', 'reveal-raw', 'scan-assets', 'read-asset', 'save-asset', 'delete-assets', 'ocr-status', 'ocr-recognize', 'embed-status', 'embed-batch', 'vector-sqlite-status', 'vector-sqlite-read', 'vector-sqlite-write', 'mcp-sync-policy', 'mcp-read-audit', 'mcp-client-status', 'mcp-write-client-config', 'mcp-rollback-client-config', 'mcp-probe-runtime', 'kiwi-delete-generated', 'anki-delete-imported-note', 'anki-active-note-meta'].includes(action)) return Promise.reject(new Error('AI configuration requires a trusted plugin'));
         return Promise.resolve().then(() => this.hooks.aiConfig?.(action, structuredClone(payload)));
       },
       aiComplete: (payload = {}, runtime = {}) => {
         requirePermission('vault.read');
         if (!plugin.trusted) return Promise.reject(new Error('AI completion requires a trusted plugin'));
-        return readTask('vault.read', 'aiComplete', payload, runtime);
+        const onToken = typeof runtime?.onToken === 'function'
+          ? runtime.onToken
+          : typeof payload?.onToken === 'function'
+            ? payload.onToken
+            : undefined;
+        const cleanPayload = { ...(payload || {}) };
+        delete cleanPayload.onToken;
+        return readTask('vault.read', 'aiComplete', structuredClone(cleanPayload), { ...(runtime || {}), onToken });
       },
       activeDocument: () => { requirePermission('vault.read'); if (!plugin.trusted) throw new Error('Active document access requires a trusted plugin'); return structuredClone(this.hooks.activeDocument?.() || null); },
       updateActiveDocument: (noteId, revision, source) => {

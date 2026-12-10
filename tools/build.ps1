@@ -1,4 +1,9 @@
-param([string]$ReleaseName = 'Inkloom-3.1.0', [string]$ProjectRoot)
+param(
+    [string]$ReleaseName = 'Inkloom-6.6.0',
+    [string]$ProjectRoot,
+    [string]$SignPfxPath = '',
+    [string]$SignCertThumbprint = ''
+)
 $ErrorActionPreference = 'Stop'
 trap { Write-Output ($_ | Out-String); exit 1 }
 
@@ -46,11 +51,36 @@ Copy-Item "$root\shared-source-lock.json" $release -Force
 if (Test-Path "$root\docs") { Copy-Item "$root\docs" $release -Recurse -Force }
 
 $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319\csc.exe'
+$fxDir = Join-Path $env:WINDIR 'Microsoft.NET\Framework64\v4.0.30319'
+$winMetadataDir = Join-Path $env:WINDIR 'System32\WinMetadata'
 Add-Type -AssemblyName System.Speech
 $speechReference = [System.Speech.Synthesis.SpeechSynthesizer].Assembly.Location
-& $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /win32icon:"$release\Inkloom.ico" /reference:$speechReference /reference:System.Security.dll /reference:System.Web.Extensions.dll /reference:System.Web.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:"$release\Microsoft.Web.WebView2.Core.dll" /reference:"$release\Microsoft.Web.WebView2.WinForms.dll" /out:"$release\Inkloom.exe" "$inklet\native\FileStore.cs" "$inklet\native\WorkspaceStore.cs" "$inklet\native\OpenHistory.cs" "$inklet\native\RuntimeDiagnostics.cs" "$inklet\native\ShellIntegration.cs" "$inklet\native\ExportService.cs" "$inklet\native\ResourcePack.cs" "$root\native\VaultStore.cs" "$root\native\SpeechService.cs" "$root\native\InkloomApp.cs"
+& $compiler /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ /win32icon:"$release\Inkloom.ico" /reference:$speechReference /reference:"$fxDir\System.Runtime.dll" /reference:"$fxDir\System.Runtime.WindowsRuntime.dll" /reference:"$fxDir\System.Runtime.InteropServices.WindowsRuntime.dll" /reference:"$winMetadataDir\Windows.Foundation.winmd" /reference:"$winMetadataDir\Windows.Storage.winmd" /reference:"$winMetadataDir\Windows.Graphics.winmd" /reference:"$winMetadataDir\Windows.Media.winmd" /reference:"$winMetadataDir\Windows.Globalization.winmd" /reference:"$winMetadataDir\Windows.Data.winmd" /reference:System.Security.dll /reference:System.Web.Extensions.dll /reference:System.Web.dll /reference:System.Windows.Forms.dll /reference:System.Drawing.dll /reference:System.IO.Compression.dll /reference:System.IO.Compression.FileSystem.dll /reference:"$release\Microsoft.Web.WebView2.Core.dll" /reference:"$release\Microsoft.Web.WebView2.WinForms.dll" /out:"$release\Inkloom.exe" "$inklet\native\FileStore.cs" "$inklet\native\WorkspaceStore.cs" "$inklet\native\OpenHistory.cs" "$inklet\native\RuntimeDiagnostics.cs" "$inklet\native\ShellIntegration.cs" "$inklet\native\ExportService.cs" "$inklet\native\ResourcePack.cs" "$root\native\VaultStore.cs" "$root\native\SpeechService.cs" "$root\native\NativeOcrService.cs" "$root\native\InkloomApp.cs"
 if ($LASTEXITCODE -ne 0) { throw 'Windows executable build failed.' }
 Write-Output 'INKLOOM_NATIVE_BUILD_OK'
+
+$exePath = Join-Path $release 'Inkloom.exe'
+if ($SignPfxPath -and (Test-Path $SignPfxPath)) {
+    $cert = Get-PfxCertificate -FilePath $SignPfxPath
+    [void](Set-AuthenticodeSignature -FilePath $exePath -Certificate $cert -HashAlgorithm SHA256)
+} elseif ($SignCertThumbprint) {
+    $cert = Get-ChildItem Cert:\CurrentUser\My | Where-Object { $_.Thumbprint -eq $SignCertThumbprint } | Select-Object -First 1
+    if (-not $cert) { throw ("Signing certificate thumbprint not found in CurrentUser\\My: " + $SignCertThumbprint) }
+    [void](Set-AuthenticodeSignature -FilePath $exePath -Certificate $cert -HashAlgorithm SHA256)
+}
+
+$sig = Get-AuthenticodeSignature -FilePath $exePath
+$authMeta = [ordered]@{
+    authenticodeStatus = [string]$sig.Status
+    hasCertificate = ($null -ne $sig.SignerCertificate)
+    subject = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Subject } else { '' }
+    issuer = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Issuer } else { '' }
+    thumbprint = if ($sig.SignerCertificate) { [string]$sig.SignerCertificate.Thumbprint } else { '' }
+    notAfter = if ($sig.SignerCertificate) { $sig.SignerCertificate.NotAfter.ToUniversalTime().ToString('o') } else { '' }
+} | ConvertTo-Json -Compress
+
+& $node "$root\tools\generate-release-manifest.mjs" --release-dir $release --version $metadata.version --release-name $ReleaseName --authenticode-json $authMeta
+if ($LASTEXITCODE -ne 0) { throw "Release manifest generation failed: $LASTEXITCODE" }
 
 $archive = Join-Path (Join-Path $root 'release') ($ReleaseName + '-Windows-x64.zip')
 if (Test-Path $archive) { Remove-Item $archive -Force }

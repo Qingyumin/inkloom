@@ -21,7 +21,7 @@ export function sandboxedActivation(source) {
       if (message.type === 'callback-result') {
         const callback = callbacks.get(message.id); if (!callback) return;
         callbacks.delete(message.id); clearTimeout(callback.timer);
-        if (message.error) callback.reject(new Error(String(message.error))); else callback.resolve(message.result);
+        if (message.error) { const err = new Error(String(message.error)); if (message.errorName) err.name = String(message.errorName); callback.reject(err); } else callback.resolve(message.result);
         return;
       }
       if (message.type === 'ready') { clearTimeout(timeout); complete(); return; }
@@ -46,7 +46,7 @@ export function sandboxedActivation(source) {
         if (!Object.hasOwn(methods, message.method)) throw new Error('Unknown sandbox API');
         const result = await methods[message.method](...message.args);
         frame.contentWindow?.postMessage({ token, type: 'reply', id: message.id, result }, '*');
-      } catch (error) { frame.contentWindow?.postMessage({ token, type: 'reply', id: message.id, error: error.message }, '*'); }
+      } catch (error) { frame.contentWindow?.postMessage({ token, type: 'reply', id: message.id, error: error.message, errorName: error?.name }, '*'); }
     };
     window.addEventListener('message', receive);
     api.own(() => {
@@ -62,13 +62,13 @@ export function sandboxedActivation(source) {
         if (event.source !== parent || event.data?.token !== token) return;
         if (event.data.type === 'callback') {
           try { const handler = handlers.get(event.data.callbackId); if (!handler) throw new Error('Callback unavailable'); const result = await handler(...event.data.args); parent.postMessage({token, type:'callback-result', id:event.data.id, result}, '*'); }
-          catch (error) { parent.postMessage({token, type:'callback-result', id:event.data.id, error:error.message}, '*'); }
+          catch (error) { parent.postMessage({token, type:'callback-result', id:event.data.id, error:error.message, errorName:error?.name}, '*'); }
           return;
         }
         if (event.data.type !== 'reply') return;
         const request = pending.get(event.data.id); if (!request) return; pending.delete(event.data.id);
         clearTimeout(request.timer);
-        if (event.data.error) request.reject(new Error(event.data.error)); else request.resolve(event.data.result);
+        if (event.data.error) { const err = new Error(event.data.error); if (event.data.errorName) err.name = String(event.data.errorName); request.reject(err); } else request.resolve(event.data.result);
       });
       const call = (method, args) => new Promise((resolve,reject) => { const id = ++sequence; const timer = setTimeout(() => { pending.delete(id); reject(new Error('Host request timed out')); }, 5000); pending.set(id, {resolve,reject,timer}); parent.postMessage({token,type:'call',id,method,args}, '*'); });
       const api = Object.fromEntries(['query','read','write','request','execute','registerView','updateView','showView','open','registerSetting','getSetting','setSetting'].map(method => [method, (...args) => call(method,args)]));

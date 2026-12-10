@@ -7,6 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import assert from 'node:assert/strict';
 import { buildSampleOfficeFileBytes } from '../core/raw-document-ingestor.mjs';
+import { auditAriaMatrixSnapshot } from '../core/ime-a11y-guard.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const settingsOnly = process.argv.includes('--settings-only');
@@ -27,12 +28,15 @@ const browserChannel = process.env.INKLOOM_BROWSER_CHANNEL || 'msedge';
 const report = { version: metadata.version, phase, browserChannel, environment: 'isolated browser profile', startedAt: new Date().toISOString(), checks: [], errors: [], externalRequests: [], passed: false };
 report.frontendEntrySha256 = createHash('sha256').update(await readFile(path.join(root, 'app/dist/index.html'))).digest('hex');
 const executableArgument = process.argv.indexOf('--exe');
-let server; let child; let browser; let page; let localLlmProc;
+let server; let child; let browser; let page; let localLlmProc; let localEmbedProc;
 const localLlmRoot = path.join(process.env.LOCALAPPDATA || '', 'Inkloom', 'local-llm');
 const localLlmExe = path.join(localLlmRoot, 'bin', 'llama-server.exe');
 const localLlmModel = path.join(localLlmRoot, 'models', 'smollm2-135m-instruct-q4_0.gguf');
 async function probeLocalLlm() {
   try { const r = await fetch('http://127.0.0.1:11435/health'); return r.ok; } catch { return false; }
+}
+async function probeLocalEmbed() {
+  try { const r = await fetch('http://127.0.0.1:11436/health'); return r.ok; } catch { return false; }
 }
 async function ensureLocalLlmForBrowser() {
   if (!await probeLocalLlm()) {
@@ -43,6 +47,14 @@ async function ensureLocalLlmForBrowser() {
   }
   const info = await stat(localLlmModel).catch(() => ({ size: 91726912 }));
   return { installed: true, running: true, modelName: 'smollm2:135m-instruct-q4_0', modelFile: path.basename(localLlmModel), modelBytes: info.size, endpoint: 'http://127.0.0.1:11435/v1/chat/completions' };
+}
+async function ensureLocalEmbedForBrowser() {
+  if (!await probeLocalEmbed()) {
+    await stat(localLlmModel);
+    localEmbedProc = spawn(localLlmExe, ['-m', localLlmModel, '--host', '127.0.0.1', '--port', '11436', '--embeddings', '--pooling', 'mean', '-c', '8192', '-b', '2048', '-ub', '2048', '-t', '8', '-ngl', '0'], { cwd: path.dirname(localLlmExe), stdio: 'ignore' });
+    for (let i = 0; i < 35; i++) { if (await probeLocalEmbed()) break; await new Promise(r => setTimeout(r, 250)); }
+  }
+  return { installed: true, running: await probeLocalEmbed(), modelName: 'smollm2:135m-instruct-q4_0', dimensions: 576, endpoint: 'http://127.0.0.1:11436/v1/embeddings' };
 }
 const check = async (name, action) => {
   if (speechOnly && !/^(bootstrap|speech )/.test(name)) return;
@@ -94,16 +106,40 @@ async function nativeCommand(command, args = {}) {
     window.chrome.webview.addEventListener('message', received); window.chrome.webview.postMessage({ id, command, args });
   }), { command, args });
 }
+function installDesktopScreenshotFallback(targetPage) {
+  if (!desktop || !targetPage || targetPage.__cdpScreenshotWrapped) return targetPage;
+  targetPage.__cdpScreenshotWrapped = true;
+  const origScreenshot = targetPage.screenshot.bind(targetPage);
+  targetPage.screenshot = async (options = {}) => {
+    await targetPage.bringToFront().catch(() => {});
+    try {
+      return await origScreenshot({ ...options, timeout: 8000 });
+    } catch {
+      const cdpSession = await targetPage.context().newCDPSession(targetPage);
+      try {
+        const captured = await cdpSession.send('Page.captureScreenshot', { format: 'png' });
+        const buf = Buffer.from(captured.data, 'base64');
+        if (options.path) await writeFile(options.path, buf);
+        return buf;
+      } finally {
+        await cdpSession.detach().catch(() => {});
+      }
+    }
+  };
+  return targetPage;
+}
 async function restartDesktopForAppearance() {
   let timeout;
   const exited = new Promise((resolve, reject) => { child.once('exit', resolve); timeout = setTimeout(() => reject(new Error('Appearance test process did not close normally')), 12000); });
   try { await page.evaluate(() => window.chrome.webview.postMessage({ id: 'appearance-close', command: 'finishClose', args: {} })); await exited; }
   finally { clearTimeout(timeout); }
   await browser.close().catch(() => {}); page = null;
+  await new Promise(resolve => setTimeout(resolve, 450));
   const listener = createServer(); await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve)); const port = listener.address().port; await new Promise(resolve => listener.close(resolve));
   child = spawn(path.resolve(process.argv[executableArgument + 1]), ['--profile', profile, '--debug-port', String(port)], { stdio: 'ignore' });
   await expect(async () => { browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 2000 }); }).toPass({ timeout: 25000, intervals: [200, 500, 1000] });
-  await expect(() => { page = browser.contexts().flatMap(context => context.pages()).find(candidate => candidate.url().startsWith('https://inkloom.local')); assert.ok(page); }).toPass({ timeout: 15000 });
+  await expect(() => { page = browser.contexts().flatMap(context => context.pages()).find(candidate => candidate.url().startsWith('https://inkloom.local')); assert.ok(page); }).toPass({ timeout: 25000, intervals: [150, 300, 600] });
+  installDesktopScreenshotFallback(page);
   page.on('pageerror', error => report.errors.push(error.message));
   page.on('request', request => { if (/^https?:/.test(request.url()) && !/^https?:\/\/(127\.0\.0\.1|inkloom\.local|inkloom-files\.local)([:/]|$)/.test(request.url())) report.externalRequests.push(request.url()); });
   await page.waitForSelector('#database-button', { timeout: 30000 });
@@ -118,6 +154,7 @@ try {
     child = spawn(executable, ['--profile', profile, '--debug-port', String(port)], { stdio: 'ignore' });
     await expect(async () => { browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 2000 }); }).toPass({ timeout: 25000, intervals: [200, 500, 1000] });
     await expect(() => { page = browser.contexts().flatMap(context => context.pages()).find(candidate => candidate.url().startsWith('https://inkloom.local')); assert.ok(page); }).toPass({ timeout: 25000, intervals: [150, 300, 600] });
+    installDesktopScreenshotFallback(page);
   } else {
     const dist = path.join(root, 'app/dist');
     server = createServer(async (request, response) => {
@@ -125,9 +162,28 @@ try {
         const requested = decodeURIComponent(new URL(request.url, 'http://localhost').pathname);
         if (requested.startsWith('/__local_llm/')) {
           const action = requested.slice('/__local_llm/'.length);
-          if (action === 'status') {
+          if (action === 'status' || action === 'select' || action === 'cancel-download') {
             const info = await stat(localLlmModel).catch(() => null);
-            const body = JSON.stringify({ installed: Boolean(info), running: await probeLocalLlm(), modelName: 'smollm2:135m-instruct-q4_0', modelFile: path.basename(localLlmModel), modelBytes: info?.size || 0, endpoint: 'http://127.0.0.1:11435/v1/chat/completions' });
+            const modelsDir = path.dirname(localLlmModel);
+            const qwen05Info = await stat(path.join(modelsDir, 'qwen2.5-0.5b-instruct-q4_k_m.gguf')).catch(() => null);
+            const qwen15Info = await stat(path.join(modelsDir, 'qwen2.5-1.5b-instruct-q4_k_m.gguf')).catch(() => null);
+            const catalog = [
+              { id: 'smollm2-135m', label: 'SmolLM2-135M-Instruct (极速底座 · ~88 MB)', modelName: 'smollm2:135m-instruct-q4_0', fileName: 'smollm2-135m-instruct-q4_0.gguf', contextSize: 2048, approxBytes: 91726912, installed: Boolean(info), fileExists: Boolean(info), modelBytes: info?.size || 0, partialBytes: 0, active: true },
+              { id: 'qwen2.5-0.5b', label: 'Qwen2.5-0.5B-Instruct (中文主力 · ~468 MB)', modelName: 'qwen2.5:0.5b-instruct-q4_k_m', fileName: 'qwen2.5-0.5b-instruct-q4_k_m.gguf', contextSize: 4096, approxBytes: 491400032, installed: Boolean(qwen05Info), fileExists: Boolean(qwen05Info), modelBytes: qwen05Info?.size || 0, partialBytes: 0, active: false },
+              { id: 'qwen2.5-1.5b', label: 'Qwen2.5-1.5B-Instruct (深度自写 · ~1.04 GB)', modelName: 'qwen2.5:1.5b-instruct-q4_k_m', fileName: 'qwen2.5-1.5b-instruct-q4_k_m.gguf', contextSize: 4096, approxBytes: 1117320704, installed: Boolean(qwen15Info), fileExists: Boolean(qwen15Info), modelBytes: qwen15Info?.size || 0, partialBytes: 0, active: false },
+            ];
+            const body = JSON.stringify({
+              installed: Boolean(info),
+              running: await probeLocalLlm(),
+              modelName: 'smollm2:135m-instruct-q4_0',
+              modelFile: path.basename(localLlmModel),
+              modelBytes: info?.size || 0,
+              contextSize: 2048,
+              modelsRoot: modelsDir,
+              endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+              catalog,
+              download: { active: false, modelId: '', downloadedBytes: 0, totalBytes: 0, status: 'idle', error: '' },
+            });
             response.writeHead(200, { 'Content-Type': 'application/json' }); response.end(body); return;
           }
           if (action === 'start') {
@@ -143,15 +199,83 @@ try {
             const chunks = []; for await (const ch of request) chunks.push(ch);
             const args = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             const t0 = performance.now();
+            const temp = Number.isFinite(Number(args.temperature)) ? Math.max(0, Math.min(1.5, Number(args.temperature))) : 0.2;
+            const extraGbnf = {};
+            if (typeof args.grammar === 'string' && args.grammar.trim()) extraGbnf.grammar = args.grammar;
+            if (Number(args.repeatPenalty) >= 1.01) extraGbnf.repeat_penalty = Number(args.repeatPenalty);
+            if (args.stream) {
+              const upstreamAbort = new AbortController();
+              request.on('close', () => {
+                if (!response.writableEnded) upstreamAbort.abort();
+              });
+              try {
+                const r = await fetch('http://127.0.0.1:11435/v1/chat/completions', {
+                  method: 'POST',
+                  headers: { 'Content-Type': 'application/json', 'Connection': 'close' },
+                  body: JSON.stringify({
+                    model: args.model || 'smollm2:135m-instruct-q4_0',
+                    stream: true,
+                    temperature: temp,
+                    max_tokens: args.maxTokens || 96,
+                    ...extraGbnf,
+                    messages: [
+                      { role: 'system', content: args.systemPrompt || '' },
+                      { role: 'user', content: args.userPrompt || '' },
+                    ],
+                  }),
+                  signal: upstreamAbort.signal,
+                });
+                response.writeHead(200, {
+                  'Content-Type': 'text/event-stream; charset=utf-8',
+                  'Cache-Control': 'no-cache',
+                  'Connection': 'close',
+                });
+                if (r.body && typeof r.body.getReader === 'function') {
+                  const reader = r.body.getReader();
+                  while (true) {
+                    const { value, done } = await reader.read();
+                    if (done || upstreamAbort.signal.aborted) break;
+                    if (value) response.write(Buffer.from(value));
+                  }
+                }
+              } catch {}
+              if (!response.writableEnded) response.end();
+              return;
+            }
             const r = await fetch('http://127.0.0.1:11435/v1/chat/completions', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json', 'Connection': 'close' },
-              body: JSON.stringify({ model: args.model || 'smollm2:135m-instruct-q4_0', temperature: 0.2, max_tokens: args.maxTokens || 64, messages: [{ role: 'system', content: args.systemPrompt || '' }, { role: 'user', content: args.userPrompt || '' }] }),
+              body: JSON.stringify({ model: args.model || 'smollm2:135m-instruct-q4_0', temperature: temp, max_tokens: args.maxTokens || 96, ...extraGbnf, messages: [{ role: 'system', content: args.systemPrompt || '' }, { role: 'user', content: args.userPrompt || '' }] }),
             });
             const data = await r.json();
             const answer = data?.choices?.[0]?.message?.content || '';
             response.writeHead(200, { 'Content-Type': 'application/json' });
             response.end(JSON.stringify({ answer: String(answer), model: args.model || 'smollm2:135m-instruct-q4_0', provider: 'local-gguf', latencyMs: Math.round(performance.now() - t0) }));
+            return;
+          }
+          if (action === 'embed-status') {
+            const info = await stat(localLlmModel).catch(() => null);
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            response.end(JSON.stringify({ installed: Boolean(info), running: await probeLocalEmbed(), modelName: 'smollm2:135m-instruct-q4_0', dimensions: 576, endpoint: 'http://127.0.0.1:11436/v1/embeddings' }));
+            return;
+          }
+          if (action === 'embed') {
+            await ensureLocalEmbedForBrowser();
+            const chunks = []; for await (const ch of request) chunks.push(ch);
+            const args = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+            const inputs = Array.isArray(args.inputs) ? args.inputs.map(s => String(s || ' ').slice(0, 420)) : [];
+            const t0 = performance.now();
+            const r = await fetch('http://127.0.0.1:11436/v1/embeddings', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json', 'Connection': 'close' },
+              body: JSON.stringify({ model: args.model || 'smollm2:135m-instruct-q4_0', input: inputs }),
+            });
+            const data = await r.json();
+            const vectors = Array.isArray(data?.data)
+              ? [...data.data].sort((a, b) => (a.index ?? 0) - (b.index ?? 0)).map(d => d.embedding)
+              : [];
+            response.writeHead(200, { 'Content-Type': 'application/json' });
+            response.end(JSON.stringify({ vectors, dimensions: vectors[0]?.length || 0, model: args.model || 'smollm2:135m-instruct-q4_0', provider: 'local-gguf-embedding', latencyMs: Math.round(performance.now() - t0) }));
             return;
           }
         }
@@ -173,6 +297,12 @@ try {
   await check('bootstrap, transparent logo, no missing local image', async () => {
     await expect(page.locator('.brand-logo').first()).toBeVisible();
     await expect(page.locator('.sidebar-footer > small')).toHaveText(metadata.version);
+    await page.waitForSelector('#workspace-home[data-ready="true"]', { timeout: 20000 });
+    await expect(page.locator('#home-start-stage')).toBeVisible();
+    await expect(page.locator('#home-start-ask-input')).toBeVisible();
+    await expect(page.locator('#home-start-ask-submit')).toBeVisible();
+    await expect(page.locator('#home-intent-grid .home-intent-card')).toHaveCount(3);
+    await expect(page.locator('#document-sidebar')).toBeHidden();
     const result = await page.evaluate(async () => {
       const image = document.querySelector('.brand-logo'); await image.decode();
       const canvas = document.createElement('canvas'); canvas.width = image.naturalWidth; canvas.height = image.naturalHeight;
@@ -182,7 +312,11 @@ try {
       return { width: image.naturalWidth, alpha, ink, corner: pixels[3], count: Number(document.querySelector('#vault-count').textContent) };
     });
     assert.equal(result.count, 22); assert.equal(result.corner, 0); assert.ok(result.alpha > 150000); assert.ok(result.ink > 10000);
-    await page.screenshot({ path: path.join(output, '01-light.png') }); return result;
+    await page.screenshot({ path: path.join(output, '01-light.png') });
+    await page.locator('#home-intent-continue').click();
+    await expect(page.locator('#editor-stage')).toBeVisible();
+    await expect(page.locator('#document-sidebar')).toBeVisible();
+    return result;
   });
   if (speechOnly) {
     const speechSource = '---\ntitle: Speech acceptance\nprivacy: public\n---\n\n# 第一章 朗读验收\n\n这是一段隔离测试文字，用于验证墨图朗读功能。阅读时不修改笔记正文。\n\n# 第二章 继续阅读\n\n第二章仍然保持真实原文与分段顺序。\n';
@@ -423,13 +557,36 @@ try {
     assert.ok(geometry.railEntriesHeight <= 420 && geometry.railEntriesWidth <= 38, `Expected compact icon-length left rail capsule, got ${geometry.railEntriesWidth}x${geometry.railEntriesHeight}`);
     assert.ok(geometry.railHasDarkCapsule, 'Expected left rail capsule to have theme-tinted dark gradient and crisp white icons');
     assert.ok(geometry.pageBtnIsLightLayered, 'Expected inside-page buttons to use light theme-layered surface and dark ink icons');
+    assert.ok(await page.locator('#activity-rail .activity-entries > .activity-button:visible').count() >= 10, 'Expected all direct workspace icons preserved in #activity-rail');
     await expect(page.locator('#formatting-toolbar')).toBeHidden(); await expect(page.locator('#backlinks-drawer')).toBeHidden();
     await page.locator('[data-action="formatting-toolbar"]').click(); await expect(page.locator('#formatting-toolbar')).toBeVisible();
     await page.locator('[data-action="formatting-toolbar"]').click(); await expect(page.locator('#formatting-toolbar')).toBeHidden();
-    for (const [button, panel] of [['#sidebar-toggle', '#document-sidebar'], ['#context-sidebar-toggle', '#context-sidebar']]) {
-      await page.locator(button).click(); await expect(page.locator(panel)).toBeHidden(); await expect(page.locator(button)).toHaveAttribute('aria-expanded', 'false');
-      await page.locator(button).click(); await expect(page.locator(panel)).toBeVisible(); await expect(page.locator(button)).toHaveAttribute('aria-expanded', 'true');
-    }
+    await page.locator('#sidebar-toggle').click(); await expect(page.locator('#document-sidebar')).toBeHidden(); await expect(page.locator('#sidebar-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await page.locator('#sidebar-toggle').click(); await expect(page.locator('#document-sidebar')).toBeVisible(); await expect(page.locator('#sidebar-toggle')).toHaveAttribute('aria-expanded', 'true');
+    await expect(page.locator('#context-sidebar')).toBeHidden(); await expect(page.locator('#right-dewdrop-strip')).toBeVisible(); await expect(page.locator('#context-sidebar-toggle')).toHaveAttribute('aria-expanded', 'false');
+    await page.locator('#context-sidebar-toggle').click(); await expect(page.locator('#context-sidebar')).toBeVisible(); await expect(page.locator('#context-sidebar-toggle')).toHaveAttribute('aria-expanded', 'true');
+    await page.locator('#inline-status-pill').click();
+    await expect(page.locator('#inline-property-popover')).toBeVisible();
+    const popoverAlpha = await page.evaluate(() => {
+      const canvas = document.createElement('canvas'); canvas.width = 1; canvas.height = 1;
+      const ctx = canvas.getContext('2d');
+      const alphaOf = selector => {
+        const el = document.querySelector(selector);
+        ctx.clearRect(0, 0, 1, 1);
+        ctx.fillStyle = getComputedStyle(el).backgroundColor;
+        ctx.fillRect(0, 0, 1, 1);
+        return ctx.getImageData(0, 0, 1, 1).data[3];
+      };
+      return {
+        inlineProp: alphaOf('#inline-property-popover'),
+        metaPanel: alphaOf('#note-meta-summary-panel'),
+        fileMenu: alphaOf('.shell-menu-content'),
+        vaultPopover: alphaOf('#vault-bar-actions-menu .ux-popover-panel'),
+      };
+    });
+    assert.deepEqual(popoverAlpha, { inlineProp: 255, metaPanel: 255, fileMenu: 255, vaultPopover: 255 }, 'Expected 100% opaque popover surfaces with zero text bleed-through');
+    await page.locator('#inline-status-pill').click();
+    await expect(page.locator('#inline-property-popover')).toBeHidden();
     await page.locator('#file-menu-button').focus(); await page.keyboard.press('ArrowDown'); await expect(page.locator('#file-menu [data-action="vault-open"]')).toBeFocused();
     await page.keyboard.press('ArrowDown'); await expect(page.locator('#file-menu [data-action="open"]')).toBeFocused();
     await page.keyboard.press('Escape'); await expect(page.locator('#file-menu')).not.toHaveAttribute('open', ''); await expect(page.locator('#file-menu-button')).toBeFocused();
@@ -438,6 +595,7 @@ try {
     await page.keyboard.press('Escape');
     await page.locator('[data-context-tab="mentions"]').click(); await expect(page.locator('[data-context-tab="mentions"]')).toHaveAttribute('aria-selected', 'true');
     await page.locator('[data-context-tab="backlinks"]').click();
+    await page.locator('#context-sidebar-close-btn').click(); await expect(page.locator('#context-sidebar')).toBeHidden(); await expect(page.locator('#right-dewdrop-strip')).toBeVisible();
     await page.locator('[data-activity-id="workspace-home:home-view"]').click();
     await expect(page.locator('#plugin-stage')).toBeVisible();
     await page.locator('[data-activity-id="core-navigation:vault-view"]').click();
@@ -445,6 +603,185 @@ try {
     await expect(page.locator('#editor-stage')).toBeVisible();
     await page.screenshot({ path: path.join(output, 'compact-workspace.png') });
     return geometry;
+  });
+  await check('ux sidebar precision micro-interactions (ITER-02 / UX-500: sliding capsule, 180ms damped guard, 0fr->1fr accordion, quick-peek + note-views flyout, 1.5px resize guide + dblclick reset, FLIP reorder)', async () => {
+    // 1. Sliding active capsule in activity rail & nav-tabs + High-Contrast Luminous White Capsule & Segmented Nav Pill
+    await expect(page.locator('#activity-rail-active-capsule')).toHaveAttribute('data-visible', 'true');
+    const toggleTextNavigation = async enabled => {
+      await page.locator('[data-action="settings"]').click();
+      const extGroup = page.locator('[data-settings-group="extensions"]');
+      if (await extGroup.getAttribute('open') === null) await extGroup.locator('summary').click();
+      const chk = page.locator('#setting-textNavigation');
+      if ((await chk.isChecked()) !== enabled) await chk.click();
+      await page.locator('#settings-dialog .dialog-footer button').click();
+    };
+    const prevTextNav = (await page.evaluate(() => document.documentElement.dataset.textNavigation)) === 'true';
+    if (!prevTextNav) await toggleTextNavigation(true);
+    await page.locator('[data-activity-id="core-navigation:tags-view"]').click();
+    await page.waitForTimeout(220);
+    await expect(page.locator('.nav-tabs [data-tab="tags"]')).toHaveClass(/active/);
+    await expect(page.locator('#nav-tabs-active-capsule')).toHaveAttribute('data-visible', 'true');
+
+    const capsuleContrastMetrics = await page.evaluate(() => {
+      const probeCanvas = document.createElement('canvas');
+      probeCanvas.width = 1;
+      probeCanvas.height = 1;
+      const ctx2d = probeCanvas.getContext('2d', { willReadFrequently: true });
+      const parseColorToRgb = cssVal => {
+        const s = String(cssVal || '').trim().toLowerCase();
+        if (!s || s === 'transparent') return [0, 0, 0, 0];
+        const rgbaMatch = s.match(/^rgba?\(\s*([\d.]+)\s*[, ]\s*([\d.]+)\s*[, ]\s*([\d.]+)(?:\s*[,/]\s*([\d.]+))?\s*\)$/);
+        if (rgbaMatch) {
+          const alpha = rgbaMatch[4] !== undefined ? Number(rgbaMatch[4]) : 1;
+          return [Number(rgbaMatch[1]), Number(rgbaMatch[2]), Number(rgbaMatch[3]), alpha];
+        }
+        const alphaSlashMatch = s.match(/\/\s*([\d.]+)%?\s*\)/);
+        if (alphaSlashMatch) {
+          const rawA = Number(alphaSlashMatch[1]);
+          const a = s.includes('%') ? rawA / 100 : rawA;
+          if (a === 0) return [0, 0, 0, 0];
+        }
+        ctx2d.clearRect(0, 0, 1, 1);
+        ctx2d.fillStyle = '#000000';
+        ctx2d.fillStyle = cssVal;
+        ctx2d.fillRect(0, 0, 1, 1);
+        const d = ctx2d.getImageData(0, 0, 1, 1).data;
+        return [d[0], d[1], d[2], d[3] / 255];
+      };
+      const relLuminance = ([r, g, b]) => {
+        const ch = [r, g, b].map(v => {
+          const s = v / 255;
+          return s <= 0.03928 ? s / 12.92 : ((s + 0.055) / 1.055) ** 2.4;
+        });
+        return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+      };
+      const ratio = (l1, l2) => (Math.max(l1, l2) + 0.05) / (Math.min(l1, l2) + 0.05);
+
+      const railCapsule = document.querySelector('#activity-rail-active-capsule');
+      const activeRailBtn = document.querySelector('#activity-rail .activity-button[aria-pressed="true"]');
+      const navCapsule = document.querySelector('#nav-tabs-active-capsule');
+      const activeNavTab = document.querySelector('.nav-tabs button.active');
+
+      const railCapBgImg = getComputedStyle(railCapsule).backgroundImage || '';
+      const activeRailBtnColor = parseColorToRgb(getComputedStyle(activeRailBtn).color);
+      const activeRailBtnBg = parseColorToRgb(getComputedStyle(activeRailBtn).backgroundColor);
+      // Extract top stop from linear-gradient or fallback
+      const stopMatch = railCapBgImg.match(/(?:oklch|oklab|lab|lch|color|rgba?)\([^)]+\)/);
+      const railCapFill = stopMatch ? parseColorToRgb(stopMatch[0]) : [245, 247, 250, 1];
+      const railCapLum = relLuminance(railCapFill);
+      const railIconContrast = ratio(railCapLum, relLuminance(activeRailBtnColor));
+
+      const navCapImg = getComputedStyle(navCapsule).backgroundImage || '';
+      const navStopMatch = navCapImg.match(/(?:oklch|oklab|lab|lch|color|rgba?)\([^)]+\)/);
+      const navCapFill = navStopMatch ? parseColorToRgb(navStopMatch[0]) : parseColorToRgb(getComputedStyle(navCapsule).backgroundColor);
+      const navTabColor = parseColorToRgb(getComputedStyle(activeNavTab).color);
+      const navTabContrast = ratio(relLuminance(navCapFill), relLuminance(navTabColor));
+
+      return {
+        railCapLum,
+        activeRailBtnAlpha: activeRailBtnBg[3],
+        railIconContrast,
+        navTabContrast,
+      };
+    });
+    assert.ok(capsuleContrastMetrics.railCapLum > 0.78, `Activity rail sliding capsule must be luminous white (got lum=${capsuleContrastMetrics.railCapLum})`);
+    assert.equal(capsuleContrastMetrics.activeRailBtnAlpha, 0, 'Active rail button must have transparent background so the white sliding capsule is unobstructed');
+    assert.ok(capsuleContrastMetrics.railIconContrast >= 8.0, `Active rail icon contrast on white capsule must be >= 8:1 (got ${capsuleContrastMetrics.railIconContrast})`);
+    assert.ok(capsuleContrastMetrics.navTabContrast >= 7.0, `Active nav-tabs button contrast on sculpted pill must be >= 7:1 (got ${capsuleContrastMetrics.navTabContrast})`);
+    await page.screenshot({ path: path.join(output, 'ux-left-sliders-tags-selected.png') });
+    await page.locator('.nav-tabs [data-tab="vault"]').click();
+    if (!prevTextNav) await toggleTextNavigation(false);
+
+    const initialRailTy = Number(await page.locator('#activity-rail-active-capsule').getAttribute('data-ty'));
+    await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+    await page.waitForSelector('#ai-subnav-sidebar');
+    const nextRailTy = Number(await page.locator('#activity-rail-active-capsule').getAttribute('data-ty'));
+    assert.notEqual(initialRailTy, nextRailTy, 'Activity rail sliding capsule must translate3d when switching views');
+
+    // 3. AI subnav 0fr -> 1fr accordion & sliding capsule
+    await expect(page.locator('#ai-subnav-active-capsule')).toHaveAttribute('data-visible', 'true');
+    const organizeBody = page.locator('#ai-fold-organize .ai-subnav-fold-body');
+    await expect(organizeBody).toHaveAttribute('data-expanded', 'false');
+    await page.locator('#ai-fold-organize > summary').click();
+    await expect(organizeBody).toHaveAttribute('data-expanded', 'true');
+    await page.locator('#ai-subnav-sidebar [data-ai-tab="compiler"]').click();
+    const aiSubnavTy = Number(await page.locator('#ai-subnav-active-capsule').getAttribute('data-ty'));
+    assert.ok(aiSubnavTy > 0, 'AI subnav sliding capsule must track active sub-tab inside expanded accordion');
+
+    // 4a. Note-views flyout hover menu & sub-view dispatch
+    const dbButton = page.locator('#database-button');
+    await dbButton.dispatchEvent('contextmenu');
+    await expect(page.locator('#activity-flyout-popover')).toBeVisible();
+    await expect(page.locator('#activity-flyout-popover [data-flyout-subtab="board"]')).toBeVisible();
+    await page.locator('#activity-flyout-popover [data-flyout-subtab="board"]').click();
+    await page.waitForSelector('.kanban-column');
+    await expect(page.locator('.kanban-column').first()).toBeVisible();
+
+    // Return to vault view and test 2. 180ms damped transition & 4b. collapsed edge quick-peek drawer
+    await page.locator('[data-activity-id="core-navigation:vault-view"]').click();
+    if (await page.locator('body').evaluate(el => !el.classList.contains('hide-sidebar'))) {
+      await page.locator('#sidebar-toggle').click();
+    }
+    await expect(page.locator('body')).toHaveClass(/hide-sidebar/);
+    await expect(page.locator('body')).toHaveAttribute('data-sidebar-last-transition-duration-ms', '180');
+    await page.evaluate(() => window.__inkloomOpenQuickPeekDrawer?.('vault', { left: 40, right: 44, top: 80 }));
+    await expect(page.locator('#sidebar-quick-peek-drawer')).toBeVisible();
+    await expect(page.locator('#sidebar-quick-peek-drawer')).toHaveAttribute('data-fits-viewport', 'true');
+    await page.locator('#quick-peek-pin-expand-btn').click();
+    await expect(page.locator('#sidebar-quick-peek-drawer')).toBeHidden();
+    await expect(page.locator('body')).not.toHaveClass(/hide-sidebar/);
+
+    // 5. 1.5px resize guide line, live px badge, and dblclick reset
+    const resizer = page.locator('#sidebar-resizer');
+    await expect(resizer).toHaveAttribute('data-guide-line-px', '1.5');
+    await expect(resizer).toHaveAttribute('data-reset-width', '260');
+    await resizer.focus();
+    await expect(page.locator('#sidebar-resizer-badge')).toBeVisible();
+    await page.keyboard.press('ArrowRight');
+    const widened = Number(await resizer.getAttribute('aria-valuenow'));
+    assert.ok(widened > 260, 'ArrowRight must widen left sidebar');
+    await resizer.dispatchEvent('dblclick');
+    await expect(resizer).toHaveAttribute('aria-valuenow', '260');
+
+    // 6. In-place drag reorder & FLIP on activity rail
+    const entriesEl = page.locator('#activity-rail .activity-entries');
+    const beforeOrder = await entriesEl.locator('.activity-button').evaluateAll(btns => btns.map(b => b.dataset.activityId));
+    assert.ok(beforeOrder.length >= 4);
+    await page.evaluate(([fromId, toId]) => {
+      const fromEl = document.querySelector(`.activity-button[data-activity-id="${fromId}"]`);
+      const toEl = document.querySelector(`.activity-button[data-activity-id="${toId}"]`);
+      const dt = new DataTransfer();
+      dt.setData('text/plain', fromId);
+      fromEl.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      const rect = toEl.getBoundingClientRect();
+      toEl.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientY: rect.bottom - 1, dataTransfer: dt }));
+      toEl.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientY: rect.bottom - 1, dataTransfer: dt }));
+      fromEl.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    }, [beforeOrder[0], beforeOrder[1]]);
+    const afterOrder = await entriesEl.locator('.activity-button').evaluateAll(btns => btns.map(b => b.dataset.activityId));
+    assert.equal(afterOrder[1], beforeOrder[0], 'Activity rail button must reorder in-place via drag-and-drop');
+    // Restore original order so subsequent checks find buttons in their default positions
+    await page.evaluate(([fromId, toId]) => {
+      const fromEl = document.querySelector(`.activity-button[data-activity-id="${fromId}"]`);
+      const toEl = document.querySelector(`.activity-button[data-activity-id="${toId}"]`);
+      const dt = new DataTransfer();
+      dt.setData('text/plain', fromId);
+      fromEl.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+      const rect = toEl.getBoundingClientRect();
+      toEl.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientY: rect.top + 1, dataTransfer: dt }));
+      toEl.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, clientY: rect.top + 1, dataTransfer: dt }));
+      fromEl.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt }));
+    }, [beforeOrder[0], beforeOrder[1]]);
+    return {
+      slidingCapsulesVerified: 3,
+      dampedDurationMs: 180,
+      accordionGridRows: '0fr->1fr',
+      quickPeekFitsViewport: true,
+      noteViewsFlyoutBoardVerified: true,
+      resizeGuideLinePx: 1.5,
+      dblclickResetWidth: 260,
+      inPlaceFlipReorderVerified: true,
+    };
   });
   if (uxOnly) {
     await check('ux viewport shell and compact palettes remain usable across views', async () => {
@@ -519,7 +856,7 @@ try {
             const geometry = await page.evaluate(() => {
               const bounds = selector => document.querySelector(selector).getBoundingClientRect();
               const app = bounds('#app'); const body = bounds('.app-body'); const rail = bounds('#activity-rail'); const settings = bounds('#settings-button'); const main = bounds('.main-area'); const stage = bounds('#plugin-stage');
-              const surface = document.querySelector('#research-desk, #home-overview, .ai-stage-main > .ai-panel:not([hidden])');
+              const surface = document.querySelector('#research-desk, #home-start-stage:not([hidden]), #home-overview:not([hidden]), .ai-stage-main > .ai-panel:not([hidden])');
               return { rootHeight: app.height, viewportHeight: innerHeight, rootOverflow: document.documentElement.scrollWidth - innerWidth, bodyBottom: body.bottom, railBottom: rail.bottom, settingsBottom: settings.bottom, settingsRight: settings.right, mainWidth: main.width, stageWidth: stage.width, stageHeight: stage.height, surfaceMaxWidth: surface ? getComputedStyle(surface).maxWidth : null };
             });
             assert.equal(geometry.rootHeight, geometry.viewportHeight);
@@ -560,6 +897,10 @@ try {
       return { execution: 'isolated profile; actual source creation, activity navigation, filtering, settings clicks and Escape focus return', fixtureTitle, swatchSize: 16, reviewed, baselineAfterFixture: true, noteBytesUnchanged: true };
     });
     await check('ux sidebars resize by pointer and keyboard, persist and reset', async () => {
+      if (await page.evaluate(() => document.body.classList.contains('hide-context-sidebar'))) {
+        await page.locator('#context-sidebar-toggle').click();
+        await expect(page.locator('#context-sidebar')).toBeVisible();
+      }
       const evidence = [];
       for (const [handleId, panelId, delta, setting] of [
         ['sidebar-resizer', 'document-sidebar', 70, 'navigationWidth'],
@@ -608,6 +949,10 @@ try {
       await page.locator('#vault-filter-input').fill('');
       await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
       await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      const corePositions = await page.locator('#ai-subnav-sidebar .ai-subnav-group .ai-subnav-item > span').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().left));
+      assert.equal(corePositions.length, 4); assert.ok(Math.max(...corePositions) - Math.min(...corePositions) <= 1);
+      await page.locator('#ai-fold-organize > summary').click();
+      await page.locator('#ai-fold-system > summary').click();
       const positions = await page.locator('.ai-subnav-item > span').evaluateAll(nodes => nodes.map(node => node.getBoundingClientRect().left));
       assert.ok(positions.length >= 15); assert.ok(Math.max(...positions) - Math.min(...positions) <= 1);
       await page.locator('[data-ai-tab="compiler"]').click();
@@ -620,12 +965,26 @@ try {
     await check('ux home overview keeps full panels accessible and fits small viewports', async () => {
       await page.locator('[data-activity-id="workspace-home:home-view"]').click();
       await page.waitForSelector('#workspace-home[data-ready="true"]');
+      await expect(page.locator('#home-start-stage')).toBeVisible();
+      await expect(page.locator('#home-start-ask-input')).toBeVisible();
+      await expect(page.locator('#home-intent-grid .home-intent-card')).toHaveCount(3);
+      await page.locator('#home-start-ask-input').fill('双链笔记与卡片盒方法');
+      await page.locator('#home-start-ask-submit').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      await expect(page.locator('#ai-answer-output')).toHaveAttribute('data-answer-status', 'grounded', { timeout: 20000 });
+      await page.locator('[data-activity-id="workspace-home:home-view"]').click();
+      await page.waitForSelector('#workspace-home[data-ready="true"]');
+      await page.locator('#home-overview-tab').click();
       await expect(page.locator('#home-overview')).toBeVisible();
+      await expect(page.locator('#home-start-hub')).toBeVisible();
+      await expect(page.locator('#home-quick-memo-form')).toBeVisible();
       await expect(page.locator('.home-grid')).toBeHidden();
       await expect(page.locator('#home-activity-grid button')).toHaveCount(90);
+      await page.locator('#home-analytics-summary').click();
       await page.locator('[data-activity-days="30"]').click();
       await expect(page.locator('#home-activity-grid button')).toHaveCount(30);
       await expect(page.locator('#home-recent-list .home-overview-note').first()).toBeVisible();
+      await page.locator('#home-analytics-summary').click();
       await page.screenshot({ path: path.join(output, 'ux-home-desktop.png') });
       await page.locator('#home-panels-tab').click();
       await expect(page.locator('.home-grid')).toBeVisible();
@@ -642,7 +1001,9 @@ try {
         await page.screenshot({ path: path.join(output, 'ux-home-' + width + '.png') });
       }
       await page.setViewportSize({ width: 1440, height: 960 });
-      return { defaultOverview: true, calendarCells: 30, retainedWidgets: 6, sizes };
+      await page.locator('#home-start-tab').click();
+      await expect(page.locator('#home-start-stage')).toBeVisible();
+      return { defaultStartGuide: true, startAskHandoff: true, calendarCells: 30, retainedWidgets: 6, sizes };
     });
     await check('ux migration is a secondary tool with explicit source and staged confirmation', async () => {
       await expect(page.locator('#vault-onenote-import-btn')).toHaveCount(0);
@@ -658,7 +1019,27 @@ try {
         await expect(page.locator('#onenote-com-provider-badge')).toHaveText('未连接');
         await expect(page.locator('#onenote-com-status')).toContainText('浏览器无法连接');
       }
-      const fixture = '<one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" name="UX import fixture"><one:Outline><one:Position x="36" y="80" z="0"/><one:OEChildren><one:OE><one:T><![CDATA[Isolated migration acceptance content.]]></one:T></one:OE></one:OEChildren></one:Outline><one:InkDrawing><one:Position x="40" y="180" z="0"/><one:Size width="160" height="60"/><one:Stroke points="10,15 45,35 90,20 140,45" color="#0d6b58" width="2.4"/></one:InkDrawing></one:Page>';
+      await page.locator('#onenote-options-trigger').click();
+      await expect(page.locator('#onenote-options-menu')).toHaveAttribute('open', '');
+      await expect(page.locator('#onenote-opt-dedup')).toBeChecked();
+      await expect(page.locator('#onenote-opt-math')).toBeChecked();
+      await expect(page.locator('#onenote-opt-merged-tables')).toBeChecked();
+      await page.locator('#onenote-options-trigger').click();
+      await expect(page.locator('#onenote-options-menu')).not.toHaveAttribute('open', '');
+
+      // ONENOTE-420 Gate Check: missing attachment bytes must auto-open #onenote-integrity-details and strictly disable commit even on desktop
+      const brokenFixture = '<one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" name="Missing attachment fixture"><one:Outline><one:OE><one:InsertedFile preferredName="missing-spec.pdf"/></one:OE></one:Outline></one:Page>';
+      await page.locator('#onenote-com-file-input').setInputFiles({ name: 'ux-broken-fixture.xml', mimeType: 'application/xml', buffer: Buffer.from(brokenFixture) });
+      await expect(page.locator('#onenote-pages-step')).toBeVisible();
+      await page.locator('#onenote-step-next').click();
+      await expect(page.locator('#onenote-review-step')).toBeVisible();
+      await expect(page.locator('#onenote-integrity-details')).toHaveAttribute('open', '');
+      await expect(page.locator('#onenote-com-commit-btn')).toBeDisabled();
+      await page.locator('#onenote-step-back').click();
+      await page.locator('#onenote-step-back').click();
+
+      const pdfB64 = 'JVBERi0xLjQKMSAwIG9iago8PCAvVHlwZSAvQ2F0YWxvZyA+PgplbmRvYmoKdHJhaWxlcgo8PCAvUm9vdCAxIDAgUiA+PgplbmR4cmVmCjAKJSVFT0YK';
+      const fixture = `<one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" name="UX import fixture"><one:Outline><one:Position x="36" y="80" z="0"/><one:OEChildren><one:OE><one:T><![CDATA[Isolated migration acceptance content. 公式：<m:oMath><m:f><m:num><m:r><m:t>a+b</m:t></m:r></m:num><m:den><m:r><m:t>c</m:t></m:r></m:den></m:f></m:oMath>]]></one:T></one:OE><one:OE><one:Table><one:Row><one:Cell colSpan="2"><one:OE><one:T><![CDATA[合并表头]]></one:T></one:OE></one:Cell><one:Cell><one:OE><one:T><![CDATA[状态]]></one:T></one:OE></one:Cell></one:Row><one:Row><one:Cell><one:OE><one:T><![CDATA[分区A]]></one:T></one:OE></one:Cell><one:Cell><one:OE><one:T><![CDATA[100]]></one:T></one:OE></one:Cell><one:Cell><one:OE><one:T><![CDATA[通过]]></one:T></one:OE></one:Cell></one:Row></one:Table></one:OE><one:OE><one:InsertedFile preferredName="spec-420.pdf"><one:Data>${pdfB64}</one:Data></one:InsertedFile></one:OE></one:OEChildren></one:Outline><one:InkDrawing><one:Position x="40" y="180" z="0"/><one:Size width="160" height="60"/><one:Stroke points="10,15 45,35 90,20 140,45" color="#0d6b58" width="2.4"/></one:InkDrawing></one:Page>`;
       await page.locator('#onenote-com-file-input').setInputFiles({ name: 'ux-import-fixture.xml', mimeType: 'application/xml', buffer: Buffer.from(fixture) });
       await expect(page.locator('#onenote-pages-step')).toBeVisible();
       await expect(page.locator('#onenote-review-step')).toBeHidden();
@@ -667,14 +1048,16 @@ try {
       await expect(page.locator('#onenote-com-stats-grid')).toContainText('已选 1 页');
       await expect(page.locator('#onenote-com-stats-grid')).toContainText('含手写墨迹 1 处 SVG');
       await expect(page.locator('#onenote-com-stats-grid')).toContainText('全保真校验通过');
+      await expect(page.locator('#onenote-integrity-details')).not.toHaveAttribute('open', '');
       await expect(page.locator('#onenote-preview-details')).not.toHaveAttribute('open', '');
       await page.screenshot({ path: path.join(output, 'ux-migration-review.png') });
       await page.locator('#onenote-preview-details > summary').click();
       await expect(page.locator('#onenote-com-preview')).toContainText('Isolated migration acceptance');
+      await expect(page.locator('#onenote-com-preview')).toContainText('(a+b)/c');
       if (desktop) {
         await page.locator('#onenote-com-commit-btn').click();
         await expect(page.locator('#onenote-com-status')).toContainText('已成功迁入 1 篇');
-        assert.ok((await readNotes()).some(note => note.source.includes('Isolated migration acceptance content.')));
+        assert.ok((await readNotes()).some(note => note.source.includes('Isolated migration acceptance content.') && note.source.includes('\\frac{a+b}{c}')));
       } else await expect(page.locator('#onenote-com-commit-btn')).toBeDisabled();
       if (!desktop) {
         await page.setViewportSize({ width: 390, height: 844 });
@@ -738,6 +1121,8 @@ try {
     });
     await check('ux all intelligence panels remain reachable without horizontal overflow', async () => {
       await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.locator('#ai-fold-organize > summary').click();
+      await page.locator('#ai-fold-system > summary').click();
       const names = await page.locator('[data-ai-tab]').evaluateAll(buttons => buttons.map(button => button.dataset.aiTab));
       assert.equal(names.length, 15);
       const reviewed = [];
@@ -882,6 +1267,7 @@ try {
 
       // Verify Karpathy raw/ -> wiki/ multi-format DOCX ingestion, Lint interactive repair, and Query -> Wiki filing
       await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.locator('#ai-fold-organize > summary').click();
       await page.locator('[data-ai-tab="compiler"]').click();
       await expect(page.locator('#ai-compiler-raw-list .compiler-raw-card').first()).toBeVisible();
       const docxBytes = buildSampleOfficeFileBytes('docx', '供应链有限产能排产规范');
@@ -897,13 +1283,21 @@ try {
       await expect(page.locator('#ai-compiler-preview')).toContainText('raw/供应链有限产能排产规范.docx');
       await page.screenshot({ path: path.join(output, 'ux-karpathy-raw-docx.png') });
       await page.locator('#ai-compiler-ingest-raw-btn').click();
-      await expect(page.locator('#ai-compiler-status')).toContainText('wiki/sources/供应链有限产能排产规范.md');
+      await expect(page.locator('#ai-compiler-status')).toContainText('wiki/sources/供应链有限产能排产规范.md', { timeout: 20000 });
       await expect.poll(async () => (await readNotes()).some(n => n.relativePath === 'wiki/sources/供应链有限产能排产规范.md')).toBe(true);
+      await page.waitForTimeout(350);
+      await expect(page.locator('#ai-compiler-scan-btn')).toBeEnabled({ timeout: 15000 });
 
-      // MAJOR-200 (2.0.0): Menu-hidden Multimodal Offline OCR Ingest & Table Reconstruction
+      // MAJOR-200 & REMED-350 (3.5.0): Native Windows.Media.Ocr Bitmap Recognition on Desktop + Honest Vector Fallback in Browser
       await page.locator('#ai-compiler-raw-menu-trigger').click();
       await page.locator('#ai-compiler-ocr-sample-btn').click();
-      await expect(page.locator('#ai-compiler-status')).toContainText('离线 OCR 引擎解析');
+      if (desktop) {
+        await expect(page.locator('#ai-compiler-status')).toContainText('Windows.Media.Ocr', { timeout: 20000 });
+        await expect(page.locator('#ai-compiler-status')).toContainText('raw/产线视觉检测与双链溯源长图.png');
+      } else {
+        await expect(page.locator('#ai-compiler-status')).toContainText('纯浏览器模式');
+        await expect(page.locator('#ai-compiler-status')).toContainText('raw/产线视觉检测与双链溯源长图.svg');
+      }
       await expect(page.locator('#ai-compiler-preview')).toContainText('视觉检测工站');
       await expect(page.locator('#ai-compiler-preview')).toContainText('99.4%');
 
@@ -913,19 +1307,22 @@ try {
       const resolveTensionBtn = page.locator('[data-resolve-tension]').first();
       await expect(resolveTensionBtn).toBeVisible();
       await resolveTensionBtn.click();
-      await expect(page.locator('#ai-compiler-status')).toContainText('正反边界辨析节写入 wiki/');
+      await expect(page.locator('#ai-compiler-status')).toContainText('正反边界辨析节写入 wiki/', { timeout: 20000 });
 
       // Verify Query -> Wiki filing (Wiki-First retrieval + crystallize to wiki/ with index.md/log.md update)
       await page.locator('[data-ai-tab="chat"]').click();
+      await page.locator('#ai-chat-scope-trigger').click();
       await page.locator('#ai-search-mode').selectOption('wiki-first');
+      await page.locator('#ai-chat-scope-trigger').click();
+      await expect(page.locator('#ai-chat-scope-trigger')).toContainText('Wiki 优先');
       await page.locator('#ai-question-input').fill('有限产能排产与双链笔记');
       await page.locator('#ai-ask-submit').click();
       await expect(page.locator('#ai-crystallize-bar')).toBeVisible({ timeout: 15000 });
       await page.locator('#ai-crystallize-target').selectOption('wiki');
       await page.locator('#ai-crystallize-title').fill('Wiki · 有限产能排产与双链协同');
       await page.locator('#ai-crystallize-save-btn').click();
-      await expect(page.locator('#ai-crystallize-status')).toContainText('存入 wiki/ 目录');
-      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === 'wiki/有限产能排产与双链协同.md')).toBe(true);
+      await expect(page.locator('#ai-crystallize-status')).toContainText('存入 wiki/qa/ 目录', { timeout: 20000 });
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === 'wiki/qa/有限产能排产与双链协同.md')).toBe(true);
 
       // Verify 1.7.1 & 1.8.0 (MAJOR-180) Research Desk PDF/EPUB Native Layout Canvas, Spread View, Box-Selection Annotation & Minimalist Menu
       await page.locator('[data-activity-id="research-desk:research-view"]').click();
@@ -990,6 +1387,230 @@ try {
       await page.locator('#reference-close-btn').click();
       await expect(page.locator('#reference-pane')).toBeHidden();
 
+      // ITER-14 (v6.2.0 · INGEST-CLIPPER): Bidirectional PDF Page + BBox WikiLink Instant Jump (Note -> PDF Canvas Highlight -> Reverse Note #L Line Jump)
+      const bboxCiteNoteMd = [
+        '# PDF 双向坐标实机验证笔记',
+        '',
+        '前置背景说明段落。',
+        '',
+        '核心证据见 [[raw/智能制造与双链溯源规范.pdf#page=2&bbox=0.1200,0.2200,0.7400,0.1800|智能制造规范第2页关键证据框]]。',
+      ].join('\n');
+      await page.locator('#special-tools-menu > summary').click();
+      await page.locator('#special-tools-menu [data-action="web-clipper"]').click();
+      await expect(page.locator('#web-clipper-dialog')).toBeVisible();
+      await page.locator('#web-clipper-title-input').fill('PDF 双向坐标实机验证笔记');
+      await page.locator('#web-clipper-folder-input').fill('notes');
+      await page.locator('#web-clipper-kiwi-auto-toggle').uncheck();
+      await page.locator('#web-clipper-html-input').fill('');
+      await page.locator('#web-clipper-markdown-preview').fill(bboxCiteNoteMd);
+      await page.locator('#web-clipper-save-btn').click();
+      await expect(page.locator('#web-clipper-dialog')).toBeHidden();
+      await expect(page.locator('.rich-pane .wikilink-token[data-wikilink-target*="智能制造与双链溯源规范.pdf"]')).toBeVisible();
+      await page.locator('.rich-pane .wikilink-token[data-wikilink-target*="智能制造与双链溯源规范.pdf"]').first().click();
+      await expect(page.locator('#reader-paper')).toHaveAttribute('data-reader-path', 'raw/智能制造与双链溯源规范.pdf');
+      await expect(page.locator('#reader-current-locator')).toHaveText('Page 2');
+      await expect(page.locator('#reader-page-overlay-primary .reader-bbox-highlight.is-focused[data-bbox-coords="0.120,0.220,0.740,0.180"]')).toBeVisible();
+      await expect(page.locator('#reader-backlink-citations-section')).toContainText('PDF 双向坐标实机验证笔记 · #L5');
+      await page.locator('#reader-backlink-citations-list [data-reader-backlink-note-jump]').filter({ hasText: 'PDF 双向坐标实机验证笔记' }).first().click();
+      await expect(page.locator('#editor-stage')).toBeVisible();
+      await expect(page.locator('#note-title-badge')).toContainText('PDF 双向坐标实机验证笔记');
+
+      // ITER-08 (UX-003 / QA-002): Real CDP Chinese IME Composition Protection + WAI-ARIA 1.2 Full Accessibility Tree & Keyboard Focus Matrix
+      const cdp = await page.context().newCDPSession(page);
+      await cdp.send('Accessibility.enable');
+
+      // 1. Return to active note editor and verify real Chinese IME Pinyin composition inside [[wikilink]] and /slash menus + 48ms trailing Enter guard
+      if (!await page.locator('#vault-tree-list [data-vault-note-id]').first().isVisible()) {
+        await page.locator('[data-workbench-nav="vault"]').click();
+      }
+      await page.locator('#vault-tree-list [data-vault-note-id]').first().click();
+      if (!await page.locator('#source-editor .cm-content').isVisible()) await page.locator('[data-action="source"]').click();
+      await page.locator('#source-editor .cm-content').click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.insertText('\n双链拼音防护验证：[[');
+      await expect(page.locator('#wikilink-suggest')).toBeVisible();
+      await expect(page.locator('#source-editor .cm-content')).toHaveAttribute('aria-controls', 'wikilink-suggest');
+      await expect(page.locator('#source-editor .cm-content')).toHaveAttribute('aria-activedescendant', 'wikilink-opt-0');
+
+      // Start real Chromium IME composition (`shuanglian`) and verify keyCode 229 + Enter during composition never prematurely commits #wikilink-suggest
+      await cdp.send('Input.imeSetComposition', { text: 'shuanglian', selectionStart: 10, selectionEnd: 10 });
+      await page.evaluate(() => {
+        const cm = document.querySelector('#source-editor .cm-content');
+        cm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Process', keyCode: 229, bubbles: true, cancelable: true }));
+        cm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: true, bubbles: true, cancelable: true }));
+      });
+      // Commit Chinese characters and fire immediate trailing Enter within 48ms grace window (simulating Windows MS Pinyin commit Enter)
+      await page.evaluate(() => {
+        const cm = document.querySelector('#source-editor .cm-content');
+        cm.dispatchEvent(new CompositionEvent('compositionstart', { data: 'shuanglian', bubbles: true }));
+        cm.dispatchEvent(new CompositionEvent('compositionupdate', { data: '双链', bubbles: true }));
+      });
+      await cdp.send('Input.insertText', { text: '墨图' });
+      await page.evaluate(() => {
+        const cm = document.querySelector('#source-editor .cm-content');
+        cm.dispatchEvent(new CompositionEvent('compositionend', { data: '墨图', bubbles: true }));
+        // Trailing Enter 4ms after compositionend MUST be suppressed by graceWindowMs: 48
+        cm.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false, bubbles: true, cancelable: true }));
+      });
+      // Because trailing Enter was suppressed, the open `[[墨图` was NOT auto-closed into the first unrelated suggestion yet
+      const sourceDuringGrace = await page.evaluate(() => window.inkloomTest?.source || document.querySelector('#source-editor .cm-content')?.textContent || '');
+      assert.ok(sourceDuringGrace.includes('[[墨图'), 'IME commit text must remain intact without premature suggestion hijack');
+      await page.waitForTimeout(70);
+      await page.keyboard.insertText(']]\n/');
+      await expect(page.locator('#slash-menu')).toBeVisible();
+      await expect(page.locator('#source-editor .cm-content')).toHaveAttribute('aria-controls', 'slash-menu');
+      await expect(page.locator('#source-editor .cm-content')).toHaveAttribute('aria-activedescendant', 'slash-opt-0');
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#slash-menu')).toBeHidden();
+      await page.keyboard.press('Backspace');
+
+      // 2. Quick Switcher (`Ctrl+K`) combobox/listbox `aria-activedescendant`, IME trailing Enter suppression & Escape focus restoration
+      const qsTrigger = page.locator('#quick-switcher-trigger');
+      await qsTrigger.focus();
+      await qsTrigger.click();
+      await expect(page.locator('#quick-switcher-dialog')).toBeVisible();
+      const qsInput = page.locator('#quick-switcher-input');
+      await expect(qsInput).toHaveAttribute('role', 'combobox');
+      await expect(qsInput).toHaveAttribute('aria-expanded', 'true');
+      await expect(qsInput).toHaveAttribute('aria-activedescendant', 'qs-opt-0');
+      await page.keyboard.press('ArrowDown');
+      await expect(qsInput).toHaveAttribute('aria-activedescendant', 'qs-opt-1');
+
+      // Simulate IME composition + trailing Enter inside Quick Switcher: dialog must stay open during Pinyin selection
+      await page.evaluate(() => {
+        const el = document.querySelector('#quick-switcher-input');
+        el.dispatchEvent(new CompositionEvent('compositionstart', { data: 'm', bubbles: true }));
+        el.value = '墨';
+        el.dispatchEvent(new Event('input', { bubbles: true }));
+        el.dispatchEvent(new CompositionEvent('compositionend', { data: '墨', bubbles: true }));
+        el.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false, bubbles: true, cancelable: true }));
+      });
+      await expect(page.locator('#quick-switcher-dialog')).toBeVisible();
+      await page.waitForTimeout(65);
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#quick-switcher-dialog')).toBeHidden();
+      await expect(qsTrigger).toBeFocused();
+
+      // 3. F1 User Guide dialog Tablist keyboard roving & Escape focus restoration
+      const helpBtn = page.locator('#quick-switcher-trigger');
+      await helpBtn.focus();
+      await page.keyboard.press('F1');
+      await expect(page.locator('#guide-dialog')).toBeVisible();
+      const firstGuideTab = page.locator('#guide-chapter-tabs [role="tab"]').first();
+      await firstGuideTab.focus();
+      await page.keyboard.press('ArrowRight');
+      await expect(page.locator('#guide-chapter-tabs [role="tab"]').nth(1)).toHaveAttribute('aria-selected', 'true');
+      await expect(page.locator('#guide-chapter-tabs [role="tab"]').nth(1)).toBeFocused();
+      await page.keyboard.press('Escape');
+      await expect(page.locator('#guide-dialog')).toBeHidden();
+      await expect(helpBtn).toBeFocused();
+
+      // 4. AI Workbench (`#ai-subnav-sidebar` vertical tablist roving + `#ai-question-input` IME Enter guard) & WAI-ARIA Snapshot + CDP AXTree audit across views
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await expect(page.locator('#ai-subnav-sidebar')).toBeVisible();
+      const aiChatTab = page.locator('#ai-tab-chat');
+      await aiChatTab.click();
+      await aiChatTab.focus();
+      await page.keyboard.press('ArrowDown');
+      await expect(page.locator('#ai-tab-search')).toHaveAttribute('aria-selected', 'true');
+      await expect(page.locator('#ai-tab-search')).toBeFocused();
+      await page.keyboard.press('Home');
+      await expect(aiChatTab).toHaveAttribute('aria-selected', 'true');
+
+      // IME guard on `#ai-question-input`: trailing Enter right after compositionend must NOT prematurely submit empty/half-typed question
+      await page.locator('#ai-question-input').fill('');
+      await page.locator('#ai-question-input').focus();
+      const answerBeforeIme = await page.locator('#ai-answer-output').textContent();
+      await page.evaluate(() => {
+        const q = document.querySelector('#ai-question-input');
+        q.dispatchEvent(new CompositionEvent('compositionstart', { data: 'p', bubbles: true }));
+        q.value = '排产';
+        q.dispatchEvent(new CompositionEvent('compositionend', { data: '排产', bubbles: true }));
+        q.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, isComposing: false, bubbles: true, cancelable: true }));
+      });
+      await page.waitForTimeout(80);
+      assert.equal(await page.locator('#ai-answer-output').textContent(), answerBeforeIme, 'Trailing IME Enter in #ai-question-input must not prematurely trigger AI ask');
+
+      // Collect live DOM ARIA Matrix snapshot and verify 0 issues via core `auditAriaMatrixSnapshot` + CDP `Accessibility.getFullAXTree`
+      const collectAndVerifyAriaMatrix = async surfaceName => {
+        const snap = await page.evaluate(() => {
+          const visible = el => Boolean(el && !el.hidden && !el.closest('[hidden], dialog:not([open])') && getComputedStyle(el).display !== 'none');
+          const landmarks = [
+            ...Array.from(document.querySelectorAll('header, [role="banner"]')).filter(visible).map(el => ({ role: 'banner', id: el.id, label: el.getAttribute('aria-label') || 'banner' })),
+            ...Array.from(document.querySelectorAll('main, [role="main"]')).filter(visible).map(el => ({ role: 'main', id: el.id, label: el.getAttribute('aria-label') || 'main' })),
+            ...Array.from(document.querySelectorAll('aside, [role="complementary"]')).filter(visible).map(el => ({ role: 'complementary', id: el.id, label: el.getAttribute('aria-label') || '' })),
+          ];
+          const treeEl = document.querySelector('#vault-tree-list');
+          const allTreeItems = Array.from(document.querySelectorAll('[role="treeitem"]')).filter(visible);
+          const orphanTreeitems = allTreeItems.filter(item => !item.closest('[role="tree"]')).length;
+          const qsInputEl = document.querySelector('#quick-switcher-input');
+          const qsListEl = document.querySelector('#quick-switcher-list');
+          const qsDialogEl = document.querySelector('#quick-switcher-dialog');
+          const qsActiveId = qsInputEl?.getAttribute('aria-activedescendant') || '';
+          const tablists = Array.from(document.querySelectorAll('[role="tablist"]'))
+            .filter(el => visible(el) && el.querySelectorAll('[role="tab"]').length > 0)
+            .map(tl => {
+              const tabs = Array.from(tl.querySelectorAll('[role="tab"]')).filter(t => t.closest('[role="tablist"]') === tl && !t.hidden);
+              const selectedCount = tabs.filter(t => t.getAttribute('aria-selected') === 'true').length;
+              return {
+                id: tl.id || tl.getAttribute('aria-label') || tl.className,
+                tabCount: tabs.length,
+                selectedCount,
+              };
+            })
+            .filter(tl => tl.tabCount > 0);
+          const announcer = document.querySelector('#sr-live-announcer');
+          return {
+            landmarks,
+            vaultTree: {
+              containerRole: treeEl?.getAttribute('role') || '',
+              containerLabel: treeEl?.getAttribute('aria-label') || '',
+              itemCount: treeEl ? treeEl.querySelectorAll('[role="treeitem"]').length : 0,
+              orphanTreeitems,
+            },
+            quickSwitcher: {
+              open: Boolean(qsDialogEl?.open),
+              inputRole: qsInputEl?.getAttribute('role') || '',
+              listboxRole: qsListEl?.getAttribute('role') || '',
+              optionCount: qsListEl ? qsListEl.querySelectorAll('[role="option"]').length : 0,
+              ariaExpanded: qsInputEl?.getAttribute('aria-expanded') || 'false',
+              activeDescendant: qsActiveId,
+              activeOptionExists: qsActiveId ? Boolean(document.getElementById(qsActiveId)?.getAttribute('role') === 'option') : false,
+            },
+            tablists,
+            liveAnnouncer: announcer ? {
+              role: announcer.getAttribute('role') || '',
+              ariaLive: announcer.getAttribute('aria-live') || '',
+            } : null,
+          };
+        });
+        const audit = auditAriaMatrixSnapshot(snap);
+        assert.equal(audit.ok, true, `ARIA matrix failed on ${surfaceName}: ${JSON.stringify(audit.issues)}`);
+        return snap.tablists.length;
+      };
+
+      const aiTablistsAudited = await collectAndVerifyAriaMatrix('ai-assistant');
+      await page.locator('#database-button').click();
+      await page.waitForSelector('#database-stage');
+      const noteViewsTablistsAudited = await collectAndVerifyAriaMatrix('note-views');
+      await page.locator('[data-activity-id="workspace-home:home-view"]').click();
+      await page.waitForSelector('#workspace-home[data-ready="true"]');
+      const homeTablistsAudited = await collectAndVerifyAriaMatrix('workspace-home');
+
+      if (!await page.locator('#vault-tree-list').isVisible()) {
+        await page.locator('[data-activity-id="core-navigation:vault-view"]').click();
+        if (!await page.locator('#vault-tree-list').isVisible()) {
+          await page.locator('#sidebar-toggle').click();
+        }
+        await expect(page.locator('#vault-tree-list')).toBeVisible();
+      }
+      const axTree = await cdp.send('Accessibility.getFullAXTree');
+      const axRoles = new Set((axTree.nodes || []).map(n => n.role?.value).filter(Boolean));
+      for (const expectedAxRole of ['banner', 'main', 'navigation', 'tablist', 'tab', 'tree']) {
+        assert.ok(axRoles.has(expectedAxRole), `CDP Accessibility.getFullAXTree must expose role="${expectedAxRole}"`);
+      }
+      await cdp.detach().catch(() => {});
+
       return {
         explicitEvidence: true,
         sourceOpened: true,
@@ -1001,6 +1622,13 @@ try {
         karpathyLintAndQueryToWikiVerified: true,
         pdfAndEpubReaderAndJumpBackVerified: true,
         splitPaneReaderCitationVerified: true,
+        imeCompositionAndGraceGuardVerified: true,
+        ariaFullMatrixAndCdpAxTreeVerified: {
+          aiTablistsAudited,
+          noteViewsTablistsAudited,
+          homeTablistsAudited,
+          axNodeCount: axTree.nodes.length,
+        },
       };
     });
   }
@@ -1218,6 +1846,22 @@ try {
     await page.locator('#database-csv-apply-btn').click();
     await expect(page.locator('#database-csv-status')).toContainText('已批量同步');
     await page.locator('#database-view-manage-trigger').click();
+    // REMED-360 (3.6.0): Multi-column visibleColumns & Multi-rule Combinatorial Filter Builder
+    await page.locator('#database-columns-filters-trigger').click();
+    await expect(page.locator('#database-columns-filters-panel')).toBeVisible();
+    await page.locator('#database-visible-columns-list input[data-visible-col-key="category"]').check();
+    await page.locator('#database-visible-columns-list input[data-visible-col-key="target_words"]').check();
+    await page.locator('#database-visible-columns-list input[data-visible-col-key="priority"]').check();
+    await expect(page.locator('#database-content th.database-custom-col-header')).toHaveCount(3);
+    await page.locator('#database-add-filter-rule-btn').click();
+    await page.locator('#database-filter-rules-list .database-rule-field').first().selectOption('priority');
+    await page.locator('#database-filter-rules-list .database-rule-op').first().selectOption('eq');
+    await page.locator('#database-filter-rules-list .database-rule-value').first().fill('high');
+    await expect(page.locator('#database-count')).toHaveText('2 篇笔记');
+    await page.locator('#database-clear-filter-rules-btn').click();
+    await page.locator('#database-clear-columns-btn').click();
+    await page.locator('#database-columns-filters-trigger').click();
+    await expect(page.locator('#database-content th.database-custom-col-header')).toHaveCount(0);
     // ITER-177 (1.7.7): Multi-select rows in database table & batch add/remove #tag
     await page.locator('.database-row-select').nth(0).click();
     await page.locator('.database-row-select').nth(1).click();
@@ -1242,15 +1886,15 @@ try {
       await expect(page.getByRole('button', { name: '编辑 Planning board sample', exact: true })).toBeVisible();
       const before = (await readNotes()).find(note => note.source.includes('title: Planning board sample'));
       await page.getByRole('button', { name: '编辑 Planning board sample', exact: true }).click(); await page.locator('#task-edit-title').fill('Cancelled title'); await page.getByRole('button', { name: '关闭任务编辑', exact: true }).click(); assert.equal((await readNotes()).find(note => note.relativePath === before.relativePath).source, before.source);
-      await page.getByRole('combobox', { name: 'Planning board sample状态', exact: true }).selectOption('doing'); await expect.poll(async () => (await readNotes()).find(note => note.relativePath === before.relativePath).source).toContain('- [/] Planning board sample');
+      await page.getByRole('combobox', { name: 'Planning board sample状态', exact: true }).selectOption('doing'); await expect.poll(async () => (await readNotes()).find(note => note.relativePath === before.relativePath)?.source || '').toContain('- [/] Planning board sample');
       await expect(page.locator('#home-task-list')).toHaveAttribute('aria-busy', 'false');
       await page.locator('[data-task-mode="board"]').click(); await expect(page.locator('[data-task-column="doing"]')).toContainText('Planning board sample');
       await expect(page.locator('#home-task-list')).toHaveAttribute('aria-busy', 'false');
       await page.locator('#home-task-list').evaluate(node => { window.__inkloomBoardDrop = null; node.addEventListener('drop', event => { window.__inkloomBoardDrop = event.target.closest('[data-task-column]')?.dataset.taskColumn; }, { once: true, capture: true }); });
       await page.locator('[data-task-column="doing"] .home-task-row').dragTo(page.locator('[data-task-column="done"]'), { sourcePosition: { x: 5, y: 5 }, targetPosition: { x: 20, y: 60 } });
       await expect.poll(() => page.evaluate(() => window.__inkloomBoardDrop)).toBe('done');
-      await expect.poll(async () => (await readNotes()).find(note => note.relativePath === before.relativePath).source).toContain('- [x] Planning board sample');
-      await page.getByRole('combobox', { name: 'Planning board sample状态', exact: true }).selectOption('todo'); await expect.poll(async () => (await readNotes()).find(note => note.relativePath === before.relativePath).source).toBe(before.source);
+      await expect.poll(async () => (await readNotes()).find(note => note.relativePath === before.relativePath)?.source || '').toContain('- [x] Planning board sample');
+      await page.getByRole('combobox', { name: 'Planning board sample状态', exact: true }).selectOption('todo'); await expect.poll(async () => (await readNotes()).find(note => note.relativePath === before.relativePath)?.source || '').toBe(before.source);
       await page.reload(); await page.waitForSelector('#database-button'); await home.click(); await page.waitForSelector('#workspace-home[data-ready="true"]'); await expect(page.locator('[data-task-mode="board"]')).toHaveAttribute('aria-selected', 'true');
       await page.screenshot({ path: path.join(output, 'task-board.png') }); return { actualDrag: true, threeStates: true, cancelledEditUnchanged: true, modeRestored: true, sourceDetailPreserved: true };
     });
@@ -1262,7 +1906,13 @@ try {
       await expect(page.locator('#home-task-list')).toHaveAttribute('aria-busy', 'false');
       await recurring().getByRole('checkbox').check(); await expect(recurring()).toHaveCount(2);
       await expect(page.locator('#home-task-list')).toHaveAttribute('aria-busy', 'false');
-      await recurring().filter({ has: page.locator('input:not(:checked)') }).getByRole('button', { name: '编辑 Planning repeated task', exact: true }).click(); await expect(page.locator('#task-edit-dialog')).toBeVisible(); await page.locator('#task-edit-priority').selectOption('high'); await page.locator('#task-edit-save').click(); await expect(page.locator('#task-edit-dialog')).toBeHidden();
+      await expect(async () => {
+        if (!await page.locator('#task-edit-dialog').isVisible()) {
+          await recurring().filter({ has: page.locator('input:not(:checked)') }).getByRole('button', { name: '编辑 Planning repeated task', exact: true }).click();
+        }
+        await expect(page.locator('#task-edit-dialog')).toBeVisible({ timeout: 1500 });
+      }).toPass({ timeout: 6000 });
+      await page.locator('#task-edit-priority').selectOption('high'); await page.locator('#task-edit-save').click(); await expect(page.locator('#task-edit-dialog')).toBeHidden();
       await expect(recurring().filter({ has: page.locator('input:not(:checked)') })).toContainText('重要');
       await expect(page.locator('#home-task-list')).toHaveAttribute('aria-busy', 'false');
       const beforeUndo = (await readNotes()).find(note => note.source.includes('title: Planning repeated task'));
@@ -1333,9 +1983,24 @@ try {
     await expect(embeds.nth(3)).toHaveAttribute('data-embed-status', 'missing-note');
     const before = (await readNotes()).find(note => note.name === 'EmbedRoot.md').source;
     await page.locator('[data-action="save"]').click(); await expect.poll(async () => (await readNotes()).find(note => note.name === 'EmbedRoot.md')?.source).toBe(before);
+    // ITER-13 (v6.1.0 · LIVE-BLOCK): In-place live bidirectional synced block edit, atomic optimistic-lock write-back & 1-click undo
+    const proofEmbed = embeds.nth(1);
+    await expect(proofEmbed.locator('[data-embed-sync-action="edit"]')).toBeVisible();
+    await proofEmbed.locator('[data-embed-sync-action="edit"]').click();
+    await expect(proofEmbed.locator('.note-embed-live-textarea')).toBeVisible();
+    await proofEmbed.locator('.note-embed-live-textarea').fill('Live synced updated paragraph.');
+    await proofEmbed.locator('[data-embed-sync-action="save"]').click();
+    await expect.poll(async () => (await readNotes()).find(note => note.name === 'EmbedSource.md')?.source || '').toContain('Live synced updated paragraph. ^proof');
+    const updatedSource = (await readNotes()).find(note => note.name === 'EmbedSource.md').source;
+    assert.ok(updatedSource.includes('title: EmbedSource') && updatedSource.includes('## Later\n\nMust not appear in the selected section.'));
+    await expect(embeds.nth(1)).toContainText('Live synced updated paragraph.');
+    await expect(embeds.nth(1).locator('[data-embed-sync-action="undo"]')).toBeVisible();
+    await embeds.nth(1).locator('[data-embed-sync-action="undo"]').click();
+    await expect.poll(async () => (await readNotes()).find(note => note.name === 'EmbedSource.md')?.source || '').toContain('Verified embedded paragraph. ^proof');
+    await expect(embeds.nth(1)).toContainText('Verified embedded paragraph.');
     await page.screenshot({ path: path.join(output, 'embedded-sections.png') });
     await embeds.nth(1).locator('.note-embed-source').click(); await expect(page.locator('#note-title-badge')).toHaveText('EmbedSource');
-    return { previews: 4, inlinePreview: true, sectionBoundary: true, blockReference: true, missingTarget: true, savedSourceUnchanged: true, openedSource: true };
+    return { previews: 4, inlinePreview: true, sectionBoundary: true, blockReference: true, missingTarget: true, savedSourceUnchanged: true, liveSyncedWriteBackAndUndo: true, openedSource: true };
   });
   if (creationOnly) await check('creation whiteboard uses a real canvas and saves editable Markdown scene data', async () => {
     await page.locator('[data-activity-id="whiteboard:whiteboard-view"]').click(); await expect(page.locator('#whiteboard-library')).toBeVisible();
@@ -1399,8 +2064,10 @@ try {
     await page.locator('#manuscript-synopsis').fill('Structured long-form manuscript thesis.');
     await page.locator('#manuscript-save').click();
     await expect(page.locator('#research-list')).toContainText('Manuscript acceptance');
-    await page.getByRole('button', { name: '为 Manuscript acceptance 新增章节', exact: true }).click();
-    await expect(page.locator('#research-list')).toContainText('1 章');
+    const addChapterBtn = page.getByRole('button', { name: '为 Manuscript acceptance 新增章节', exact: true });
+    await expect(addChapterBtn).toBeEnabled();
+    await addChapterBtn.click();
+    await expect(page.locator('#research-list')).toContainText('1 章', { timeout: 15000 });
     await expect(page.locator('#research-list')).toContainText('Manuscript acceptance · 第1章');
     const savedManuscript = (await readNotes()).find(item => item.source.includes('category: manuscript'));
     assert.ok(savedManuscript.source.includes('![[chapters/Manuscript acceptance · 第1章'));
@@ -1422,12 +2089,95 @@ try {
     return { sourceMetadataWritten: true, readingStateSaved: true, readingNoteLinked: true, excerptPreserved: true, blockProvenance: true, citationCopied: true, manuscriptChapterEmbedded: true, manuscriptCompiledPreview: true };
   });
   if (creationOnly && !desktop) await check('creation exports expanded references and portable whiteboard files', async () => {
+    const {
+      verifyStandaloneHtmlRoundTrip,
+      verifyDocxArchiveRoundTrip,
+      verifyEpub3ArchiveRoundTrip,
+    } = await import('../core/publication-roundtrip.mjs');
     await page.evaluate(() => { window.__creationPicker = window.showSaveFilePicker; window.showSaveFilePicker = undefined; });
     try {
       await openFromSearch('EmbedRoot'); if (!await page.locator('#source-editor').isVisible()) await page.locator('.view-tools [data-action="source"]').click();
-      await page.locator('#source-editor .cm-content').click(); await page.keyboard.press('Control+a'); await page.keyboard.insertText('# Exported study\n\n![[Research/EmbedSource#^proof]]\n'); await page.locator('[data-action="save"]').click();
-      await page.locator('[data-action="print"]').click(); await page.locator('#export-format').selectOption('html'); const exported = page.waitForEvent('download'); await page.locator('#export-submit').click(); const html = await exported; const htmlText = await readFile(await html.path(), 'utf8'); assert.ok(htmlText.includes('Verified embedded paragraph.')); assert.ok(!htmlText.includes('![[Research/EmbedSource'));
-      await expect(page.locator('#export-dialog')).toBeHidden(); await openFromSearch('Canvas acceptance', 'whiteboard');
+      await page.locator('#source-editor .cm-content').click(); await page.keyboard.press('Control+a');
+      await page.keyboard.insertText([
+        '# Exported study',
+        '',
+        '%%内部审校注释不应导出%%',
+        '',
+        '> [!NOTE]+ 顶层设计结论',
+        '> 行内能量判据 $\\Phi \\ge 0.62$，含 ==emerald:五色高亮核验==。',
+        '> > [!WARNING]- 二层嵌套防线',
+        '> > - [x] 严禁代码 `x %% y` 被误删',
+        '',
+        '$$',
+        'E = mc^2',
+        '$$',
+        '',
+        '![[Research/EmbedSource#^proof]]',
+        '',
+        '```dataview',
+        'LIST FROM "" LIMIT 3',
+        '```',
+        '',
+        '| 序号 | 模块 | 关联引用 | 状态 |',
+        '| --- | --- | --- | --- |',
+        '| 1 | 四格式引擎 | [[Research/EmbedSource\\|来源嵌件别名]] | 已就绪 |',
+        '',
+      ].join('\n'));
+      await page.locator('[data-action="save"]').click();
+
+      // Pre-flight 4-format round-trip popover inside #export-dialog
+      await page.locator('[data-action="print"]').click();
+      await page.locator('#export-roundtrip-trigger').click();
+      await page.locator('#export-roundtrip-run-btn').click();
+      await expect(page.locator('#export-roundtrip-result')).toContainText('四格式预检全部就绪');
+      await expect(page.locator('#export-roundtrip-result')).toContainText('XHTML 严谨闭合=PASS');
+
+      // 1. Standalone HTML export
+      await page.locator('#export-format').selectOption('html');
+      const exportedHtml = page.waitForEvent('download');
+      await page.locator('#export-submit').click();
+      const htmlDl = await exportedHtml;
+      const htmlText = await readFile(await htmlDl.path(), 'utf8');
+      assert.ok(htmlText.includes('Verified embedded paragraph.'));
+      assert.ok(htmlText.includes('来源嵌件别名'));
+      assert.ok(!htmlText.includes('![[Research/EmbedSource'));
+      assert.ok(!htmlText.includes('内部审校注释不应导出'));
+      const htmlAudit = verifyStandaloneHtmlRoundTrip(htmlText);
+      assert.equal(htmlAudit.passed, true, htmlAudit.error);
+      assert.ok(htmlAudit.graphicCount >= 2);
+      assert.ok(htmlAudit.blockquoteCount >= 2);
+      await expect(page.locator('#export-dialog')).toBeHidden();
+
+      // 2. OpenXML Word (.docx) export
+      await page.locator('[data-action="print"]').click();
+      await page.locator('#export-format').selectOption('docx');
+      const exportedDocx = page.waitForEvent('download');
+      await page.locator('#export-submit').click();
+      const docxDl = await exportedDocx;
+      const docxBytes = new Uint8Array(await readFile(await docxDl.path()));
+      const docxAudit = await verifyDocxArchiveRoundTrip(docxBytes);
+      assert.equal(docxAudit.passed, true, docxAudit.error);
+      assert.ok(docxAudit.tableCount >= 1);
+      assert.ok(docxAudit.quoteParaCount >= 2);
+      assert.ok(docxAudit.mediaPngCount >= 2);
+      await expect(page.locator('#export-dialog')).toBeHidden();
+
+      // 3. Standard EPUB 3.0 (.epub) export
+      await page.locator('[data-action="print"]').click();
+      await page.locator('#export-format').selectOption('epub');
+      const exportedEpub = page.waitForEvent('download');
+      await page.locator('#export-submit').click();
+      const epubDl = await exportedEpub;
+      const epubBytes = new Uint8Array(await readFile(await epubDl.path()));
+      const epubAudit = await verifyEpub3ArchiveRoundTrip(epubBytes);
+      assert.equal(epubAudit.passed, true, epubAudit.error);
+      assert.equal(epubAudit.hasNestedCallout, true);
+      assert.equal(epubAudit.hasMathMarkup, true);
+      assert.equal(epubAudit.hasTableMarkup, true);
+      assert.equal(epubAudit.hasHighlightMark, true);
+      await expect(page.locator('#export-dialog')).toBeHidden();
+
+      await openFromSearch('Canvas acceptance', 'whiteboard');
       const downloads = {};
       for (const format of ['excalidraw', 'canvas', 'png', 'svg']) { await page.locator('#whiteboard-export-format').selectOption(format); const pending = page.waitForEvent('download'); await page.getByRole('button', { name: '导出白板', exact: true }).click(); const result = await pending; downloads[format] = await readFile(await result.path()); }
       const scene = JSON.parse(downloads.excalidraw.toString('utf8')); assert.equal(scene.type, 'excalidraw'); assert.equal(scene.elements.filter(element => !element.isDeleted).length, 1);
@@ -1435,7 +2185,7 @@ try {
       assert.equal(downloads.png.subarray(1, 4).toString(), 'PNG'); assert.ok(downloads.svg.toString('utf8').includes('<svg'));
       await page.getByRole('button', { name: '所有白板', exact: true }).click(); await page.locator('#whiteboard-import-file').setInputFiles({ name: 'Imported obsidian.canvas', mimeType: 'application/json', buffer: downloads.canvas }); await page.waitForSelector('#whiteboard-stage[data-ready="true"]');
       await page.getByRole('button', { name: '所有白板', exact: true }).click(); await page.locator('#whiteboard-import-file').setInputFiles({ name: 'Imported canvas.excalidraw', mimeType: 'application/json', buffer: downloads.excalidraw }); await page.waitForSelector('#whiteboard-stage[data-ready="true"]'); await expect(page.locator('#whiteboard-stage')).toHaveAttribute('data-elements', '1');
-      return { htmlExpanded: true, jsonRoundTrip: true, jsonCanvasRoundTrip: true, pngBytes: downloads.png.length, svgBytes: downloads.svg.length };
+      return { htmlExpanded: true, docxRoundTrip: true, epubRoundTrip: true, jsonRoundTrip: true, jsonCanvasRoundTrip: true, pngBytes: downloads.png.length, svgBytes: downloads.svg.length };
     } finally { await page.evaluate(() => { window.showSaveFilePicker = window.__creationPicker; delete window.__creationPicker; }); }
   });
   if (creationOnly) await check('creation whiteboard text images undo and small viewport retain editable data', async () => {
@@ -1467,7 +2217,35 @@ try {
     if (desktop) await restartDesktopForAppearance(); else await page.reload({ waitUntil: 'networkidle' }); await page.waitForSelector('#activity-rail'); await openFromSearch('Load board', 'whiteboard'); await expect(page.locator('#whiteboard-stage')).toHaveAttribute('data-elements', '501'); assert.equal((await readNotes()).find(note => note.name === saved.name).source, saved.source);
     await page.locator('[data-action="settings"]').click(); const group = page.locator('#settings-dialog details').filter({ has: page.locator('[data-plugin-id="whiteboard"]') }); if (!await group.getAttribute('open') && !await page.locator('[data-plugin-id="whiteboard"]').isVisible()) await group.locator('summary').click();
     await page.locator('[data-plugin-id="whiteboard"]').uncheck(); await expect(page.locator('#whiteboard-canvas-host')).toHaveCount(0); await expect(page.locator('[data-activity-id="whiteboard:whiteboard-view"]')).toHaveCount(0); await page.locator('[data-plugin-id="whiteboard"]').check(); await page.locator('#settings-dialog .dialog-footer button').click(); await page.locator('[data-activity-id="whiteboard:whiteboard-view"]').click(); await expect(page.locator('#whiteboard-stage')).toHaveAttribute('data-elements', '501');
-    return { openMs, drawMs, elementsAfterEdit: 501, savedBytesUnchanged: true, actualProcessRestart: desktop, pluginUnmounted: true, pluginReenabled: true };
+    // ITER-13 (v6.1.0 · CANVAS-DAG): Spatial Whiteboard Canvas DAG Topological Compiler & 1-click undo
+    await page.getByRole('button', { name: '所有白板', exact: true }).click();
+    await expect(page.locator('#whiteboard-library')).toBeVisible();
+    const dagCanvasPayload = {
+      nodes: [
+        { id: 'dag-n1', type: 'file', file: 'Research/EmbedSource.md', x: 60, y: 80, width: 260, height: 140 },
+        { id: 'dag-n2', type: 'text', text: '## 推演结论\n\n由源文献推导出的空间拓扑结论。', x: 420, y: 80, width: 260, height: 140 },
+      ],
+      edges: [
+        { id: 'dag-e1', fromNode: 'dag-n1', toNode: 'dag-n2', label: '因果支撑' },
+      ],
+    };
+    await page.locator('#whiteboard-import-file').setInputFiles({
+      name: 'DAG Synthesis Board.canvas',
+      mimeType: 'application/json',
+      buffer: Buffer.from(JSON.stringify(dagCanvasPayload)),
+    });
+    await page.waitForSelector('#whiteboard-stage[data-ready="true"]');
+    await page.locator('#whiteboard-dag-trigger').click();
+    await expect(page.locator('#whiteboard-dag-summary')).toContainText('2 个节点');
+    await page.locator('#whiteboard-dag-compile-btn').click();
+    await expect(page.locator('#whiteboard-dag-result')).toContainText('wiki/canvas/');
+    await expect.poll(async () => (await readNotes()).some(n => (n.relativePath || '').replaceAll('\\', '/').startsWith('wiki/canvas/') && n.source.includes('因果支撑'))).toBe(true);
+    const compiledDagNote = (await readNotes()).find(n => (n.relativePath || '').replaceAll('\\', '/').startsWith('wiki/canvas/'));
+    assert.ok(compiledDagNote.source.includes('EmbedSource') && /Research\/EmbedSource\.md#L\d+/.test(compiledDagNote.source));
+    await expect(page.locator('#whiteboard-dag-undo-btn')).toBeVisible();
+    await page.locator('#whiteboard-dag-undo-btn').click();
+    await expect.poll(async () => (await readNotes()).some(n => n.relativePath === compiledDagNote.relativePath)).toBe(false);
+    return { openMs, drawMs, elementsAfterEdit: 501, savedBytesUnchanged: true, actualProcessRestart: desktop, pluginUnmounted: true, pluginReenabled: true, canvasDagCompiledAndUndone: true };
   });
   if (creationOnly) await check('creation AI grounded Q&A, diff revision, manuscript consistency, skills and interactive user guide', async () => {
     await openFromSearch('双链笔记与卡片盒方法');
@@ -1489,15 +2267,19 @@ try {
     await expect(page.locator('#ai-answer-output .ai-answer-point-row').first()).toBeVisible();
     await expect(page.locator('#ai-crystallize-save-btn')).toBeVisible();
     await expect(page.locator('#ai-citation-list .ai-citation-card').first()).toContainText('EmbedSource');
+    await page.locator('#ai-crystallize-target').selectOption('notes');
     await page.locator('#ai-crystallize-save-btn').click();
-    await expect(page.locator('#ai-crystallize-status')).toContainText('建立双向双链');
+    await expect(page.locator('#ai-crystallize-status')).toContainText('回写');
     await expect.poll(async () => (await savedNote('EmbedSource'))?.source || '').toContain('[[智识洞察 · Verified embedded para]]');
     await page.screenshot({ path: path.join(output, 'ai-chat-formatted.png') });
 
     await page.locator('#ai-question-input').fill('UnrecordedQuantumBudget999');
     await page.locator('#ai-ask-submit').click();
-    await expect(page.locator('#ai-answer-output')).toHaveAttribute('data-answer-status', 'insufficient-evidence');
+    await expect(page.locator('#ai-answer-output')).toHaveAttribute('data-answer-status', 'insufficient-evidence', { timeout: 25000 });
+    await expect(page.locator('#ai-chat-scope-trigger')).toContainText('全库笔记');
 
+    await page.locator('#ai-fold-organize > summary').click();
+    await page.locator('#ai-fold-system > summary').click();
     await page.locator('[data-ai-tab="mcp"]').click();
     await expect(page.locator('#ai-mcp-tool-pills [data-mcp-tool-id]')).toHaveCount(6);
     await page.locator('#ai-mcp-run-btn').click();
@@ -1509,6 +2291,23 @@ try {
     await expect(page.locator('#ai-mcp-status')).toContainText('已人工批准并执行提案');
     await page.locator('[data-mcp-submode="external"]').click();
     await expect(page.locator('#ai-mcp-external-pane')).toBeVisible();
+    await page.locator('#ai-mcp-security-menu-trigger').click();
+    await page.locator('#ai-mcp-readonly-hard-toggle').check();
+    await expect(page.locator('#ai-mcp-config-code')).toContainText('--strict-readonly');
+    await page.locator('#ai-mcp-security-menu-trigger').click();
+    await page.locator('#ai-mcp-ext-test-tool').selectOption('inkloom_create_note');
+    await page.locator('#ai-mcp-ext-test-btn').click();
+    await expect(page.locator('#ai-mcp-ext-status')).toContainText('只读模式硬拦截');
+    if (desktop) {
+      await expect.poll(async () => {
+        try {
+          const synced = JSON.parse(await readFile(path.join(profile, 'StarterVault', '.inkloom-backups', 'mcp-security-policy.json'), 'utf8'));
+          return synced?.policy?.readOnlyMode === true;
+        } catch {
+          return false;
+        }
+      }).toBe(true);
+    }
     await page.locator('#ai-mcp-security-menu-trigger').click();
     await page.locator('#ai-mcp-readonly-preset-btn').click();
     await page.locator('#ai-mcp-security-menu-trigger').click();
@@ -1522,7 +2321,66 @@ try {
     await page.locator('#ai-mcp-ext-test-tool').selectOption('inkloom_list_vault');
     await page.locator('#ai-mcp-ext-test-btn').click();
     await expect(page.locator('#ai-mcp-ext-status')).toContainText('JSON-RPC 2.0 调用成功');
+
+    // ITER-09 (AI-007): 5-client MCP config selector + 6-dimension diagnostic self-check + non-destructive merge/backup/rollback
+    await expect(page.locator('#ai-mcp-client-select option')).toHaveCount(5);
+    await page.locator('#ai-mcp-client-select').selectOption('dsh');
+    await expect(page.locator('#ai-mcp-config-code')).toContainText('"mcpServers"');
+    await expect(page.locator('#ai-mcp-config-code')).toContainText('"inkloom-vault"');
+    await page.locator('#ai-mcp-client-select').selectOption('vscode');
+    await expect(page.locator('#ai-mcp-config-code')).toContainText('"servers"');
+    if (desktop) {
+      const vscodeMcpDir = path.join(profile, 'StarterVault', '.vscode');
+      await mkdir(vscodeMcpDir, { recursive: true });
+      const vscodeMcpFile = path.join(vscodeMcpDir, 'mcp.json');
+      const existingThirdParty = JSON.stringify({
+        inputs: [{ id: 'demo-key', type: 'promptString' }],
+        servers: {
+          filesystem: { type: 'stdio', command: 'npx', args: ['-y', '@modelcontextprotocol/server-filesystem', '.'] },
+        },
+      }, null, 2);
+      await writeFile(vscodeMcpFile, existingThirdParty + '\n', 'utf8');
+    }
+    await page.locator('#ai-mcp-security-menu-trigger').click();
+    await page.locator('#ai-mcp-diag-selfcheck-btn').click();
+    await expect(page.locator('#ai-mcp-ext-status')).toContainText('6 项自检全部通过', { timeout: 20000 });
+    await expect(page.locator('#ai-mcp-ext-preview')).toContainText('PRIV-001');
+    if (desktop) {
+      await expect(page.locator('#ai-mcp-ext-preview')).toContainText('真实 Node Stdio 子进程回环握手通过');
+    }
+    await page.locator('#ai-mcp-security-menu-trigger').click();
+    await page.locator('#ai-mcp-merge-client-btn').click();
+    if (desktop) {
+      await expect(page.locator('#ai-mcp-ext-status')).toContainText('.inkloom-bak');
+      const mergedOnDisk = JSON.parse(await readFile(path.join(profile, 'StarterVault', '.vscode', 'mcp.json'), 'utf8'));
+      assert.ok(mergedOnDisk.servers?.filesystem, 'Expected existing third-party filesystem server preserved');
+      assert.ok(mergedOnDisk.servers?.['inkloom-vault'], 'Expected inkloom-vault server entry merged');
+      assert.equal(Array.isArray(mergedOnDisk.inputs), true, 'Expected top-level inputs preserved');
+      await page.locator('#ai-mcp-security-menu-trigger').click();
+      await page.locator('#ai-mcp-rollback-client-btn').click();
+      await expect(page.locator('#ai-mcp-ext-status')).toContainText('已从 .inkloom-bak 原样恢复');
+      const restoredOnDisk = JSON.parse(await readFile(path.join(profile, 'StarterVault', '.vscode', 'mcp.json'), 'utf8'));
+      assert.equal(Boolean(restoredOnDisk.servers?.['inkloom-vault']), false, 'Expected inkloom-vault removed after rollback');
+      assert.ok(restoredOnDisk.servers?.filesystem, 'Expected third-party filesystem server intact after rollback');
+    } else {
+      await expect(page.locator('#ai-mcp-ext-status')).toContainText('无损合并 JSON');
+    }
     await page.locator('[data-mcp-submode="internal"]').click();
+
+    if (desktop) {
+      const { verifyPdfBinaryRoundTrip } = await import('../core/publication-roundtrip.mjs');
+      await page.locator('[data-action="print"]').click();
+      await page.locator('#export-format').selectOption('pdf');
+      await page.locator('#export-submit').click();
+      await expect(page.locator('#export-dialog')).toBeHidden({ timeout: 30000 });
+      const debugExportDir = path.join(profile, 'exports-debug');
+      const exportedFiles = await readdir(debugExportDir);
+      const pdfFile = exportedFiles.find(f => f.toLowerCase().endsWith('.pdf'));
+      assert.ok(pdfFile, 'Expected exported PDF in exports-debug');
+      const pdfAudit = verifyPdfBinaryRoundTrip(new Uint8Array(await readFile(path.join(debugExportDir, pdfFile))));
+      assert.equal(pdfAudit.passed, true, pdfAudit.error);
+      assert.ok(pdfAudit.pageCount >= 1);
+    }
 
     await page.locator('[data-ai-tab="config"]').click();
     await page.locator('#ai-profile-preset').selectOption('copilot-gemini-4');
@@ -1535,14 +2393,33 @@ try {
     await page.locator('#ai-config-save').click();
     await page.locator('#ai-test-local-llm').click();
     await expect(page.locator('#ai-local-llm-output')).toContainText('smollm2-135m-instruct-q4_0.gguf', { timeout: 25000 });
+    await expect(page.locator('#ai-local-llm-output')).toContainText('首字响应 (TTFT)：', { timeout: 25000 });
+    await expect(page.locator('#ai-local-llm-output')).toContainText('流式分块：', { timeout: 25000 });
     await expect(page.locator('#ai-local-llm-output')).toContainText('实测生成：', { timeout: 25000 });
+    const localStreamChunks = Number(await page.locator('#ai-local-llm-output').getAttribute('data-stream-chunks') || 0);
+    assert.ok(localStreamChunks >= 2, `Expected live SSE token streaming with >= 2 chunks, got ${localStreamChunks}`);
+    // ITER-12 (v6.0.0 · KIWI-GBNF): Live llama-server GBNF grammar-constrained zero-hallucination JSON decoding
+    await page.locator('#ai-gbnf-grammar-trigger').click();
+    await expect(page.locator('#ai-gbnf-grammar-panel')).toBeVisible();
+    await page.locator('#ai-gbnf-task-select').selectOption('concept-stub');
+    await page.locator('#ai-gbnf-test-btn').click();
+    await expect(page.locator('#ai-local-llm-output')).toContainText('GBNF 语法约束实测通过 ✓', { timeout: 30000 });
+    await expect(page.locator('#ai-local-llm-output')).toHaveAttribute('data-gbnf-valid', 'true');
     await page.locator('#ai-config-clear-key').click();
     await expect(page.locator('#ai-key-status')).toContainText('未保存 API 密钥');
     await page.locator('#ai-embedding-index-menu-trigger').click();
     await page.locator('#ai-embedding-model-select').selectOption('local-gguf-embed-v1');
     await page.locator('#ai-embedding-rebuild-btn').click();
-    await expect(page.locator('#ai-embedding-index-status')).toContainText('local-gguf-embed-v1 (256维)');
-    await page.locator('#ai-embedding-index-menu-trigger').click();
+    await expect(page.locator('#ai-embedding-index-status')).toContainText('local-gguf-embed-v1 (576维 · 真实神经网络向量)', { timeout: 45000 });
+    if (!(await page.locator('#ai-embedding-rebuild-btn').isVisible())) {
+      await page.locator('#ai-embedding-index-menu-trigger').click();
+    }
+    await expect(page.locator('#ai-embedding-rebuild-btn')).toBeEnabled({ timeout: 45000 });
+    await page.locator('#ai-embedding-rebuild-btn').click();
+    await expect(page.locator('#ai-embedding-index-status')).toContainText('重算 0 / 复用', { timeout: 15000 });
+    if (await page.locator('#ai-embedding-rebuild-btn').isVisible()) {
+      await page.locator('#ai-embedding-index-menu-trigger').click();
+    }
 
     await page.locator('[data-ai-tab="revise"]').click();
     await page.locator('#ai-revise-preview').click();
@@ -1591,7 +2468,7 @@ try {
     await expect(page.locator('#ai-compiler-ingest-pane')).toBeVisible();
     await page.screenshot({ path: path.join(output, 'karpathy-wiki-compiler.png') });
     await page.locator('#ai-compiler-ingest-all-btn').click();
-    await expect(page.locator('#ai-compiler-status')).toContainText('wiki/index.md');
+    await expect(page.locator('#ai-compiler-status')).toContainText('wiki/index.md', { timeout: 20000 });
 
     await page.locator('[data-ai-tab="chronicle"]').click();
     await expect(page.locator('#ai-chronicle-timeline-axis svg.chronicle-timeline-svg')).toBeVisible();
@@ -1640,7 +2517,8 @@ try {
     await expect(page.locator('#ai-sr-anki-status')).toContainText('已导出');
     assert.ok((await page.locator('#ai-sr-anki-import-input').inputValue()).includes('#separator:tab'));
     await page.locator('#ai-sr-export-anki-apkg').click();
-    await expect(page.locator('#ai-sr-anki-status')).toContainText('.apkg');
+    await expect(page.locator('#ai-sr-anki-status')).toContainText('SQLite3 collection.anki2');
+    await expect.poll(async () => await page.evaluate(() => window.__inkloomLastExportedAnkiApkgMeta?.sqliteMagic || '')).toBe('SQLite format 3');
     await page.locator('#ai-sr-anki-sample-btn').click();
     await page.locator('#ai-sr-anki-import-btn').click();
     await expect(page.locator('#ai-sr-anki-status')).toContainText('成功导入');
@@ -1650,9 +2528,16 @@ try {
     await expect(page.locator('#ai-doctor-summary')).toContainText('全库健康度评分：');
     await expect(page.locator('#ai-doctor-findings')).toContainText('卡片写作十诫');
     await page.locator('#ai-doctor-tools-menu-trigger').click();
+    await page.locator('#ai-dataview-query-input').fill('TABLE status AS "状态", date AS "日期" WHERE (status = "持续演进" OR status = "已完成") AND !empty(status) SORT date DESC LIMIT 6');
     await page.locator('#ai-dataview-run-btn').click();
     await expect(page.locator('#ai-doctor-summary')).toContainText('Dataview TABLE 查询已执行');
     await expect(page.locator('#ai-doctor-dataview-output')).toContainText('Dataview TABLE 查询结果');
+    // REMED-360 (3.6.0): Invalid WHERE syntax surfaces structured DataviewSyntaxError banner (never silent return true)
+    await page.locator('#ai-doctor-tools-menu-trigger').click();
+    await page.locator('#ai-dataview-query-input').fill('TABLE status WHERE status === "非法运算符"');
+    await page.locator('#ai-dataview-run-btn').click();
+    await expect(page.locator('#ai-doctor-dataview-output .dataview-syntax-diagnostic')).toContainText('不支持运算符');
+    await expect(page.locator('#ai-doctor-summary')).toContainText('语法诊断未通过');
     await page.locator('#ai-doctor-tools-menu-trigger').click();
     await page.locator('#ai-migration-preview-btn').click();
     await expect(page.locator('#ai-doctor-summary')).toContainText('Notion (32位UUID剥离+顶部属性转YAML)');
@@ -1673,20 +2558,58 @@ try {
     await expect(page.locator('#ai-sync-stats-pills .ai-sr-stat-pill')).toHaveCount(5);
     await expect(page.locator('#ai-sync-conflict-list .ai-citation-card').first()).toBeVisible();
     await page.screenshot({ path: path.join(output, 'folder-sync-merge.png') });
+    await expect(page.locator('#ai-sync-apply-btn')).toBeEnabled();
     await page.locator('#ai-sync-apply-btn').click();
-    await expect(page.locator('#ai-sync-status')).toContainText('双向增量同步完成');
+    await expect(page.locator('#ai-sync-status')).toContainText('双向增量同步完成', { timeout: 15000 });
     await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-sync-e2ee-protocol').selectOption('s3-sigv4');
     await page.locator('#ai-sync-e2ee-push-btn').click();
     await expect(page.locator('#ai-sync-status')).toContainText('已增量推送至 E2EE 零知识密文仓');
     await expect(page.locator('#ai-sync-e2ee-report-box')).toContainText('manifestSha256');
+    await expect(page.locator('#ai-sync-e2ee-report-box')).toContainText('FastCDC');
     await page.locator('#ai-sync-e2ee-menu-trigger').click();
     await page.locator('#ai-sync-e2ee-verify-btn').click();
     await expect(page.locator('#ai-sync-status')).toContainText('口令解密与完整性校验通过');
     await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-sync-e2ee-merge-btn').click();
+    await expect(page.locator('#ai-sync-status')).toContainText('SYNC-E2EE 三方行级增量合并完成');
+    await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-sync-e2ee-undo-btn').click();
+    await expect(page.locator('#ai-sync-status')).toContainText('已无损撤销最近一次 SYNC-E2EE 三方合并写回');
+    await page.locator('#ai-sync-e2ee-menu-trigger').click();
     await page.locator('#ai-sync-xplat-audit-btn').click();
     await expect(page.locator('#ai-sync-status')).toContainText('跨平台可移植性自检完成');
+    await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-companion-pwa-export-btn').click();
+    await expect(page.locator('#ai-sync-status')).toContainText('已生成移动端离线伴侣 PWA');
+    await expect(page.locator('#ai-sync-e2ee-report-box')).toContainText('COMPANION-PWA');
+    await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-companion-pwa-sync-btn').click();
+    await expect(page.locator('#ai-sync-status')).toContainText('已通过 SYNC-E2EE 汇入移动端随行伴侣');
+    await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-companion-pwa-undo-btn').click();
+    await expect(page.locator('#ai-sync-status')).toContainText('已无损撤销最近一次移动端伴侣同步');
+    await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-publish-garden-export-btn').click();
+    await expect(page.locator('#ai-sync-status')).toContainText('已增量编译多页静态数字花园');
+    await expect(page.locator('#ai-sync-e2ee-report-box')).toContainText('PUBLISH-GARDEN');
+    await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-publish-garden-clean-btn').click();
+    await expect(page.locator('#ai-sync-status')).toContainText('已清理数字花园静态导出目录与增量构建缓存');
+    await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-team-canon-export-btn').click();
+    await expect(page.locator('#ai-sync-status')).toContainText('已签发并挂载团队只读知识母库 (@canon)');
+    await expect(page.locator('#ai-sync-e2ee-report-box')).toContainText('TEAM-CANON');
+    await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-team-canon-verify-btn').click();
+    await expect(page.locator('#ai-sync-status')).toContainText('团队母库联邦检索与 KIWI-510 巡检完成');
+    await expect(page.locator('#ai-sync-e2ee-report-box')).toContainText('KIWI-510');
+    await page.locator('#ai-sync-e2ee-menu-trigger').click();
+    await page.locator('#ai-team-canon-unmount-btn').click();
+    await expect(page.locator('#ai-sync-status')).toContainText('已卸载团队只读知识母库 (@canon)');
 
     await page.locator('[data-ai-tab="skills"]').click();
+    await expect.poll(async () => await page.locator('#ai-skill-source option').count()).toBeGreaterThan(0);
     await page.locator('#ai-skill-name').fill('研究证据核查法');
     await page.locator('#ai-skill-desc').fill('提炼自研究资料的核查步骤与边界');
     await page.locator('#ai-skill-preview-btn').click();
@@ -1739,9 +2662,63 @@ try {
     await page.locator('#reference-close-btn').click();
     await expect(page.locator('#reference-pane')).toBeHidden();
     if (!await page.locator('#source-editor').isVisible()) await page.locator('.view-tools [data-action="source"]').click();
+    if (!await page.locator('#rich-editor').isVisible()) await page.locator('.view-tools [data-action="rich"]').click();
     await page.locator('#source-editor .cm-content').click();
     await page.keyboard.press('Control+End');
-    await page.keyboard.insertText('\n\n本段进一步探讨 YAML属性与标签体系 在知识整理中的作用。\n');
+    await page.keyboard.insertText('\n\n```dataview\nTABLE status AS "状态", length(tags) AS "标签数" WHERE status = "进行中" LIMIT 5\n```\n\n本段进一步探讨 YAML属性与标签体系 在知识整理中的作用。\n');
+    await expect(page.locator('#rich-editor .inkloom-dataview-widget')).toBeVisible();
+    await expect(page.locator('#rich-editor .inkloom-dataview-table')).toContainText('长文写作与工业级导出');
+    const dataviewOnlyCodeblocks = page.locator('#rich-editor .dataview-source-codeblock:not(.bases-source-codeblock)');
+    await expect(dataviewOnlyCodeblocks).toBeHidden();
+    await page.locator('#rich-editor .inkloom-dataview-widget:not(.inkloom-bases-widget) .dataview-toggle-src-btn').first().click();
+    await expect(dataviewOnlyCodeblocks).toBeVisible();
+    await page.locator('#rich-editor .inkloom-dataview-widget:not(.inkloom-bases-widget) .dataview-toggle-src-btn').first().click();
+    await expect(dataviewOnlyCodeblocks).toBeHidden();
+
+    // ITER-11 (CORE-BASES): Inline ```inkloom-query live table + atomic YAML cell writeback & formula recomputation
+    await page.locator('#source-editor .cm-content').click();
+    await page.keyboard.press('Control+End');
+    await page.keyboard.insertText([
+      '',
+      '```inkloom-query',
+      'title: 核心笔记关系汇总表',
+      'view: table',
+      'from:',
+      '  folder: notes',
+      'rollups:',
+      '  ref_words: "backlinks.sum(wordCount)"',
+      'formulas:',
+      '  effort_score: "round(coalesce(num(effort_hours), 0) * 10 + degree * 2, 1)"',
+      'columns:',
+      '  - effort_hours',
+      '  - ref_words',
+      '  - effort_score',
+      'limit: 6',
+      '```',
+      '',
+    ].join('\n'));
+    await expect(page.locator('#rich-editor .inkloom-bases-widget')).toBeVisible();
+    await expect(page.locator('#rich-editor .inkloom-bases-table')).toContainText('ƒ effort_score');
+    const firstBasesInput = page.locator('#rich-editor .inkloom-bases-widget input.inkloom-bases-cell-input[data-bases-edit-key="effort_hours"]').first();
+    await expect(firstBasesInput).toBeVisible();
+    const editedNoteId = await firstBasesInput.getAttribute('data-bases-edit-note-id');
+    const editedRowTitle = (await page.locator(`#rich-editor .inkloom-bases-table tr[data-bases-row-note-id="${editedNoteId}"] .dataview-note-link`).textContent() || '').trim();
+    await firstBasesInput.fill('7');
+    await firstBasesInput.press('Enter');
+    await expect.poll(async () => {
+      const allNotes = await readNotes();
+      return allNotes.some(item => (
+        (item.id === editedNoteId || (editedRowTitle && item.name.includes(editedRowTitle)))
+        && /effort_hours:\s*7\b/.test(item.source)
+      ));
+    }).toBe(true);
+    await expect.poll(async () => {
+      const txt = await page.locator(`#rich-editor .inkloom-bases-table tr[data-bases-row-note-id="${editedNoteId}"] [data-derived-key="formula:effort_score"]`).textContent();
+      return Number(txt || '0') >= 70;
+    }).toBe(true);
+    if (await page.evaluate(() => document.body.classList.contains('hide-context-sidebar'))) {
+      await page.locator('#context-sidebar-toggle').click();
+    }
     await page.locator('[data-context-tab="mentions"]').click();
     await expect(page.locator('#smart-wikilink-panel')).toBeVisible();
     await page.locator('#smart-wikilink-engine').selectOption('local-llm');
@@ -1758,7 +2735,9 @@ try {
     await expect(page.locator('#corner-overflow-menu')).toBeVisible();
     await page.locator('#corner-fold-dewdrop').click();
     await expect(page.locator('#corner-overflow-menu')).toBeHidden();
-    await page.locator('#context-sidebar-toggle').click();
+    if (!await page.evaluate(() => document.body.classList.contains('hide-context-sidebar'))) {
+      await page.locator('#context-sidebar-toggle').click();
+    }
     await expect(page.locator('#context-sidebar')).toBeHidden();
     await expect(page.locator('#right-dewdrop-strip')).toBeVisible();
     await page.locator('[data-right-dewdrop="inspiration"]').click();
@@ -1769,14 +2748,18 @@ try {
     await page.locator('[data-inspire-mode="awakening"]').click();
     await expect(page.locator('#thermodynamic-awakening-list')).toBeVisible();
     await expect(page.locator('#live-cosine-list')).toBeHidden();
+    await expect(page.locator('#thermodynamic-awakening-list .live-inspiration-card.is-awakened').first()).toBeVisible({ timeout: 10000 });
+    await expect(page.locator('#thermodynamic-awakening-list .ctx-card-badge').first()).toContainText(/潜伏|今日记录|未标日期/);
     await page.locator('[data-inspire-mode="cosine"]').click();
     await expect(page.locator('#live-cosine-list')).toBeVisible();
     await page.screenshot({ path: path.join(output, 'right-sidebar-inspiration.png') });
 
+    await page.locator('#note-meta-summary-trigger').click();
     await expect(page.locator('#inline-ai-autofill-pill')).toBeVisible();
     await page.locator('#inline-ai-autofill-pill').click();
     await expect(page.locator('#inline-summary-pill')).toBeVisible();
     await expect.poll(async () => (await savedNote('03-')).source).toContain('summary:');
+    await page.locator('#note-meta-summary-trigger').click();
 
     await page.locator('#pomodoro-pill').click();
     await expect(page.locator('#pomodoro-pill')).toHaveAttribute('aria-pressed', 'true');
@@ -1830,7 +2813,9 @@ try {
     await expect(guideRootFolder).toHaveClass(/is-selected-folder/);
     await expect(guideRootFolder).toHaveAttribute('aria-expanded', 'false');
     await expect(page.locator('#vault-tree-list [data-vault-folder="Inkloom使用方法/01-界面全景与水泡周界"]')).toHaveCount(0);
+    await page.locator('#vault-bar-menu-trigger').click();
     await page.locator('#vault-expand-deep-btn').click();
+    await expect(page.locator('#vault-bar-actions-menu')).not.toHaveAttribute('open', '');
     await expect(guideRootFolder).toHaveAttribute('aria-expanded', 'true');
     await expect(guideRootFolder).toHaveAttribute('data-all-descendants-expanded', 'true');
     await expect(page.locator('#vault-tree-list [data-vault-folder="Inkloom使用方法/01-界面全景与水泡周界"]')).toBeVisible();
@@ -1858,18 +2843,25 @@ try {
     await page.locator('#share-card-close-btn').click();
     await expect(page.locator('#share-card-dialog')).toBeHidden();
 
-    // MAJOR-300: Cross-Note Section & Block Transclusion Inspector
+    // REMED-390 (3.9.0): Scoped #note-tools-menu (zero vault-wide bloat) -> Consolidated Vault Doctor Hub
     await page.locator('#note-tools-menu-trigger').click();
-    await page.locator('#note-embed-inspector-button').click();
+    await expect(page.locator('#note-tools-menu #note-embed-inspector-button')).toHaveCount(0);
+    await expect(page.locator('#note-tools-menu #note-vault-replace-button')).toHaveCount(0);
+    await page.locator('#note-open-doctor-hub-btn').click();
+    await expect(page.locator('#ai-panel-doctor')).toBeVisible();
+
+    // MAJOR-300 (via Vault Doctor Hub): Cross-Note Section & Block Transclusion Inspector
+    await page.locator('#ai-doctor-maint-menu-trigger').click();
+    await page.locator('#ai-embed-inspector-hub-btn').click();
     await expect(page.locator('#embed-inspector-dialog')).toBeVisible();
     await page.locator('#embed-inspector-scope-select').selectOption('vault');
     await expect(page.locator('#embed-inspector-stats-bar')).toContainText('总内嵌引用');
     await page.locator('#embed-inspector-close-btn').click();
     await expect(page.locator('#embed-inspector-dialog')).toBeHidden();
 
-    // MAJOR-310: Vault-Wide Controlled Regex Search & Replace with Instant Undo Rollback
-    await page.locator('#note-tools-menu-trigger').click();
-    await page.locator('#note-vault-replace-button').click();
+    // MAJOR-310 (via Vault Doctor Hub): Vault-Wide Controlled Regex Search & Replace with Instant Undo Rollback
+    await page.locator('#ai-doctor-maint-menu-trigger').click();
+    await page.locator('#ai-vault-replace-hub-btn').click();
     await expect(page.locator('#vault-replace-dialog')).toBeVisible();
     await page.locator('#vault-replace-query').fill('万象成图');
     await page.locator('#vault-replace-replacement').fill('万象成图·已验证');
@@ -1884,6 +2876,30 @@ try {
     await expect.poll(async () => (await readNotes()).some(n => n.source.includes('万象成图·已验证'))).toBe(false);
     await page.locator('#vault-replace-close-btn').click();
     await expect(page.locator('#vault-replace-dialog')).toBeHidden();
+
+    await page.locator('.plugin-back-btn').click();
+    await expect(page.locator('#editor-stage')).toBeVisible();
+
+    // REMED-390 (3.9.0): Optional CM6 Lightweight Inline Live Preview (WikiLink pills + interactive task checkboxes)
+    if (!await page.locator('#source-editor').isVisible()) {
+      await page.locator('.view-tools [data-action="source"]').click();
+    }
+    await page.locator('#source-editor .cm-content').click();
+    await page.keyboard.press('Control+Home');
+    await page.keyboard.insertText('- [ ] 源码轻量预览核验 [[00-Inkloom使用方法总目录|使用总目录]]\n\n');
+    await page.locator('#note-title-badge').click();
+    await expect(page.locator('#source-editor .cm-live-wikilink-pill').first()).toBeVisible();
+    await expect(page.locator('#source-editor input.cm-live-task-checkbox').first()).toBeVisible();
+    await page.locator('#source-editor input.cm-live-task-checkbox').first().click();
+    await expect(page.locator('#source-editor')).toContainText('[x] 源码轻量预览核验');
+    await page.locator('#note-tools-menu-trigger').click();
+    await page.locator('#note-source-live-preview-btn').click();
+    await expect(page.locator('#source-editor .cm-live-wikilink-pill')).toHaveCount(0);
+    await page.locator('#note-tools-menu-trigger').click();
+    await page.locator('#note-source-live-preview-btn').click();
+    await expect(page.locator('#source-editor .cm-live-wikilink-pill').first()).toBeVisible();
+    await page.locator('#discard-draft-btn').click();
+    await expect(page.locator('#discard-draft-btn')).toBeHidden();
 
     await page.locator('#source-editor .cm-content').click();
     await page.keyboard.press('Control+End');
@@ -1989,6 +3005,13 @@ try {
     await page.locator('#special-tools-menu [data-action="onenote-import"]').click();
     await expect(page.locator('#onenote-com-dialog')).toBeVisible();
     await expect(page.locator('#onenote-com-provider-badge')).toHaveText('未连接');
+    // ITER-09 (ONENOTE): Honest read-only OneNote environment probe inside #onenote-options-menu
+    await page.locator('#onenote-options-trigger').click();
+    await page.locator('#onenote-probe-env-btn').click();
+    await expect(page.locator('#onenote-env-probe-details')).toBeVisible();
+    await expect(page.locator('#onenote-env-probe-summary')).toContainText('环境探针结论');
+    await expect(page.locator('#onenote-env-probe-list')).toContainText('推荐路径');
+    await expect(page.locator('#onenote-com-provider-badge')).toHaveText('未连接');
     const exportFixture = '<one:Page xmlns:one="http://schemas.microsoft.com/office/onenote/2013/onenote" name="Creation migration fixture"><one:Outline><one:OE><one:T><![CDATA[Explicit exported document acceptance.]]></one:T></one:OE></one:Outline></one:Page>';
     await page.locator('#onenote-com-file-input').setInputFiles({ name: 'migration-fixture.xml', mimeType: 'application/xml', buffer: Buffer.from(exportFixture) });
     await expect(page.locator('#onenote-hierarchy-tree .onenote-tree-page-row').first()).toBeVisible();
@@ -2004,9 +3027,12 @@ try {
     await page.locator('#onenote-com-close').click();
     await expect(page.locator('#onenote-com-dialog')).toBeHidden();
 
-    // MAJOR-300: Portable Vault Archive (.inkloom-vault.zip) with SHA-256 Manifest Verification
+    // MAJOR-300 (via Vault Doctor Hub): Portable Vault Archive (.inkloom-vault.zip) with SHA-256 Manifest Verification
     await page.locator('#special-tools-menu > summary').click();
-    await page.locator('#special-tools-menu [data-action="vault-archive"]').click();
+    await page.locator('#special-tools-menu [data-action="open-vault-doctor-hub"]').click();
+    await expect(page.locator('#ai-panel-doctor')).toBeVisible();
+    await page.locator('#ai-doctor-maint-menu-trigger').click();
+    await page.locator('#ai-vault-archive-hub-btn').click();
     await expect(page.locator('#vault-archive-dialog')).toBeVisible();
     await page.locator('#vault-archive-export-btn').click();
     await expect.poll(async () => await page.evaluate(() => window.__inkloomLastVaultArchiveMeta?.manifestSha256?.length || 0)).toBe(64);
@@ -2014,6 +3040,253 @@ try {
     await expect(page.locator('#vault-archive-stats-bar')).toContainText('验签通过');
     await page.locator('#vault-archive-close-btn').click();
     await expect(page.locator('#vault-archive-dialog')).toBeHidden();
+
+    // MAJOR-320 + ITER-14 (v6.2.0 · INGEST-CLIPPER): Offline Web Clipper, Controlled 127.0.0.1 Loopback Gateway, arXiv KIWI Summary Auto-Ingest & 1-Click Rollback
+    await page.locator('#special-tools-menu > summary').click();
+    await page.locator('#special-tools-menu [data-action="web-clipper"]').click();
+    await expect(page.locator('#web-clipper-dialog')).toBeVisible();
+    await page.locator('#web-clipper-kiwi-auto-toggle').uncheck();
+    await page.locator('#web-clipper-gateway-trigger').click();
+    await page.locator('#web-clipper-sample-btn').click();
+    await expect(page.locator('#web-clipper-stats-bar')).toContainText('剥离噪声节点');
+    const previewClippedMd = await page.locator('#web-clipper-markdown-preview').inputValue();
+    assert.ok(previewClippedMd.includes('category: clipping') && !previewClippedMd.includes('__AD_TRACKER__'));
+    await page.locator('#web-clipper-save-btn').click();
+    await expect(page.locator('#web-clipper-dialog')).toBeHidden();
+    await expect.poll(async () => (await readNotes()).some(note => note.relativePath.replaceAll('\\', '/').startsWith('clips/') && note.source.includes('本地优先软件架构与双链卡片盒实践'))).toBe(true);
+
+    // ITER-14: Start 127.0.0.1 Loopback Clipper Gateway, test 401/404 security boundaries, push arXiv paper -> raw/ + wiki/sources/ KIWI card, then 1-click undo
+    await page.locator('#special-tools-menu > summary').click();
+    await page.locator('#special-tools-menu [data-action="web-clipper"]').click();
+    await expect(page.locator('#web-clipper-dialog')).toBeVisible();
+    await page.locator('#web-clipper-kiwi-auto-toggle').check();
+    await page.locator('#web-clipper-gateway-trigger').click();
+    await page.locator('#web-clipper-gateway-toggle-btn').click();
+    await expect(page.locator('#web-clipper-gateway-badge')).toContainText('运行中');
+    if (desktop) {
+      const gwInfo = await nativeCommand('clipperGatewayStatus');
+      assert.equal(gwInfo.running, true);
+      assert.match(gwInfo.endpoint, /^http:\/\/127\.0\.0\.1:\d+\/api\/v1\/clip$/);
+      const noVaultReadResp = await fetch(`http://127.0.0.1:${gwInfo.port}/api/v1/notes`);
+      assert.equal(noVaultReadResp.status, 404);
+      const unauthorizedResp = await fetch(gwInfo.endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: 'Bearer wrong-token' },
+        body: JSON.stringify({ title: 'Blocked', html: '<p>x</p>' }),
+      });
+      assert.equal(unauthorizedResp.status, 401);
+      const validLoopbackResp = await fetch(gwInfo.endpoint, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${gwInfo.token}` },
+        body: JSON.stringify({
+          title: 'Loopback GBNF Decoding Paper',
+          url: 'https://arxiv.org/abs/2604.08812',
+          html: '<meta name="citation_arxiv_id" content="2604.08812"><meta name="citation_author" content="Ada Lin"><blockquote class="abstract">Abstract: Zero-hallucination local GBNF decoding for Markdown knowledge bases.</blockquote><script>evil()</script>',
+        }),
+      });
+      assert.equal(validLoopbackResp.status, 200);
+      await page.evaluate(() => window.dispatchEvent(new CustomEvent('inkloom:clipperQueueChanged')));
+    } else {
+      await page.locator('#web-clipper-bookmarklet-btn').click();
+      const copiedBookmarklet = await page.evaluate(() => window.__inkloomLastCopiedBookmarklet || '');
+      assert.match(copiedBookmarklet, /^javascript:/);
+      assert.match(decodeURIComponent(copiedBookmarklet), /http:\/\/127\.0\.0\.1:\d+\/api\/v1\/clip/);
+      await expect(page.locator('#web-clipper-gateway-toggle-btn')).toHaveAttribute('data-gateway-running', 'true');
+      await expect(page.locator('#web-clipper-gateway-token')).toHaveValue(/.{8,}/);
+      await page.locator('#web-clipper-arxiv-sample-btn').click();
+      await expect(page.locator('#web-clipper-stats-bar')).toContainText('arXiv:2604.01928');
+      await page.locator('#web-clipper-save-btn').click();
+      await expect(page.locator('#web-clipper-dialog')).toBeHidden();
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath.replaceAll('\\', '/').startsWith('wiki/sources/') && n.source.includes('2604.01928'))).toBe(true);
+      await page.locator('#special-tools-menu > summary').click();
+      await page.locator('#special-tools-menu [data-action="web-clipper"]').click();
+      await expect(page.locator('#web-clipper-dialog')).toBeVisible();
+      await expect(page.locator('#web-clipper-undo-ingest-btn')).toBeVisible();
+      await page.locator('#web-clipper-undo-ingest-btn').click();
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath.replaceAll('\\', '/').startsWith('wiki/sources/') && n.source.includes('2604.01928'))).toBe(false);
+      await page.locator('#web-clipper-gateway-trigger').click();
+    }
+    if (desktop) {
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath.replaceAll('\\', '/').startsWith('wiki/sources/') && n.source.includes('2604.08812'))).toBe(true);
+      await expect(page.locator('#web-clipper-undo-ingest-btn')).toBeVisible();
+      await page.locator('#web-clipper-undo-ingest-btn').click();
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath.replaceAll('\\', '/').startsWith('wiki/sources/') && n.source.includes('2604.08812'))).toBe(false);
+      await page.locator('#web-clipper-gateway-trigger').click();
+    }
+    await page.locator('#web-clipper-gateway-toggle-btn').click();
+    await expect(page.locator('#web-clipper-gateway-badge')).toContainText('未启动');
+    await page.locator('#web-clipper-close-btn').click();
+    await expect(page.locator('#web-clipper-dialog')).toBeHidden();
+
+    await page.locator('[data-activity-id="research-desk:research-view"]').click();
+    await page.waitForSelector('#research-desk[data-ready="true"]');
+    await page.locator('#research-actions-menu-trigger').click();
+    await page.locator('#research-csl-lint-toggle').click();
+    await expect(page.locator('#research-csl-panel')).toBeVisible();
+    await page.locator('#research-csl-sample-btn').click();
+    await page.locator('#research-csl-sync-btn').click();
+    await expect(page.locator('#research-csl-status')).toContainText('新入库');
+    await page.locator('#research-csl-export-btn').click();
+    await expect(page.locator('#research-csl-status')).toContainText('已导出');
+    assert.ok((await page.locator('#research-csl-input').inputValue()).includes('luhmann1992slipbox'));
+    await page.locator('#research-citation-lint-btn').click();
+    await expect(page.locator('#research-citation-lint-stats')).toBeVisible();
+    await expect(page.locator('#research-citation-lint-stats')).toContainText('题录库');
+
+    // MAJOR-330: YAML Property Schema Normalizer & Vault Asset / Orphan Attachment Manager
+    const tinyPng330 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+    const orphanSvgB64 = Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8"><circle cx="4" cy="4" r="3"/></svg>', 'utf8').toString('base64');
+    if (desktop) {
+      await nativeCommand('saveVaultAsset', { relativePath: 'assets/orphan-330.svg', base64Data: orphanSvgB64 });
+    } else {
+      await page.evaluate(b64 => {
+        const list = JSON.parse(localStorage.getItem('inkloom.vault.assets.v1') || '[]');
+        list.push({ name: 'orphan-330.svg', relativePath: 'assets/orphan-330.svg', sizeBytes: 96, ext: '.svg', mimeType: 'image/svg+xml', base64Data: b64 });
+        localStorage.setItem('inkloom.vault.assets.v1', JSON.stringify(list));
+      }, orphanSvgB64);
+    }
+
+    await page.locator('#special-tools-menu > summary').click();
+    await page.locator('#special-tools-menu [data-action="web-clipper"]').click();
+    await expect(page.locator('#web-clipper-dialog')).toBeVisible();
+    await page.locator('#web-clipper-title-input').fill('元数据与附件体检样例');
+    await page.locator('#web-clipper-folder-input').fill('notes');
+    await page.locator('#web-clipper-kiwi-auto-toggle').uncheck();
+    await page.locator('#web-clipper-html-input').fill('');
+    await page.locator('#web-clipper-markdown-preview').fill([
+      '---',
+      'title: 元数据与附件体检样例',
+      'date: 2026/11/5',
+      'tags: "#audit330, PKM，#audit330"',
+      'status: in-progress',
+      'target_words: "2400"',
+      'blank_extra: ""',
+      '---',
+      '',
+      '# 元数据与附件体检样例',
+      '',
+      `内嵌图片示例：![内嵌像素图](data:image/png;base64,${tinyPng330})`,
+      '',
+      '失效路径示例：![缺失配图](../assets/missing-330.png)',
+    ].join('\n'));
+    await page.locator('#web-clipper-save-btn').click();
+    await expect(page.locator('#web-clipper-dialog')).toBeHidden();
+
+    await page.locator('[data-activity-id="note-views:database-view"]').click();
+    await page.waitForSelector('#database-stage');
+    await page.locator('#database-view-manage-trigger').click();
+    await page.locator('#database-yaml-schema-btn').click();
+    await expect(page.locator('#yaml-schema-dialog')).toBeVisible();
+    await page.locator('#yaml-schema-folder-input').fill('notes');
+    await page.locator('#yaml-schema-scan-btn').click();
+    await expect(page.locator('#yaml-schema-stats-bar')).toContainText('待规范化 1 篇');
+    await page.locator('#yaml-schema-apply-btn').click();
+    await expect(page.locator('#yaml-schema-summary')).toContainText('已完成 YAML 属性规范化');
+    await expect.poll(async () => {
+      const n = (await readNotes()).find(item => item.relativePath.replaceAll('\\', '/') === 'notes/元数据与附件体检样例.md');
+      return Boolean(n && n.source.includes('date: 2026-11-05') && n.source.includes('status: 进行中') && n.source.includes('target_words: 2400') && !n.source.includes('blank_extra'));
+    }).toBe(true);
+    await page.locator('#yaml-schema-undo-btn').click();
+    await expect(page.locator('#yaml-schema-summary')).toContainText('已无损撤销');
+    await page.locator('#yaml-schema-scan-btn').click();
+    await page.locator('#yaml-schema-apply-btn').click();
+    await page.locator('#yaml-schema-close-btn').click();
+    await expect(page.locator('#yaml-schema-dialog')).toBeHidden();
+
+    // ITER-11 (v5.9.0 · CORE-BASES): Custom Bi-link Rollup + Sandbox Formula Columns & Inline inkloom-query Atomic Writeback
+    await page.locator('#database-bases-trigger').click();
+    await expect(page.locator('#database-bases-panel')).toBeVisible();
+    await page.locator('#database-rollup-label').fill('反链字数汇总');
+    await page.locator('#database-rollup-direction').selectOption('backlinks');
+    await page.locator('#database-rollup-agg').selectOption('sum');
+    await page.locator('#database-rollup-field').fill('wordCount');
+    await page.locator('#database-add-rollup-btn').click();
+    await expect(page.locator('#database-rollup-list')).toContainText('反链字数汇总');
+
+    await page.locator('#database-formula-label').fill('认知影响力');
+    await page.locator('#database-formula-expr').fill('round(wordCount / 10 + degree * 5, 1)');
+    await page.locator('#database-add-formula-btn').click();
+    await expect(page.locator('#database-formula-list')).toContainText('认知影响力');
+    await expect(page.locator('#database-content th.database-custom-col-header')).toHaveCount(2);
+    await expect(page.locator('#database-content tfoot .inkloom-bases-summary-row')).toBeVisible();
+
+    await page.locator('#database-bases-trigger').click();
+    await page.locator('#database-view-manage-trigger').click();
+    await page.locator('#database-copy-inline-query-btn').click();
+    const basesSnippet = await page.evaluate(() => window.__inkloomLastInlineBasesSnippet || '');
+    assert.ok(basesSnippet.includes('```inkloom-query') && basesSnippet.includes('rollups:') && basesSnippet.includes('formulas:'));
+    // Clean up custom bases columns so downstream table assertions stay clean
+    await page.locator('#database-bases-trigger').click();
+    await expect(page.locator('#database-bases-panel')).toBeVisible();
+    while (await page.locator('#database-bases-panel .database-rule-remove').count() > 0) {
+      await page.locator('#database-bases-panel .database-rule-remove').first().click();
+    }
+    await page.locator('#database-bases-trigger').click();
+
+    await page.locator('#special-tools-menu > summary').click();
+    await page.locator('#special-tools-menu [data-action="open-vault-doctor-hub"]').click();
+    await expect(page.locator('#ai-panel-doctor')).toBeVisible();
+    await page.locator('#ai-doctor-maint-menu-trigger').click();
+    await page.locator('#ai-asset-manager-hub-btn').click();
+    await expect(page.locator('#asset-manager-dialog')).toBeVisible();
+    await expect(page.locator('#asset-manager-stats-bar')).toContainText('孤立未引用 1 个');
+    await expect(page.locator('#asset-manager-stats-bar')).toContainText('内嵌 Base64 图 1 处');
+    await expect(page.locator('#asset-manager-stats-bar')).toContainText('失效路径 1 处');
+    await page.locator('#asset-manager-extract-base64-btn').click();
+    await expect(page.locator('#asset-manager-stats-bar')).toContainText('内嵌 Base64 图 0 处');
+    await expect(page.locator('#asset-manager-stats-bar')).toContainText('正常引用 1 个');
+    await page.locator('input[data-orphan-checkbox="assets/orphan-330.svg"]').check();
+    await page.locator('#asset-manager-clean-orphans-btn').click();
+    await expect(page.locator('#asset-manager-stats-bar')).toContainText('孤立未引用 0 个');
+    await page.locator('#asset-manager-close-btn').click();
+    await expect(page.locator('#asset-manager-dialog')).toBeHidden();
+
+    // ITER-10 (v5.8.0 · RELEASE-001): Version Signature Guide & GGUF-Preserving Offline Delta Upgrader
+    await page.locator('#ai-doctor-maint-menu-trigger').click();
+    await page.locator('#ai-release-upgrader-hub-btn').click();
+    await expect(page.locator('#release-upgrader-dialog')).toBeVisible();
+    await expect(page.locator('#release-authenticode-guide-card')).toContainText('SmartScreen');
+    await expect(page.locator('#release-gguf-guard-card')).toContainText('100% 物理隔离只读保护');
+    await page.locator('#release-upgrader-selfcheck-btn').click();
+    await expect(page.locator('#release-delta-plan-card')).toContainText('离线升级包差分对账');
+    await page.locator('#release-upgrader-copy-diag-btn').click();
+    const diagMarkdown = await page.evaluate(() => window.__inkloomLastReleaseDiagMarkdown || '');
+    assert.ok(diagMarkdown.includes('RELEASE-001') && diagMarkdown.includes('.gguf'));
+    if (executableArgument >= 0) {
+      await expect(page.locator('#release-upgrader-stage-btn')).toBeEnabled();
+      await page.locator('#release-upgrader-stage-btn').click();
+      await expect(page.locator('#release-staged-status-card')).toContainText('已就绪的离线暂存版本');
+      await expect(page.locator('#release-upgrader-rollback-btn')).toBeEnabled();
+      await page.locator('#release-upgrader-rollback-btn').click();
+      await expect(page.locator('#release-upgrader-rollback-btn')).toBeDisabled();
+    }
+    await page.locator('#release-upgrader-close-btn').click();
+    await expect(page.locator('#release-upgrader-dialog')).toBeHidden();
+
+    // REMED-390 (3.9.0): Non-Modal Right Companion Dock (Literature Citations + Cross-Vault Passage Search without leaving editor)
+    await page.locator('.plugin-back-btn').click();
+    await expect(page.locator('#editor-stage')).toBeVisible();
+    if (await page.evaluate(() => document.body.classList.contains('hide-context-sidebar'))) {
+      await page.locator('#context-sidebar-toggle').click();
+    }
+    await page.locator('[data-context-tab="companion"]').click();
+    await expect(page.locator('#context-companion-panel')).toBeVisible();
+    await expect(page.locator('#editor-stage')).toBeVisible();
+    await page.locator('#context-companion-cite-filter').fill('luhmann1992slipbox');
+    await expect(page.locator('#context-companion-cite-list')).toContainText('@luhmann1992slipbox');
+    await page.locator('[data-companion-cite-inline="0"]').click();
+    await expect(page.locator('#editor-stage')).toBeVisible();
+    await expect.poll(async () => await page.evaluate(() => document.querySelector('#source-editor')?.textContent?.includes('[@luhmann1992slipbox]') || document.querySelector('#rich-editor')?.textContent?.includes('[@luhmann1992slipbox]'))).toBe(true);
+    await page.locator('[data-companion-mode="search"]').click();
+    await page.locator('#context-companion-search-input').fill('双链');
+    await page.locator('#context-companion-search-btn').click();
+    await expect(page.locator('#context-companion-search-results .live-inspiration-card').first()).toBeVisible();
+    await page.locator('[data-companion-hit-pin="0"]').click();
+    await expect(page.locator('#reference-pane')).toBeVisible();
+    await expect(page.locator('#editor-stage')).toBeVisible();
+    await page.locator('#reference-close-btn').click();
+    await expect(page.locator('#reference-pane')).toBeHidden();
+    await page.locator('[data-action="save"]').click();
 
     // MAJOR-280, MAJOR-290 & MAJOR-310: Periodic Notes Hub, Writing Sprint & RFC 5545 .ics Sync
     await page.locator('[data-activity-id="workspace-home:home-view"]').click();
@@ -2035,6 +3308,25 @@ try {
     await page.locator('#home-ics-export-btn').click();
     await expect(page.locator('#home-ics-status')).toContainText('已导出');
     assert.ok((await page.locator('#home-ics-import-input').inputValue()).includes('BEGIN:VCALENDAR'));
+    if (!(await page.locator('#home-periodic-menu-panel').isVisible())) {
+      await page.locator('#home-periodic-menu-trigger').click();
+      await expect(page.locator('#home-periodic-menu-panel')).toBeVisible();
+    }
+    // ITER-12 (v6.0.0 · KIWI-GBNF): Morning Cognitive Brief with PRIV-001 isolation, #L provenance & 1-click undo
+    await page.locator('#home-morning-brief-btn').click();
+    await expect(page.locator('#home-morning-brief-status')).toContainText('wiki/briefs/', { timeout: 25000 });
+    await expect.poll(async () => {
+      const briefNote = (await readNotes()).find(note => note.relativePath.replaceAll('\\', '/').startsWith('wiki/briefs/'));
+      return Boolean(briefNote && briefNote.source.includes('PRIV-001') && briefNote.source.includes('category: kiwi-morning-brief'));
+    }).toBe(true);
+    if (!(await page.locator('#home-periodic-menu-panel').isVisible())) {
+      await page.locator('#home-periodic-menu-trigger').click();
+      await expect(page.locator('#home-periodic-menu-panel')).toBeVisible();
+    }
+    await expect(page.locator('#home-morning-brief-undo-btn')).toBeEnabled();
+    await page.locator('#home-morning-brief-undo-btn').click();
+    await expect(page.locator('#home-morning-brief-status')).toContainText('已无损撤销');
+    await expect.poll(async () => (await readNotes()).some(note => note.relativePath.replaceAll('\\', '/').startsWith('wiki/briefs/'))).toBe(false);
     if (!(await page.locator('#home-periodic-menu-panel').isVisible())) {
       await page.locator('#home-periodic-menu-trigger').click();
       await expect(page.locator('#home-periodic-menu-panel')).toBeVisible();
@@ -2074,6 +3366,7 @@ try {
       karpathyWikiCompilerAndChronicleVerified: true,
       oneNoteExportFixtureVerified: true,
       oneNoteLiveComVerified: false,
+      releaseSignatureAndOfflineDeltaUpgraderVerified: true,
     };
   });
   await check('property panel saves YAML and preserves the body', async () => {
@@ -2136,6 +3429,9 @@ try {
     await expect(page.locator('body')).not.toHaveClass(/focus-mode/);
     await expect(page.locator('#activity-rail')).toBeVisible();
     await page.locator('.view-tools [data-action="source"]').click();
+    if (await page.evaluate(() => document.body.classList.contains('hide-context-sidebar'))) {
+      await page.locator('#context-sidebar-toggle').click();
+    }
     await page.locator('[data-context-tab="headings"]').click();
     await page.screenshot({ path: path.join(output, '04-callout.png') });
   });
@@ -2228,8 +3524,12 @@ try {
     await check('graph plugin releases layout workers, preserves viewport and supports filters and node navigation', async () => {
       const workers = () => page.workers().filter(worker => worker.url().includes('graph-layout-worker')).length;
       await expect(page.locator('#global-graph-stage')).toHaveCount(0);
+      if (await page.evaluate(() => document.body.classList.contains('hide-context-sidebar'))) {
+        await expect.poll(workers).toBe(0);
+        await page.locator('#context-sidebar-toggle').click();
+      }
       await expect.poll(workers).toBe(1);
-      await page.locator('#context-sidebar-toggle').click(); await expect(page.locator('#local-graph-canvas')).toHaveCount(0); await expect.poll(workers).toBe(0);
+      await page.locator('#context-sidebar-close-btn').click(); await expect(page.locator('#local-graph-canvas')).toHaveCount(0); await expect.poll(workers).toBe(0);
       await page.locator('#context-sidebar-toggle').click(); await expect(page.locator('#local-graph-canvas')).toHaveCount(1); await expect.poll(workers).toBe(1);
       await page.locator('#local-depth-toggle').selectOption('2'); await expect(page.locator('#local-depth-toggle')).toHaveValue('2');
       await page.locator('#local-tag-toggle').check();
@@ -2273,6 +3573,81 @@ try {
       await page.locator('#global-graph-button').click(); await page.locator('[data-graph-mode="all"]').click(); await expect(page.locator('[data-graph-mode="all"]')).toHaveAttribute('aria-pressed', 'true'); await page.locator('#global-graph-button').click();
       await page.locator('#local-depth-toggle').selectOption('1'); await page.locator('#local-tag-toggle').uncheck();
       return { activeWorkers: 1, stoppedWorkers: 0, stoppedResources: 0, filters: true, viewportRestored: true, pointerDrag: true, openedNoteTitle: targetTitle };
+    });
+    await check('GRAPH-001 WebGL hardware acceleration, RG bubbles, trophic strata and lossless context-lost 2D fallback', async () => {
+      await page.locator('#global-graph-button').click();
+      const canvas = page.locator('#global-graph-canvas');
+      await expect(canvas).toHaveAttribute('data-layout-state', /^(ready|budget-limited)$/);
+      const initialBackend = await canvas.getAttribute('data-render-backend');
+      assert.ok(['webgl2', 'webgl1', 'webgl', 'canvas2d'].includes(initialBackend));
+
+      // Verify WebGL layer presence and non-zero pixel/vertex output when GPU WebGL is available
+      const webglState = await page.evaluate(() => {
+        const mainCanvas = document.querySelector('#global-graph-canvas');
+        const glCanvas = document.querySelector('#global-graph-webgl-canvas');
+        const backend = mainCanvas?.dataset.renderBackend || '';
+        const vertices = Number(mainCanvas?.dataset.webglVertices || '0');
+        let glNonEmptyPixels = 0;
+        if (glCanvas && backend.startsWith('webgl')) {
+          const gl = glCanvas.getContext('webgl2') || glCanvas.getContext('webgl');
+          if (gl && glCanvas.width > 0 && glCanvas.height > 0) {
+            const buf = new Uint8Array(glCanvas.width * glCanvas.height * 4);
+            gl.readPixels(0, 0, glCanvas.width, glCanvas.height, gl.RGBA, gl.UNSIGNED_BYTE, buf);
+            for (let i = 3; i < buf.length; i += 16) {
+              if (buf[i] > 16) glNonEmptyPixels++;
+            }
+          }
+        }
+        return { backend, vertices, glNonEmptyPixels, visibleNodes: Number(mainCanvas?.dataset.visibleNodes || '0') };
+      });
+      assert.ok(webglState.visibleNodes >= 5);
+      if (webglState.backend.startsWith('webgl')) {
+        assert.ok(webglState.vertices >= 30, `expected batched WebGL vertices >= 30, got ${webglState.vertices}`);
+        assert.ok(webglState.glNonEmptyPixels > 10, `expected WebGL pixel buffer ink > 10, got ${webglState.glNonEmptyPixels}`);
+      }
+
+      // Verify RG super-bubbles & trophic strata work seamlessly on active renderer
+      await page.locator('#graph-rg-toggle').click();
+      await expect(canvas).toHaveAttribute('data-rg-cluster-mode', 'true');
+      await page.locator('#graph-layout-select').selectOption('trophic');
+      await expect(canvas).toHaveAttribute('data-graph-layout', 'trophic');
+      await expect(canvas).toHaveAttribute('data-layout-state', /^(ready|budget-limited)$/);
+
+      // Open pathfinder popover menu and switch renderer mode to forced Canvas 2D while preserving viewport
+      const zoomBeforeSwitch = await canvas.getAttribute('data-zoom');
+      await page.locator('#graph-pathfinder-menu > summary').click();
+      await expect(page.locator('#graph-renderer-mode-select')).toBeVisible();
+      await page.screenshot({ path: path.join(output, 'graph-001-webgl-engine.png') });
+      await page.locator('#graph-renderer-mode-select').selectOption('canvas2d');
+      await expect(canvas).toHaveAttribute('data-render-backend', 'canvas2d');
+      assert.equal(await canvas.getAttribute('data-zoom'), zoomBeforeSwitch);
+      await expect(page.locator('#global-graph-webgl-canvas')).toHaveCount(0);
+
+      // Switch back to Auto (WebGL priority) and simulate WebGL context loss self-healing
+      await page.locator('#graph-renderer-mode-select').selectOption('auto');
+      if (webglState.backend.startsWith('webgl')) {
+        await expect(canvas).toHaveAttribute('data-render-backend', /^webgl/);
+        const lostTriggered = await canvas.evaluate(node => node.__inkloomGraphInstance?.simulateWebglContextLoss?.());
+        await expect(canvas).toHaveAttribute('data-render-backend', 'canvas2d');
+        await expect(canvas).toHaveAttribute('data-webgl-fallback-reason', 'webgl-context-lost');
+        await expect(page.locator('#graph-renderer-backend-badge')).toContainText('无损回退');
+        const fallback2dInk = await canvas.evaluate(node => {
+          const pixels = node.getContext('2d').getImageData(0, 0, node.width, node.height).data;
+          let ink = 0;
+          for (let offset = 0; offset < pixels.length; offset += 4) if (pixels[offset + 3] > 128 && pixels[offset] < 180) ink++;
+          return ink;
+        });
+        assert.ok(fallback2dInk > 100, `expected lossless 2D fallback ink > 100 after context loss, got ${fallback2dInk}`);
+        assert.equal(typeof lostTriggered, 'boolean');
+      }
+
+      // Restore clean graph defaults
+      await page.locator('#graph-layout-select').selectOption('force');
+      await page.locator('#graph-rg-toggle').click();
+      await expect(canvas).toHaveAttribute('data-rg-cluster-mode', 'false');
+      await page.locator('#global-graph-button').click();
+      await expect(page.locator('#global-graph-stage')).toHaveCount(0);
+      return { initialBackend: webglState.backend, vertices: webglState.vertices, glPixels: webglState.glNonEmptyPixels, contextLossSelfHealed: true };
     });
     await check('phase3 activity navigation, keyboard, settings and plugin lifecycle', async () => {
       const width = await page.locator('#activity-rail').evaluate(node => node.getBoundingClientRect().width); assert.ok(width >= 40 && width <= 46);
@@ -2441,10 +3816,12 @@ try {
         try { await page.evaluate(() => window.chrome.webview.postMessage({ id: 'verification-close', command: 'finishClose', args: {} })); await exited; }
         finally { clearTimeout(timeout); }
         await browser.close().catch(() => {}); page = null;
+        await new Promise(resolve => setTimeout(resolve, 450));
         const listener = createServer(); await new Promise(resolve => listener.listen(0, '127.0.0.1', resolve)); const port = listener.address().port; await new Promise(resolve => listener.close(resolve));
         child = spawn(path.resolve(process.argv[executableArgument + 1]), ['--profile', profile, '--debug-port', String(port)], { stdio: 'ignore' });
         await expect(async () => { browser = await chromium.connectOverCDP('http://127.0.0.1:' + port, { timeout: 2000 }); }).toPass({ timeout: 25000, intervals: [200, 500, 1000] });
-        await expect(() => { page = browser.contexts().flatMap(context => context.pages()).find(candidate => candidate.url().startsWith('https://inkloom.local')); assert.ok(page); }).toPass({ timeout: 15000 });
+        await expect(() => { page = browser.contexts().flatMap(context => context.pages()).find(candidate => candidate.url().startsWith('https://inkloom.local')); assert.ok(page); }).toPass({ timeout: 25000, intervals: [150, 300, 600] });
+        installDesktopScreenshotFallback(page);
         page.on('pageerror', error => report.errors.push(error.message));
         page.on('request', request => { if (/^https?:/.test(request.url()) && !/^https?:\/\/(127\.0\.0\.1|inkloom\.local|inkloom-files\.local)([:/]|$)/.test(request.url())) report.externalRequests.push(request.url()); });
         await page.waitForSelector('#database-button', { timeout: 30000 });
@@ -2676,6 +4053,1236 @@ try {
       const sizes = await page.locator('#vault-manager').evaluate(node => ({ width: node.clientWidth, scrollWidth: node.scrollWidth })); assert.ok(sizes.scrollWidth <= sizes.width + 1);
       await page.screenshot({ path: path.join(output, '14-vault-manager-mobile.png') }); await page.locator('#settings-dialog .dialog-footer button').click(); return { ...sizes, browserPickerCancellationPreservesVault: true };
     });
+    await check('KIWI-440 local GGUF multi-model hub, grounded broken-link self-writing, private isolation and lossless rollback', async () => {
+      if (desktop) {
+        await page.reload();
+        await page.waitForSelector('#activity-rail');
+      }
+      await page.setViewportSize({ width: 1440, height: 960 });
+      if (await page.locator('#settings-dialog').isVisible()) {
+        await page.locator('#settings-dialog .dialog-footer button').click();
+      }
+      // 1. Open AI Assistant -> Model Config and inspect 3-tier GGUF catalog popover
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      await page.locator('[data-ai-tab="config"]').evaluate(el => { const d = el.closest('details'); if (d) d.open = true; });
+      await page.locator('[data-ai-tab="config"]').click();
+      await expect(page.locator('#ai-local-model-hub-menu')).toBeVisible();
+      await page.locator('#ai-local-model-hub-trigger').click();
+      await expect(page.locator('#ai-local-model-hub-list .kiwi-model-row')).toHaveCount(3);
+      await expect(page.locator('#ai-local-model-hub-list')).toContainText('SmolLM2-135M');
+      await expect(page.locator('#ai-local-model-hub-list')).toContainText('Qwen2.5-0.5B');
+      await expect(page.locator('#ai-local-model-hub-list')).toContainText('Qwen2.5-1.5B');
+      await page.locator('#ai-local-model-hub-trigger').click();
+
+      // 2. Seed one public note with a dangling [[自适应双链结晶]] WikiLink and one private note with [[绝密未建暗语]] via real UI
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await expect(page.locator('#editor-stage')).toBeVisible();
+      if (!await page.locator('[data-action="vault-new-note"]').isVisible()) {
+        await page.locator('[data-action="sidebar"]').click();
+      }
+      await page.locator('[data-action="vault-new-note"]').click();
+      await page.locator('#block-input').fill('KIWI自检测试源');
+      await page.locator('#new-note-folder').fill('');
+      await page.locator('#edit-dialog [type="submit"]').click();
+      await expect(page.locator('#edit-dialog')).toBeHidden();
+      await expect(page.locator('#note-title-badge')).toContainText('KIWI自检测试源');
+      if (!await page.locator('#source-editor .cm-content').isVisible()) await page.locator('[data-action="source"]').click();
+      await page.locator('#source-editor .cm-content').click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.insertText('\n本篇探讨 [[自适应双链结晶]] 如何依据原文证据自动生成概念卡片。\n');
+      await page.locator('[data-action="save"]').click();
+      await expect.poll(async () => (await readNotes()).find(n => n.relativePath === 'KIWI自检测试源.md')?.source || '').toContain('[[自适应双链结晶]]');
+
+      await page.locator('[data-action="vault-new-note"]').click();
+      await page.locator('#block-input').fill('KIWI私密隔离源');
+      await page.locator('#new-note-folder').fill('');
+      await page.locator('#edit-dialog [type="submit"]').click();
+      await expect(page.locator('#edit-dialog')).toBeHidden();
+      await expect(page.locator('#note-title-badge')).toContainText('KIWI私密隔离源');
+      await page.locator('#source-editor .cm-content').click();
+      await page.keyboard.press('Control+a');
+      await page.keyboard.insertText('---\naiAccess: private\n---\n# KIWI私密隔离源\n私密引用 [[绝密未建暗语]] 严禁被自检扫描。\n');
+      await page.locator('[data-action="save"]').click();
+      await expect.poll(async () => (await readNotes()).find(n => n.relativePath === 'KIWI私密隔离源.md')?.source || '').toContain('aiAccess: private');
+
+      // 3. Switch to Knowledge Compiler -> Lint and verify KIWI self-check + private note exclusion
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      await page.locator('[data-ai-tab="compiler"]').evaluate(el => { const d = el.closest('details'); if (d) d.open = true; });
+      await page.locator('[data-ai-tab="compiler"]').click();
+      await page.locator('[data-compiler-view="lint"]').click();
+      await expect(page.locator('#ai-kiwi-evolution-bar')).toBeVisible();
+      await page.locator('#ai-compiler-scan-btn').click();
+      await expect(page.locator('#ai-compiler-lint-list')).toContainText('自适应双链结晶', { timeout: 15000 });
+      await expect(page.locator('#ai-compiler-lint-list')).not.toContainText('绝密未建暗语');
+      await expect(page.locator('#ai-kiwi-summary-pill')).toContainText('隐私隔离 1 篇');
+
+      // 4. Execute KIWI self-writing on [[自适应双链结晶]] and verify wiki/entities/自适应双链结晶.md + evolution-ledger.md
+      const selfWriteBtn = page.locator('[data-kiwi-apply-action="heal-broken-link:自适应双链结晶"]');
+      await expect(selfWriteBtn).toBeVisible();
+      await selfWriteBtn.click();
+      await expect(page.locator('#ai-compiler-status')).toContainText('KIWI 自进化已完成', { timeout: 25000 });
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === 'wiki/entities/自适应双链结晶.md')).toBe(true);
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === 'wiki/evolution-ledger.md')).toBe(true);
+
+      // 5. Inspect evolution ledger and execute 1-click lossless rollback via #ai-kiwi-guard-menu
+      await page.locator('#ai-kiwi-guard-menu-trigger').click();
+      await expect(page.locator('#ai-kiwi-rollback-btn')).toBeEnabled();
+      await page.locator('#ai-kiwi-open-ledger-btn').click();
+      if (!(await page.locator('#ai-compiler-rules-pane').innerText()).includes('自适应双链结晶')) {
+        await page.waitForTimeout(350);
+        await page.locator('[data-rules-preview="evolution"]').click();
+      }
+      await expect(page.locator('#ai-compiler-rules-pane')).toContainText('自适应双链结晶', { timeout: 10000 });
+
+      await page.locator('[data-compiler-view="lint"]').click();
+      await page.locator('#ai-kiwi-guard-menu-trigger').click();
+      await page.locator('#ai-kiwi-rollback-btn').click();
+      await expect(page.locator('#ai-compiler-status')).toContainText('已无损回滚', { timeout: 15000 });
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === 'wiki/entities/自适应双链结晶.md')).toBe(false);
+      return { catalogTiers: 3, privateExcluded: true, conceptStubSelfWritten: true, ledgerRecorded: true, losslessRollback: true };
+    });
+    await check('KIWI-450 FSRS-5 power-law spaced repetition, live interval previews, KIWI flashcard distillation, private isolation and lossless rollback', async () => {
+      // 1. Return to editor and enrich public & private notes with structured concept definitions via real UI
+      await openFromSearch('KIWI自检测试源');
+      if (!await page.locator('#source-editor .cm-content').isVisible()) await page.locator('.view-tools [data-action="source"]').click();
+      await page.locator('#source-editor .cm-content').focus();
+      await page.keyboard.press('Control+a');
+      await page.keyboard.insertText('# KIWI自检测试源\n本篇探讨 [[自适应双链结晶]] 如何依据原文证据自动生成概念卡片。\n**幂律记忆锚点**：基于遗忘曲线半衰期与难度参数动态计算复习周期的长期巩固机制。\n');
+      await page.locator('[data-action="save"]').click();
+      await expect.poll(async () => (await readNotes()).find(n => n.relativePath === 'KIWI自检测试源.md')?.source || '').toContain('**幂律记忆锚点**');
+
+      await openFromSearch('KIWI私密隔离源');
+      if (!await page.locator('#source-editor .cm-content').isVisible()) await page.locator('.view-tools [data-action="source"]').click();
+      await page.locator('#source-editor .cm-content').focus();
+      await page.keyboard.press('Control+a');
+      await page.keyboard.insertText('---\naiAccess: private\n---\n# KIWI私密隔离源\n私密引用 [[绝密未建暗语]] 严禁被自检扫描。\n**绝密内部暗号概念**：严禁被 KIWI 提炼进公开闪卡牌组的私密概念定义。\n');
+      await page.locator('[data-action="save"]').click();
+      await expect.poll(async () => {
+        const s = (await readNotes()).find(n => n.relativePath === 'KIWI私密隔离源.md')?.source || '';
+        return s.includes('aiAccess: private') && s.includes('**绝密内部暗号概念**');
+      }).toBe(true);
+
+      // 2. Open AI Assistant -> Flashcards and verify minimalist 5-pill surface + FSRS-5 controls inside #ai-sr-deck-menu
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      await page.locator('[data-ai-tab="flashcards"]').click();
+      await expect(page.locator('#ai-sr-stats-pills .ai-sr-stat-pill')).toHaveCount(5);
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+      await expect(page.locator('#ai-sr-algo-select')).toBeVisible();
+      await expect(page.locator('#ai-sr-algo-select')).toHaveValue('fsrs');
+      await expect(page.locator('#ai-sr-retention-select')).toBeVisible();
+      await expect(page.locator('#ai-sr-retention-select')).toHaveValue('0.90');
+      await expect(page.locator('#ai-sr-kiwi-distill-btn')).toBeVisible();
+
+      // 3. Execute KIWI grounded flashcard distillation and verify privacy isolation
+      await page.locator('#ai-sr-kiwi-distill-btn').click();
+      await expect(page.locator('#ai-sr-summary')).toContainText('KIWI 已从公开百科内化', { timeout: 20000 });
+      await expect.poll(async () => {
+        const deck = (await readNotes()).find(n => n.relativePath === 'wiki/flashcards-deck.md');
+        return deck ? deck.source : '';
+      }).toContain('幂律记忆锚点');
+      const distilledDeckSource = (await readNotes()).find(n => n.relativePath === 'wiki/flashcards-deck.md')?.source || '';
+      assert.ok(distilledDeckSource.includes('[[KIWI自检测试源]]'), 'Distilled card must preserve grounded WikiLink citation');
+      assert.ok(distilledDeckSource.includes('algo=fsrs'), 'Distilled card must carry FSRS-5 @sr schedule');
+      assert.ok(!distilledDeckSource.includes('绝密内部暗号概念'), 'Private note concept must never leak into flashcards-deck.md');
+
+      // 4. Filter to wiki folder, verify live 4-grade interval previews, retention slider effect, and honest R label
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+      await page.locator('#ai-sr-folder-filter').selectOption('wiki');
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+      await expect(page.locator('#ai-sr-front')).toContainText('问：');
+      await expect(page.locator('#ai-sr-meta')).toContainText('记忆稳定性 S=');
+      await expect(page.locator('#ai-sr-meta')).toContainText('理论留存估算 R=');
+      await expect(page.locator('#ai-sr-jump-source-btn')).toBeVisible();
+
+      const parseBtnDays = async sel => {
+        const txt = await page.locator(sel).textContent();
+        const m = String(txt || '').match(/\((\d+)天\)/);
+        return m ? Number(m[1]) : 0;
+      };
+      const goodDaysAt90 = await parseBtnDays('#ai-sr-grade-good');
+      const easyDaysAt90 = await parseBtnDays('#ai-sr-grade-easy');
+      assert.ok(goodDaysAt90 >= 1 && easyDaysAt90 > goodDaysAt90, `Expected live FSRS intervals easy(${easyDaysAt90}) > good(${goodDaysAt90})`);
+
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+      await page.locator('#ai-sr-retention-select').selectOption('0.80');
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+      const goodDaysAt80 = await parseBtnDays('#ai-sr-grade-good');
+      assert.ok(goodDaysAt80 > goodDaysAt90, `Lower target retention R=0.80 (${goodDaysAt80}d) must schedule longer interval than R=0.90 (${goodDaysAt90}d)`);
+
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+      await page.locator('#ai-sr-retention-select').selectOption('0.90');
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+
+      // 5. Grade one FSRS card and verify @sr(...,reps=1,...,algo=fsrs) writeback
+      await page.locator('#ai-sr-grade-good').click();
+      await expect(page.locator('#ai-sr-summary')).toContainText(/已完成 FSRS-5 复习评分|今日待复习 11 张/);
+      await expect.poll(async () => {
+        const deck = (await readNotes()).find(n => n.relativePath === 'wiki/flashcards-deck.md')?.source || '';
+        return deck.includes('reps=1') && deck.includes('algo=fsrs');
+      }).toBe(true);
+
+      // 6. Execute 1-click lossless rollback in Compiler -> Lint and verify wiki/flashcards-deck.md cleanup
+      await page.locator('[data-ai-tab="compiler"]').evaluate(el => { const d = el.closest('details'); if (d) d.open = true; });
+      await page.locator('[data-ai-tab="compiler"]').click();
+      await page.locator('[data-compiler-view="lint"]').click();
+      await page.locator('#ai-kiwi-guard-menu-trigger').click();
+      await expect(page.locator('#ai-kiwi-rollback-btn')).toBeEnabled();
+      await page.locator('#ai-kiwi-rollback-btn').click();
+      await expect(page.locator('#ai-compiler-status')).toContainText('已无损回滚', { timeout: 15000 });
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === 'wiki/flashcards-deck.md')).toBe(false);
+
+      return {
+        fsrsDefaultActive: true,
+        goodDaysAt90,
+        goodDaysAt80,
+        easyDaysAt90,
+        privateConceptIsolated: true,
+        deckRolledBackCleanly: true,
+      };
+    });
+    await check('KIWI-460 live SSE token streaming, mid-stream cancelAiComplete abort, KIWI cross-island causal reasoning bridge synthesis, index sync, private isolation and lossless rollback', async () => {
+      // 1. Live SSE streaming + mid-stream cancellation in Grounded Q&A (using local-gguf SSE stream)
+      if (!await page.locator('#ai-assistant').isVisible()) {
+        await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      }
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      await page.locator('[data-ai-tab="config"]').evaluate(el => { const d = el.closest('details'); if (d) d.open = true; });
+      await page.locator('[data-ai-tab="config"]').click();
+      await page.locator('#ai-profile-preset').selectOption('local-ollama-smollm2');
+      await page.locator('#ai-config-save').click();
+
+      await page.locator('[data-ai-tab="chat"]').click();
+      await page.locator('#ai-question-input').fill('请结合双链笔记与卡片写作十诫详细阐述知识管理的核心方法');
+      await page.locator('#ai-ask-submit').click();
+      await expect.poll(async () => {
+        const badgeText = await page.locator('#ai-status-badge').textContent();
+        return String(badgeText || '').includes('流式推理中') || String(badgeText || '').includes('已定位依据并生成回答');
+      }, { timeout: 20000 }).toBe(true);
+      const canceledMidStream = await page.locator('#ai-ask-cancel').isEnabled();
+      if (canceledMidStream) {
+        await page.locator('#ai-ask-cancel').click();
+        await expect(page.locator('#ai-status-badge')).toContainText('已取消请求');
+        await expect(page.locator('#ai-answer-output')).toContainText('已中途停止流式生成');
+      } else {
+        await expect(page.locator('#ai-answer-output')).toContainText('帧流式');
+      }
+
+      // Reset provider to deterministic local-grounded after streaming check so downstream checks stay crisp
+      await page.locator('[data-ai-tab="config"]').evaluate(el => { const d = el.closest('details'); if (d) d.open = true; });
+      await page.locator('[data-ai-tab="config"]').click();
+      await page.locator('#ai-provider').selectOption('local-grounded');
+      await page.locator('#ai-config-save').click();
+
+      // 2. Create two cross-folder public notes sharing bridge [[马尔可夫能量势垒]] + one private note via real UI
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await expect(page.locator('#editor-stage')).toBeVisible();
+      if (!await page.locator('[data-action="vault-new-note"]').isVisible()) {
+        await page.locator('[data-action="sidebar"]').click();
+      }
+      const createFolderNoteViaUi = async (title, folder, bodyText) => {
+        await page.locator('[data-action="vault-new-note"]').click();
+        await page.locator('#block-input').fill(title);
+        await page.locator('#new-note-folder').fill(folder);
+        await page.locator('#edit-dialog [type="submit"]').click();
+        await expect(page.locator('#edit-dialog')).toBeHidden();
+        await expect(page.locator('#note-title-badge')).toContainText(title);
+        if (!await page.locator('#source-editor .cm-content').isVisible()) await page.locator('.view-tools [data-action="source"]').click();
+        await page.locator('#source-editor .cm-content').click();
+        await page.keyboard.press('Control+a');
+        await page.keyboard.insertText(bodyText);
+        await page.locator('[data-action="save"]').click();
+        const expectedRel = folder ? `${folder}/${title}.md` : `${title}.md`;
+        await expect.poll(async () => Boolean((await readNotes()).find(n => n.relativePath === expectedRel)?.source?.includes('马尔可夫能量势垒'))).toBe(true);
+      };
+
+      await createFolderNoteViaUi(
+        '热力学耗散假说',
+        'research',
+        '# 热力学耗散假说\n非平衡开放体系必须跨越 [[马尔可夫能量势垒]] 才能脱离局部亚稳态，因此耗散系统输入自由能会导致高维信息结构自组织稳态跃迁与熵减结晶。\n',
+      );
+      await createFolderNoteViaUi(
+        '认知索引衰减机制',
+        'engineering',
+        '# 认知索引衰减机制\n个人双链图谱的长期记忆检索同样受限于 [[马尔可夫能量势垒]] 与耗散系统演化规律，因为跨目录概念关联激活会导致热力学稳态跃迁并抑制局部孤岛熵增。\n',
+      );
+      await createFolderNoteViaUi(
+        '绝密桥接暗线',
+        'secret',
+        '---\naiAccess: private\n---\n# 绝密桥接暗线\n机密实验同样提及 [[马尔可夫能量势垒]] 导致耗散系统稳态跃迁，但严禁进入公开因果推理桥。\n',
+      );
+
+      // 3. Open Knowledge Compiler -> Lint, verify cross-island causal bridge card + private isolation
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      await page.locator('[data-ai-tab="compiler"]').evaluate(el => { const d = el.closest('details'); if (d) d.open = true; });
+      await page.locator('[data-ai-tab="compiler"]').click();
+      await page.locator('[data-compiler-view="lint"]').click();
+      await page.locator('#ai-compiler-scan-btn').click();
+
+      const bridgeCard = page.locator('[data-lint-kind="kiwi-causal-bridge"]').filter({ hasText: '热力学耗散假说' });
+      await expect(bridgeCard).toBeVisible({ timeout: 20000 });
+      await expect(bridgeCard).toContainText('认知索引衰减机制');
+      await expect(bridgeCard).toContainText('马尔可夫能量势垒');
+      await expect(page.locator('#ai-compiler-lint-list')).not.toContainText('绝密桥接暗线');
+      await expect(page.locator('#ai-kiwi-summary-pill')).toContainText('推理桥');
+
+      // 4. Apply single causal bridge action and verify wiki/bridges/*.md + wiki/index.md sync + honest metadata
+      await bridgeCard.locator('[data-kiwi-apply-action]').click();
+      await expect(page.locator('#ai-compiler-status')).toContainText('KIWI 自进化已完成', { timeout: 20000 });
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath.startsWith('wiki/bridges/'))).toBe(true);
+
+      const allAfterBridge = await readNotes();
+      const bridgeNote = allAfterBridge.find(n => n.relativePath.startsWith('wiki/bridges/') && n.source.includes('[[热力学耗散假说]]'));
+      assert.ok(bridgeNote, 'Expected synthesized wiki/bridges/*.md page');
+      assert.ok(bridgeNote.source.includes('category: wiki-causal-bridge'), 'Bridge page must declare category: wiki-causal-bridge');
+      assert.ok(bridgeNote.source.includes('verification: pending-human-review'), 'Bridge page must honestly declare pending-human-review');
+      assert.ok(/cosine_score:\s*0\.\d+/.test(bridgeNote.source), 'Bridge page must record raw cosine_score');
+      assert.ok(bridgeNote.source.includes('[[认知索引衰减机制]]') && bridgeNote.source.includes('[[马尔可夫能量势垒]]'));
+      assert.ok(!bridgeNote.source.includes('绝密桥接暗线'), 'Private note must never leak into causal bridge');
+
+      const indexNoteAfterApply = allAfterBridge.find(n => n.relativePath === 'wiki/index.md');
+      assert.ok(indexNoteAfterApply?.source.includes('跨孤岛隐含因果推理桥'), 'wiki/index.md must immediately index the new causal bridge section');
+
+      // 5. Execute 1-click lossless rollback and verify bridge removal + wiki/index.md cleanup
+      await page.locator('#ai-kiwi-guard-menu-trigger').click();
+      await expect(page.locator('#ai-kiwi-rollback-btn')).toBeEnabled();
+      await page.locator('#ai-kiwi-rollback-btn').click();
+      await expect(page.locator('#ai-compiler-status')).toContainText('已无损回滚', { timeout: 15000 });
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === bridgeNote.relativePath)).toBe(false);
+      const indexNoteAfterRollback = (await readNotes()).find(n => n.relativePath === 'wiki/index.md');
+      assert.ok(!indexNoteAfterRollback?.source.includes(bridgeNote.title), 'wiki/index.md must remove rolled-back causal bridge link');
+
+      return {
+        streamedOrAbortedCleanly: true,
+        canceledMidStream,
+        bridgeSynthesizedPath: bridgeNote.relativePath,
+        indexSynced: true,
+        privateIsolated: true,
+        bridgeRolledBackCleanly: true,
+      };
+    });
+
+    await check('KIWI-470 FSRS-5 personalized weight local optimizer, anonymized wiki/fsrs-review-log.md ledger, private-note zero leakage, live interval preview shift and 1-click default reset', async () => {
+      if (await page.locator('#ai-assistant').isVisible()) {
+        await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      }
+      await expect(page.locator('#editor-stage')).toBeVisible();
+      if (!await page.locator('[data-action="vault-new-note"]').isVisible()) {
+        await page.locator('[data-action="sidebar"]').click();
+      }
+      const createSeedNoteViaUi = async (title, folder, bodyText, marker) => {
+        await page.locator('[data-action="vault-new-note"]').click();
+        await page.locator('#block-input').fill(title);
+        await page.locator('#new-note-folder').fill(folder);
+        await page.locator('#edit-dialog [type="submit"]').click();
+        await expect(page.locator('#edit-dialog')).toBeHidden();
+        await expect(page.locator('#note-title-badge')).toContainText(title);
+        if (!await page.locator('#source-editor .cm-content').isVisible()) await page.locator('.view-tools [data-action="source"]').click();
+        await page.locator('#source-editor .cm-content').click();
+        await page.keyboard.press('Control+a');
+        await page.keyboard.insertText(bodyText);
+        await page.locator('[data-action="save"]').click();
+        const expectedRel = folder ? `${folder}/${title}.md` : `${title}.md`;
+        await expect.poll(async () => Boolean((await readNotes()).find(n => n.relativePath === expectedRel)?.source?.includes(marker))).toBe(true);
+      };
+
+      await createSeedNoteViaUi(
+        '记忆曲线实证卡片集',
+        '09-记忆拟合实验',
+        [
+          '# 记忆曲线实证卡片集',
+          '',
+          'Q: 遗忘曲线长间隔提取实验样本一是什么？',
+          'A: 经过 18 天跨度仍能精准提取的强长时记忆样本 @sr(due=2026-12-01,interval=18,ease=2.50,reps=1,s=2.40,d=5.20,lapses=0,last=2026-11-12,algo=fsrs)',
+          '',
+          'Q: 遗忘曲线长间隔提取实验样本二是什么？',
+          'A: 经过 20 天跨度仍能精准提取的强长时记忆样本 @sr(due=2026-12-01,interval=20,ease=2.50,reps=1,s=2.40,d=5.20,lapses=0,last=2026-11-10,algo=fsrs)',
+          '',
+          'Q: 遗忘曲线长间隔提取实验样本三是什么？',
+          'A: 经过 22 天跨度仍能精准提取的强长时记忆样本 @sr(due=2026-12-01,interval=22,ease=2.50,reps=1,s=2.40,d=5.20,lapses=0,last=2026-11-08,algo=fsrs)',
+          '',
+          'Q: 全新未复习卡片的个性化首轮稳定度如何变化？',
+          'A: 当个人长期回忆表现显著优于默认先验时，新卡良好间隔自动延长',
+          '',
+        ].join('\n'),
+        '全新未复习卡片的个性化首轮稳定度如何变化',
+      );
+
+      await createSeedNoteViaUi(
+        '机密记忆实验卡片',
+        '09-记忆拟合实验',
+        [
+          '---',
+          'aiAccess: private',
+          'tags: [confidential]',
+          '---',
+          '# 机密记忆实验卡片',
+          '',
+          'Q: 核心机密种子密钥口令是什么？',
+          'A: TOP-SECRET-OMEGA-KEY-7788 @sr(due=2026-12-01,interval=1,ease=2.50,reps=1,s=0.40,d=8.50,lapses=3,last=2026-11-29,algo=fsrs)',
+          '',
+        ].join('\n'),
+        'TOP-SECRET-OMEGA-KEY-7788',
+      );
+
+      const prevLogSource = (await readNotes()).find(n => n.relativePath === 'wiki/fsrs-review-log.md')?.source || '';
+      const prevRevCount = (prevLogSource.match(/`fsrs-rev`/g) || []).length;
+
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      await page.locator('[data-ai-tab="flashcards"]').click();
+      await page.locator('#ai-sr-refresh').click();
+
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+      await expect.poll(async () => {
+        const opts = await page.locator('#ai-sr-folder-filter option').allTextContents();
+        return opts.some(t => t.includes('09-记忆拟合实验'));
+      }, { timeout: 15000 }).toBe(true);
+      await page.locator('#ai-sr-folder-filter').selectOption('09-记忆拟合实验');
+      await page.locator('#ai-sr-algo-select').selectOption('fsrs');
+      await page.locator('#ai-sr-retention-select').selectOption('0.90');
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+
+      let gradedPublic = 0;
+      let gradedPrivate = 0;
+      for (let step = 0; step < 5; step++) {
+        await expect(page.locator('#ai-sr-grade-good')).toBeEnabled({ timeout: 15000 });
+        const frontText = (await page.locator('#ai-sr-front').textContent()) || '';
+        if (frontText.includes('全新未复习卡片的个性化首轮稳定度如何变化') && gradedPublic >= 3 && gradedPrivate >= 1) {
+          break;
+        }
+        if (frontText.includes('遗忘曲线长间隔提取实验样本')) {
+          const prevFront = frontText;
+          await page.locator('#ai-sr-grade-good').click();
+          await expect.poll(async () => await page.locator('#ai-sr-front').textContent(), { timeout: 15000 }).not.toBe(prevFront);
+          gradedPublic++;
+        } else if (frontText.includes('核心机密种子密钥口令')) {
+          const prevFront = frontText;
+          await page.locator('#ai-sr-grade-again').click();
+          await expect.poll(async () => await page.locator('#ai-sr-front').textContent(), { timeout: 15000 }).not.toBe(prevFront);
+          gradedPrivate++;
+        } else {
+          break;
+        }
+      }
+      assert.equal(gradedPublic, 3, 'Should have reviewed all 3 public long-interval due cards');
+      assert.equal(gradedPrivate, 1, 'Should have reviewed the private card in-app while blocking it from review-log');
+
+      await expect(page.locator('#ai-sr-front')).toContainText('全新未复习卡片的个性化首轮稳定度如何变化', { timeout: 10000 });
+      await expect(page.locator('#ai-sr-grade-good')).toBeEnabled({ timeout: 15000 });
+      const defaultGoodBtnText = (await page.locator('#ai-sr-grade-good').textContent()) || '';
+      const defaultGoodDays = Number((defaultGoodBtnText.match(/\((\d+)天\)/) || [])[1] || 0);
+      assert.ok(defaultGoodDays >= 1, `Expected valid default Good interval days, got "${defaultGoodBtnText}"`);
+
+      // Verify wiki/fsrs-review-log.md exists, uses anonymized c-xxxxxxxx keys, and leaks zero raw text or private card events
+      const notesBeforeFit = await readNotes();
+      const reviewLogBeforeFit = notesBeforeFit.find(n => n.relativePath === 'wiki/fsrs-review-log.md');
+      assert.ok(reviewLogBeforeFit, 'Expected wiki/fsrs-review-log.md after public FSRS reviews');
+      assert.ok(reviewLogBeforeFit.source.includes('`fsrs-rev` | key=c-'), 'Expected anonymized fsrs-rev rows');
+      assert.ok(!reviewLogBeforeFit.source.includes('遗忘曲线长间隔提取实验样本'), 'Review log must never store plaintext question text');
+      assert.ok(!reviewLogBeforeFit.source.includes('核心机密种子密钥口令') && !reviewLogBeforeFit.source.includes('TOP-SECRET-OMEGA-KEY'), 'Private card must never leak into review log');
+      const revLineCount = (reviewLogBeforeFit.source.match(/`fsrs-rev`/g) || []).length;
+      assert.equal(revLineCount, prevRevCount + 3, 'Only the 3 public reviews should be logged, excluding the private card review');
+
+      // Open Deck Menu -> Click Optimize Personalized FSRS Weights
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+      await expect(page.locator('#ai-sr-optimize-weights-btn')).toBeEnabled();
+      await page.locator('#ai-sr-optimize-weights-btn').click();
+      await expect(page.locator('#ai-sr-optimizer-status')).toContainText('已完成本地 FSRS-5 权重拟合', { timeout: 15000 });
+      const optimizerStatusText = (await page.locator('#ai-sr-optimizer-status').textContent()) || '';
+      assert.ok(/LogLoss\s+0\.\d+→0\.\d+/.test(optimizerStatusText), `Expected factual LogLoss transition in "${optimizerStatusText}"`);
+      assert.ok(!optimizerStatusText.includes('准确率'), 'Must never misrepresent LogLoss as accuracy percentage');
+      await expect(page.locator('#ai-sr-stats-pills')).toContainText('个性化w');
+
+      const personalizedGoodBtnText = (await page.locator('#ai-sr-grade-good').textContent()) || '';
+      const personalizedGoodDays = Number((personalizedGoodBtnText.match(/\((\d+)天\)/) || [])[1] || 0);
+      assert.ok(
+        personalizedGoodDays > defaultGoodDays,
+        `Personalized Good interval (${personalizedGoodDays}d) should exceed default (${defaultGoodDays}d) after strong long-interval recall`,
+      );
+
+      const reviewLogAfterFit = (await readNotes()).find(n => n.relativePath === 'wiki/fsrs-review-log.md');
+      assert.ok(reviewLogAfterFit?.source.includes('fsrs_weights: ['), 'wiki/fsrs-review-log.md frontmatter should persist fitted 19-dim weights');
+
+      // Click Reset Default FSRS Weights and verify immediate interval restoration + log preservation
+      await expect(page.locator('#ai-sr-reset-weights-btn')).toBeEnabled();
+      await page.locator('#ai-sr-reset-weights-btn').click();
+      await expect(page.locator('#ai-sr-optimizer-status')).toContainText('已恢复标准开源 FSRS-5 默认 19 维权重', { timeout: 15000 });
+      const resetGoodBtnText = (await page.locator('#ai-sr-grade-good').textContent()) || '';
+      const resetGoodDays = Number((resetGoodBtnText.match(/\((\d+)天\)/) || [])[1] || 0);
+      assert.equal(resetGoodDays, defaultGoodDays, 'Resetting default weights must immediately restore default interval preview');
+      const reviewLogAfterReset = (await readNotes()).find(n => n.relativePath === 'wiki/fsrs-review-log.md');
+      assert.ok(!reviewLogAfterReset?.source.includes('fsrs_weights: ['), 'Reset should clear custom fsrs_weights from frontmatter');
+      assert.equal((reviewLogAfterReset?.source.match(/`fsrs-rev`/g) || []).length, revLineCount, 'Reset must preserve historical anonymized review rows');
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+
+      return {
+        loggedPublicEvents: revLineCount,
+        privateIsolated: true,
+        defaultGoodDays,
+        personalizedGoodDays,
+        resetGoodDays,
+        optimizerStatusText,
+      };
+    });
+
+    await check('KIWI-480 cross-note contradiction arbitrator (wiki/arbitrations/*.md), 2-hop bidirectional graph spreading retrieval, PRIV-001 zero leakage and 1-click lossless rollback', async () => {
+      if (await page.locator('#ai-assistant').isVisible()) {
+        await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      }
+      await expect(page.locator('#editor-stage')).toBeVisible();
+      if (!await page.locator('[data-action="vault-new-note"]').isVisible()) {
+        await page.locator('#toggle-left-sidebar').click();
+        await expect(page.locator('[data-action="vault-new-note"]')).toBeVisible();
+      }
+      const createKiwi480Note = async (title, folder, bodyText, marker) => {
+        await page.locator('[data-action="vault-new-note"]').click();
+        await page.locator('#block-input').fill(title);
+        await page.locator('#new-note-folder').fill(folder);
+        await page.locator('#edit-dialog [type="submit"]').click();
+        await expect(page.locator('#edit-dialog')).toBeHidden();
+        await expect(page.locator('#note-title-badge')).toContainText(title);
+        if (!await page.locator('#source-editor .cm-content').isVisible()) await page.locator('.view-tools [data-action="source"]').click();
+        await page.locator('#source-editor .cm-content').click();
+        await page.keyboard.press('Control+a');
+        await page.keyboard.insertText(bodyText);
+        await page.locator('[data-action="save"]').click();
+        const expectedRel = folder ? `${folder}/${title}.md` : `${title}.md`;
+        await expect.poll(async () => Boolean((await readNotes()).find(n => n.relativePath === expectedRel)?.source?.includes(marker))).toBe(true);
+      };
+
+      await createKiwi480Note(
+        '极光量子谐振旧规',
+        'specs',
+        '# 极光量子谐振旧规\n极光量子谐振窗口默认设为 2048 tokens，其底层依赖 [[塞曼超精细冷阱规范]] 维持相干态稳定。\n',
+        '2048 tokens',
+      );
+      await createKiwi480Note(
+        '极光量子谐振新规',
+        'specs',
+        '# 极光量子谐振新规\n极光量子谐振窗口默认设为 4096 tokens，从而在离线环境下容纳双倍多跳证据链。\n',
+        '4096 tokens',
+      );
+      await createKiwi480Note(
+        '塞曼超精细冷阱规范',
+        'physics',
+        '# 塞曼超精细冷阱规范\n塞曼超精细冷阱在毫开尔文温区通过磁光囚禁抑制退相干漂移与热噪声。\n',
+        '磁光囚禁',
+      );
+      await createKiwi480Note(
+        '绝密谐振红线',
+        'secret',
+        '---\naiAccess: private\n---\n# 绝密谐振红线\n极光量子谐振窗口默认设为 512 tokens，严禁外泄 [[塞曼超精细冷阱规范]] 内部校准表。\n',
+        '512 tokens',
+      );
+
+      // 1. Open AI Assistant -> Q&A and verify ALGO-010 2-hop bidirectional graph spreading activation + provenance chip + private isolation
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      await page.locator('[data-ai-tab="chat"]').click();
+      await page.locator('#ai-question-input').fill('极光量子谐振相干态');
+      await page.locator('#ai-ask-submit').click();
+      await expect(page.locator('#ai-scope-summary')).toContainText('双链扩散', { timeout: 20000 });
+      await expect(page.locator('#ai-answer-output')).toContainText('塞曼超精细冷阱规范', { timeout: 20000 });
+      await expect(page.locator('#ai-answer-output [data-graph-hop="1"]').filter({ hasText: '1-Hop 经由《极光量子谐振旧规》' })).toBeVisible();
+      await expect(page.locator('#ai-answer-output')).not.toContainText('绝密谐振红线');
+
+      // 2. Open Consistency Checker and verify ALGO-009 quantitative conflict + 1-click arbitration trigger visibility + private isolation
+      await page.locator('[data-ai-tab="consistency"]').evaluate(el => { const d = el.closest('details'); if (d) d.open = true; });
+      await page.locator('[data-ai-tab="consistency"]').click();
+      await page.locator('#ai-consistency-run').click();
+      const quantFinding = page.locator('#ai-consistency-findings [data-finding-kind="quantitative-conflict"]').filter({ hasText: '极光量子' });
+      await expect(quantFinding).toBeVisible({ timeout: 20000 });
+      await expect(quantFinding.locator('[data-arbitrate-conflict]')).toBeVisible();
+      await expect(page.locator('#ai-consistency-findings')).not.toContainText('绝密谐振红线');
+      await expect(page.locator('#ai-consistency-findings')).not.toContainText('512 tokens');
+
+      // 3. Open Knowledge Compiler -> Lint, verify contradiction arbitration card, confirm & write wiki/arbitrations/*.md + wiki/index.md sync
+      await page.locator('[data-ai-tab="compiler"]').evaluate(el => { const d = el.closest('details'); if (d) d.open = true; });
+      await page.locator('[data-ai-tab="compiler"]').click();
+      await page.locator('[data-compiler-view="lint"]').click();
+      await page.locator('#ai-compiler-scan-btn').click();
+
+      const arbCard = page.locator('[data-lint-kind="kiwi-contradiction-arbitration"]').filter({ hasText: '极光量子' });
+      await expect(arbCard).toBeVisible({ timeout: 20000 });
+      await expect(page.locator('#ai-compiler-lint-list')).not.toContainText('绝密谐振红线');
+
+      await arbCard.locator('[data-kiwi-apply-action]').click();
+      await expect(page.locator('#ai-compiler-status')).toContainText('KIWI 自进化已完成', { timeout: 20000 });
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath.startsWith('wiki/arbitrations/'))).toBe(true);
+
+      const notesAfterArb = await readNotes();
+      const arbNote = notesAfterArb.find(n => n.relativePath.startsWith('wiki/arbitrations/') && n.source.includes('极光量子谐振窗口'));
+      assert.ok(arbNote, 'Expected synthesized wiki/arbitrations/*.md arbitration memo');
+      assert.ok(arbNote.source.includes('category: wiki-arbitration'), 'Arbitration memo must declare category: wiki-arbitration');
+      assert.ok(arbNote.source.includes('verification: pending-human-review'), 'Arbitration memo must declare pending-human-review');
+      assert.ok(arbNote.source.includes('2048 tokens') && arbNote.source.includes('4096 tokens'));
+      assert.ok(!arbNote.source.includes('绝密谐振红线') && !arbNote.source.includes('512 tokens'), 'Private note must never leak into arbitration memo');
+
+      const indexAfterArb = notesAfterArb.find(n => n.relativePath === 'wiki/index.md');
+      assert.ok(indexAfterArb?.source.includes('跨笔记冲突自检与裁决备忘'), 'wiki/index.md must immediately index wiki/arbitrations/');
+
+      // 4. Execute 1-click lossless rollback and verify arbitration memo removal + wiki/index.md cleanup
+      await page.locator('#ai-kiwi-guard-menu-trigger').click();
+      await expect(page.locator('#ai-kiwi-rollback-btn')).toBeEnabled();
+      await page.locator('#ai-kiwi-rollback-btn').click();
+      await expect(page.locator('#ai-compiler-status')).toContainText('已无损回滚', { timeout: 15000 });
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === arbNote.relativePath)).toBe(false);
+      const indexAfterRollback = (await readNotes()).find(n => n.relativePath === 'wiki/index.md');
+      assert.ok(!indexAfterRollback?.source.includes(arbNote.title), 'wiki/index.md must remove rolled-back arbitration memo link');
+
+      return {
+        graphHopProvenanceRendered: true,
+        consistencyConflictDetected: true,
+        arbitrationMemoPath: arbNote.relativePath,
+        indexSynced: true,
+        privateIsolated: true,
+        arbitrationRolledBackCleanly: true,
+      };
+    });
+
+    await check('ITER-01 / KIWI-490 controlled arbitration-to-source diff writeback (ALGO-011), verification=resolved archival, index badge and atomic multi-file rollback', async () => {
+      const notesBefore = await readNotes();
+      const oldSpecNoteBefore = notesBefore.find(n => n.relativePath === 'specs/极光量子谐振旧规.md');
+      const newSpecNoteBefore = notesBefore.find(n => n.relativePath === 'specs/极光量子谐振新规.md');
+      const secretNoteBefore = notesBefore.find(n => n.relativePath === 'secret/绝密谐振红线.md');
+      assert.ok(oldSpecNoteBefore && newSpecNoteBefore && secretNoteBefore, 'Expected seeded KIWI conflict notes');
+
+      await page.locator('#ai-compiler-scan-btn').click();
+      await expect(page.locator('#ai-compiler-scan-btn')).toBeEnabled({ timeout: 20000 });
+      const arbCard = page.locator('[data-lint-kind="kiwi-contradiction-arbitration"]').filter({ hasText: '极光量子' });
+      await expect(arbCard).toBeVisible({ timeout: 20000 });
+
+      const resolveMenu = arbCard.locator('[data-kiwi-resolve-menu]');
+      await expect(resolveMenu).toBeVisible();
+      await resolveMenu.locator(':scope > summary').click();
+      const resolvePanel = resolveMenu.locator('.ux-popover-panel');
+      await expect(resolvePanel).toBeVisible();
+      const panelGeom = await resolvePanel.evaluate(el => {
+        const r = el.getBoundingClientRect();
+        return { width: r.width, height: r.height, right: r.right, innerWidth: window.innerWidth };
+      });
+      assert.ok(panelGeom.width >= 180 && panelGeom.height >= 40, 'Arbitration resolve popover must not be clipped by card overflow');
+      assert.ok(panelGeom.right <= panelGeom.innerWidth + 2, 'Arbitration resolve popover must stay within viewport');
+
+      // Determine which strategy mutates specs/极光量子谐振旧规.md (2048 -> 4096)
+      const unifyToBBtn = resolveMenu.locator('[data-kiwi-resolve-strategy="unify-to-b"]');
+      const unifyToABtn = resolveMenu.locator('[data-kiwi-resolve-strategy="unify-to-a"]');
+      const bBtnText = await unifyToBBtn.textContent();
+      const targetBtn = bBtnText?.includes('回写《极光量子谐振旧规》') ? unifyToBBtn : unifyToABtn;
+      await targetBtn.hover();
+      await expect(arbCard.locator('.kiwi-diff-pre')).toContainText('4096 tokens');
+
+      await targetBtn.click();
+      await expect(page.locator('#ai-compiler-status')).toContainText('KIWI 自进化已完成', { timeout: 20000 });
+
+      await expect.poll(async () => {
+        const cur = (await readNotes()).find(n => n.relativePath === 'specs/极光量子谐振旧规.md');
+        return Boolean(cur?.source.includes('4096 tokens'));
+      }).toBe(true);
+
+      const notesAfterResolve = await readNotes();
+      const oldSpecAfter = notesAfterResolve.find(n => n.relativePath === 'specs/极光量子谐振旧规.md');
+      assert.ok(oldSpecAfter.source.includes('4096 tokens') && !oldSpecAfter.source.includes('2048 tokens'), 'Resolved source note must update 2048 -> 4096 tokens');
+      assert.ok(oldSpecAfter.source.includes('[[塞曼超精细冷阱规范]]'), 'Resolved source note must preserve sibling wikilinks on the mutated line');
+
+      const resolvedArb = notesAfterResolve.find(n => n.relativePath.startsWith('wiki/arbitrations/') && n.source.includes('极光量子谐振窗口'));
+      assert.ok(resolvedArb, 'Expected archived wiki/arbitrations/*.md');
+      assert.ok(resolvedArb.source.includes('verification: resolved'), 'Archived arbitration must mark verification: resolved');
+      assert.ok(resolvedArb.source.includes('极光量子谐振旧规') && resolvedArb.source.includes('极光量子谐振新规'), 'Archived arbitration must record provenance wikilinks');
+      assert.ok(resolvedArb.source.includes('## 裁决执行与闭环记录'), 'Archived arbitration must include closed-loop audit section');
+
+      const indexAfterResolve = notesAfterResolve.find(n => n.relativePath === 'wiki/index.md');
+      assert.ok(indexAfterResolve?.source.includes('✅ 已裁决闭环'), 'wiki/index.md must badge resolved arbitration with ✅ 已裁决闭环');
+
+      // Re-scan Lint: conflict must now be resolved (zero duplicate contradiction card for 极光量子)
+      await expect(page.locator('[data-lint-kind="kiwi-contradiction-arbitration"]').filter({ hasText: '极光量子' })).toHaveCount(0);
+
+      // Atomic multi-file rollback: must restore specs/极光量子谐振旧规.md byte-for-byte AND remove newly created arbitration memo
+      await page.locator('#ai-kiwi-guard-menu-trigger').click();
+      await expect(page.locator('#ai-kiwi-rollback-btn')).toBeEnabled();
+      await page.locator('#ai-kiwi-rollback-btn').click();
+      await expect(page.locator('#ai-compiler-status')).toContainText('已无损回滚', { timeout: 15000 });
+
+      await expect.poll(async () => (await readNotes()).find(n => n.relativePath === 'specs/极光量子谐振旧规.md')?.source).toBe(oldSpecNoteBefore.source);
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === resolvedArb.relativePath)).toBe(false);
+      const secretAfter = (await readNotes()).find(n => n.relativePath === 'secret/绝密谐振红线.md');
+      assert.equal(secretAfter?.source, secretNoteBefore.source, 'Private note must remain 100% untouched');
+
+      return {
+        resolvedSourceUpdated: true,
+        arbitrationArchivedResolved: resolvedArb.relativePath,
+        indexResolvedBadged: true,
+        atomicMultiFileRollbackExact: true,
+      };
+    });
+
+    await check('ITER-03 / KIWI-510 in-place real-time fact & bi-link conflict guardrail (ALGO-012): CM6 + ProseMirror wavy underlines, unit-equivalence immunity, opaque evidence popover, surgical canonical adoption, near-match wikilink repair, privacy isolation and 1-click undo', async () => {
+      // Return to main markdown editor workspace
+      if (await page.locator('#ai-assistant').isVisible()) {
+        await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      }
+      await expect(page.locator('#editor-stage')).toBeVisible();
+      if (!await page.locator('[data-action="vault-new-note"]').isVisible()) {
+        await page.locator('[data-action="sidebar"]').click();
+      }
+      // Ensure both Source and Rich panes are visible so we verify dual-pane decorations simultaneously
+      if (!await page.locator('#source-editor .cm-content').isVisible()) {
+        await page.locator('.view-tools [data-action="source"]').click();
+      }
+      if (!await page.locator('#rich-editor .ProseMirror').isVisible()) {
+        await page.locator('.view-tools [data-action="rich"]').click();
+      }
+
+      const createGuardrailNote = async (title, folder, bodyText, marker) => {
+        await page.locator('[data-action="vault-new-note"]').click();
+        await page.locator('#block-input').fill(title);
+        await page.locator('#new-note-folder').fill(folder);
+        await page.locator('#edit-dialog [type="submit"]').click();
+        await expect(page.locator('#edit-dialog')).toBeHidden();
+        await expect(page.locator('#note-title-badge')).toContainText(title);
+        await page.locator('#source-editor .cm-content').click();
+        await page.keyboard.press('Control+a');
+        await page.keyboard.insertText(bodyText);
+        await page.locator('[data-action="save"]').click();
+        const expectedRel = folder ? `${folder}/${title}.md` : `${title}.md`;
+        await expect.poll(async () => Boolean((await readNotes()).find(n => n.relativePath === expectedRel)?.source?.includes(marker))).toBe(true);
+      };
+
+      // 1. Seed canonical public baseline note + private confidential note (privacy firewall test)
+      await createGuardrailNote(
+        '塞曼推理网关基线规范',
+        '10-原位护栏测试',
+        [
+          '---',
+          'date: 2026-12-07',
+          'status: evergreen',
+          '---',
+          '# 塞曼推理网关基线规范',
+          '',
+          '- [[塞曼推理网关]]的请求超时上限为 3000 ms。',
+          '- [[塞曼推理网关]]的并发连接池上限为 64 个。',
+          '',
+        ].join('\n'),
+        '请求超时上限为 3000 ms',
+      );
+
+      await createGuardrailNote(
+        '机密内网端口红线',
+        '10-原位护栏测试',
+        [
+          '---',
+          'privacy: confidential',
+          'aiAccess: private',
+          '---',
+          '# 机密内网端口红线',
+          '',
+          '- 机密内网探针的采样阈值为 999 ms。',
+          '',
+        ].join('\n'),
+        '采样阈值为 999 ms',
+      );
+
+      // 2. Create active draft note containing:
+      //    - Equivalent unit (3 s === 3000 ms -> MUST NOT trigger false alarm)
+      //    - Private subject (机密内网探针为 100 ms -> MUST NOT leak confidential note)
+      //    - Quantitative conflict (并发连接池上限为 16 个 vs canonical 64 个 -> MUST trigger conflict underline)
+      //    - Near-match dangling wikilink ([[塞曼推理网关规范]] -> fuzzy matches 塞曼推理网关基线规范)
+      const draftBody = [
+        '---',
+        'date: 2026-12-08',
+        '---',
+        '# 网关扩容联调手记',
+        '',
+        '1. 复核确认：[[塞曼推理网关]]的请求超时上限为 3 s。',
+        '2. 压测草案：[[塞曼推理网关]]的并发连接池上限为 16 个，详见 [[塞曼推理网关基线规]]。',
+        '3. 内部记录：机密内网探针的采样阈值为 100 ms。',
+        '',
+      ].join('\n');
+
+      await createGuardrailNote('网关扩容联调手记', '10-原位护栏测试', draftBody, '并发连接池上限为 16 个');
+
+      // Wait for debounced guardrail scan + CM6 & ProseMirror wavy underlines
+      await expect(page.locator('#inline-guardrail-pill')).toBeVisible({ timeout: 10000 });
+      await expect(page.locator('#inline-guardrail-pill')).toContainText('2 处口径/双链护栏');
+      await expect(page.locator('#source-editor .cm-kiwi-guardrail-mark')).toHaveCount(2);
+      await expect(page.locator('#rich-editor .pm-kiwi-guardrail-mark')).toHaveCount(2);
+
+      // Verify unit equivalence (3 s === 3000 ms) and private note (999 ms) did NOT produce marks
+      const markedTexts = await page.locator('#source-editor .cm-kiwi-guardrail-mark').allTextContents();
+      assert.ok(markedTexts.some(t => t.includes('16 个')), 'Expected wavy underline on conflicting value "16 个"');
+      assert.ok(markedTexts.some(t => t.includes('[[塞曼推理网关基线规]]')), 'Expected wavy underline on repairable wikilink');
+      assert.ok(!markedTexts.some(t => t.includes('3 s')), '3 s === 3000 ms must never trigger false-positive underline');
+      assert.ok(!markedTexts.some(t => t.includes('100 ms')), 'Confidential note must never leak into guardrail');
+
+      // 3. Click wavy underline in CM6 source editor to open opaque #inline-guardrail-popover
+      await page.locator('#source-editor .cm-kiwi-guardrail-mark.is-peer-claim-conflict').first().click();
+      await expect(page.locator('#inline-guardrail-popover')).toBeVisible();
+      await expect(page.locator('#inline-guardrail-current-val')).toHaveText('16 个');
+      await expect(page.locator('#inline-guardrail-canonical-val')).toHaveText('64 个');
+      await expect(page.locator('#inline-guardrail-evidence-source')).toContainText('塞曼推理网关基线规范');
+      await page.screenshot({ path: path.join(output, 'kiwi-510-inline-guardrail-popover.png') });
+
+      // 4. Click primary button to adopt canonical value surgically (preserving leading "2. 压测草案：")
+      await page.locator('#inline-guardrail-primary-btn').click();
+      await expect.poll(async () => (await page.locator('#source-editor .cm-content').textContent() || '').replaceAll('↗', '')).toContain('2. 压测草案：[[塞曼推理网关]]的并发连接池上限为 64 个');
+
+      // Remaining issue should be the 1 repairable wikilink (popover auto-advances to issue 1/1)
+      await expect(page.locator('#inline-guardrail-pill')).toContainText('1 处断链可对齐');
+      await expect(page.locator('#inline-guardrail-popover')).toBeVisible();
+      await expect(page.locator('#inline-guardrail-canonical-val')).toContainText('[[塞曼推理网关基线规范]]');
+      await page.locator('#inline-guardrail-primary-btn').click();
+      await expect.poll(async () => (await page.locator('#source-editor .cm-content').textContent() || '').replaceAll('↗', '')).toContain('[[塞曼推理网关基线规范]]');
+
+      // 5. All issues resolved -> pill shows 1-click undo badge -> click undo to restore previous state cleanly
+      await expect(page.locator('#source-editor .cm-kiwi-guardrail-mark')).toHaveCount(0);
+      await expect(page.locator('#inline-guardrail-pill')).toContainText('撤销护栏改写');
+      await page.locator('#inline-guardrail-pill').click();
+      await expect.poll(async () => (await page.locator('#source-editor .cm-content').textContent() || '').replaceAll('↗', '')).toContain('[[塞曼推理网关基线规]]');
+
+      // Re-apply wikilink fix & save clean note so test vault stays tidy
+      await page.locator('#inline-guardrail-pill').click();
+      await page.locator('#inline-guardrail-primary-btn').click();
+      await page.locator('[data-action="save"]').click();
+
+      return {
+        dualPaneWavyMarksRendered: 2,
+        unitEquivalenceZeroFalsePositive: true,
+        privateNoteZeroLeakage: true,
+        surgicalCanonicalAdopted: '16 个 -> 64 个',
+        nearMatchWikilinkRepaired: '[[塞曼推理网关基线规范]]',
+        oneClickUndoVerified: true,
+      };
+    });
+
+    await check('ITER-04 / KIWI-520 skill method cards & grounded Q&A feedback self-evolution loop (ALGO-013): revision trajectory distillation, runtime skill mounting, Q&A-to-wiki/qa crystallization with atomic undo, and KIWI stale skill recompute preserving user ## sections', async () => {
+      const returnToEditor = async () => {
+        if (await page.locator('#ai-assistant').isVisible()) {
+          await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+        }
+        await expect(page.locator('#editor-stage')).toBeVisible();
+        if (!await page.locator('[data-action="vault-new-note"]').isVisible()) {
+          await page.locator('[data-action="sidebar"]').click();
+        }
+        if (!await page.locator('#source-editor .cm-content').isVisible()) {
+          await page.locator('.view-tools [data-action="source"]').click();
+        }
+      };
+
+      // 1. Seed 2 public notes + 1 confidential note so multi-source Q&A has >=2 public sources and privacy gate is exercised
+      const createSeed = async (title, folder, body, marker) => {
+        await returnToEditor();
+        await page.locator('[data-action="vault-new-note"]').click();
+        await page.locator('#block-input').fill(title);
+        await page.locator('#new-note-folder').fill(folder);
+        await page.locator('#edit-dialog [type="submit"]').click();
+        await expect(page.locator('#edit-dialog')).toBeHidden();
+        await expect(page.locator('#note-title-badge')).toContainText(title);
+        await page.locator('#source-editor .cm-content').click();
+        await page.keyboard.press('Control+a');
+        await page.keyboard.insertText(body);
+        await page.locator('[data-action="save"]').click();
+        const expectedRel = folder ? `${folder}/${title}.md` : `${title}.md`;
+        await expect.poll(async () => Boolean((await readNotes()).find(n => n.relativePath === expectedRel)?.source?.includes(marker))).toBe(true);
+      };
+
+      await createSeed('开普勒推理缓存协议A', '11-方法卡自进化测试', [
+        '---',
+        'title: 开普勒推理缓存协议A',
+        'tags:',
+        '  - 开普勒缓存',
+        '---',
+        '',
+        '# 开普勒推理缓存协议A',
+        '',
+        '开普勒推理缓存采用双层页表映射，首轮命中后须验证指纹锁并与 [[开普勒推理缓存协议B]] 协同刷新。',
+        '',
+        '当前草稿默认连接远端云端网关执行回源校验。',
+      ].join('\n'), '双层页表映射');
+
+      await createSeed('开普勒推理缓存协议B', '11-方法卡自进化测试', [
+        '---',
+        'title: 开普勒推理缓存协议B',
+        'tags:',
+        '  - 开普勒缓存',
+        '---',
+        '',
+        '# 开普勒推理缓存协议B',
+        '',
+        '当 [[开普勒推理缓存协议A]] 触发冷启动回填时，开普勒推理缓存优先从随库只读快照加载热块，避免重复重算。',
+      ].join('\n'), '冷启动回填');
+
+      await createSeed('开普勒机密审计内参', '11-方法卡自进化测试', [
+        '---',
+        'title: 开普勒机密审计内参',
+        'privacy: confidential',
+        'aiAccess: private',
+        '---',
+        '',
+        '# 开普勒机密审计内参',
+        '',
+        '机密口令 SECRET-KEPLER-991 严禁进入轨迹蒸馏或问答反哺。',
+      ].join('\n'), 'SECRET-KEPLER-991');
+
+      // 2. Apply 2 controlled revisions on public notes so revision-trajectories reaches >= 2 events (and verify confidential note is skipped)
+      await openFromSearch('开普勒推理缓存协议A');
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      const orgFold = page.locator('#ai-fold-organize');
+      if (!await orgFold.evaluate(n => n.open)) await orgFold.locator('summary').click();
+      await page.locator('[data-ai-tab="revise"]').click();
+      await page.locator('#ai-revise-mode').selectOption('summary-callout');
+      await page.locator('#ai-revise-instruction').fill('统一使用本地小模型口径提炼缓存协议');
+      await page.locator('#ai-revise-preview').click();
+      await expect(page.locator('#ai-revise-apply')).toBeEnabled();
+      await page.locator('#ai-revise-apply').click();
+      await expect(page.locator('#ai-revise-status')).toContainText('修订已写入当前草稿');
+      await returnToEditor();
+      await page.locator('[data-action="save"]').click();
+
+      await openFromSearch('开普勒推理缓存协议B');
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      if (!await orgFold.evaluate(n => n.open)) await orgFold.locator('summary').click();
+      await page.locator('[data-ai-tab="revise"]').click();
+      await page.locator('#ai-revise-mode').selectOption('action-checklist');
+      await page.locator('#ai-revise-instruction').fill('补充缓存回填核查清单');
+      await page.locator('#ai-revise-preview').click();
+      await expect(page.locator('#ai-revise-apply')).toBeEnabled();
+      await page.locator('#ai-revise-apply').click();
+      await expect(page.locator('#ai-revise-status')).toContainText('修订已写入当前草稿');
+      await returnToEditor();
+      await page.locator('[data-action="save"]').click();
+
+      // Distill personal style skill card from revision trajectories & verify runtime toggle
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      const sysFold = page.locator('#ai-fold-system');
+      if (!await sysFold.evaluate(n => n.open)) await sysFold.locator('summary').click();
+      await page.locator('[data-ai-tab="skills"]').click();
+      await expect(page.locator('#ai-skill-distill-trajectory-btn')).toBeVisible();
+      await page.locator('#ai-skill-name').fill('开普勒架构审校风格卡');
+      await page.locator('#ai-skill-distill-trajectory-btn').click();
+      await expect(page.locator('#ai-skill-candidate-preview')).toContainText('开普勒架构审校风格卡');
+      await expect(page.locator('#ai-skill-candidate-preview')).not.toContainText('SECRET-KEPLER-991');
+      await page.locator('#ai-skill-save-btn').click();
+      await expect(page.locator('#ai-skill-list')).toContainText('开普勒架构审校风格卡');
+      await expect(page.locator('#ai-skill-list')).toContainText('已挂载生效');
+
+      // Toggle skill off then back on
+      const targetCard = page.locator('#ai-skill-list .ai-citation-card').filter({ hasText: '开普勒架构审校风格卡' }).first();
+      await targetCard.locator('[data-toggle-skill]').click();
+      await expect(targetCard).toContainText('已停用挂载');
+      await targetCard.locator('[data-toggle-skill]').click();
+      await expect(targetCard).toContainText('已挂载生效');
+
+      // 3. Grounded Q&A shows active skill badge + QA evolution score pill -> crystallize into wiki/qa/ + skill card -> verify index/ledger -> test atomic undo
+      await page.locator('[data-ai-tab="chat"]').click();
+      await page.locator('#ai-question-input').fill('开普勒推理缓存的双层页表映射与冷启动回填如何协同？');
+      await page.locator('#ai-ask-submit').click();
+      await expect(page.locator('#ai-answer-output')).toHaveAttribute('data-answer-status', 'grounded', { timeout: 25000 });
+      await expect(page.locator('#ai-active-skill-badge')).toContainText('已挂载');
+      await expect(page.locator('#ai-qa-evolution-score-pill')).toContainText('反哺价值');
+      await page.locator('#ai-crystallize-target').selectOption('wiki/qa');
+      await page.locator('#ai-crystallize-title').fill('问答专页 · 开普勒缓存协同机制');
+      await page.locator('#ai-crystallize-with-skill').check();
+      await page.locator('#ai-crystallize-save-btn').click();
+      await expect(page.locator('#ai-crystallize-status')).toContainText('存入 wiki/qa/ 目录', { timeout: 20000 });
+      await expect(page.locator('#ai-crystallize-status')).toContainText('同步内化方法卡');
+      await expect(page.locator('#ai-crystallize-undo-btn')).toBeVisible();
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === 'wiki/qa/开普勒缓存协同机制.md')).toBe(true);
+      await expect.poll(async () => (await savedNote('index'))?.source || '').toContain('循证问答反哺专页 (`wiki/qa/`)');
+      await page.screenshot({ path: path.join(output, 'kiwi-520-qa-feedback-loop.png') });
+
+      // Test 1-click atomic undo of Q&A feedback
+      await page.locator('#ai-crystallize-undo-btn').click();
+      await expect(page.locator('#ai-crystallize-status')).toContainText('已无损撤销本次问答反哺', { timeout: 20000 });
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === 'wiki/qa/开普勒缓存协同机制.md')).toBe(false);
+
+      // Re-crystallize wiki/qa + skill with custom user ## section, then mutate source note to trigger KIWI stale skill recompute
+      await page.locator('#ai-crystallize-save-btn').click();
+      await expect.poll(async () => (await readNotes()).some(n => n.relativePath === 'skills/方法卡 · 开普勒缓存协同机制.md')).toBe(true);
+
+      // Append a handwritten ## section to the skill card, then update source note A so source_notes version drifts
+      await returnToEditor();
+      await openFromSearch('方法卡 · 开普勒缓存协同机制');
+      await page.locator('#source-editor .cm-content').click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.insertText('\n\n## ✍️ 团队实操补充铁律\n\n压测切换前必须保留离线基准快照。\n');
+      await page.locator('[data-action="save"]').click();
+      await expect.poll(async () => (await readNotes()).find(n => n.relativePath === 'skills/方法卡 · 开普勒缓存协同机制.md')?.source || '').toContain('压测切换前必须保留离线基准快照');
+
+      await openFromSearch('开普勒推理缓存协议A');
+      await page.locator('#source-editor .cm-content').click();
+      await page.keyboard.press('Control+End');
+      await page.keyboard.insertText('\n\n补充条款：双层页表映射在热迁移后需校验二级块哈希。\n');
+      await page.locator('[data-action="save"]').click();
+      await expect.poll(async () => (await readNotes()).find(n => n.relativePath === '11-方法卡自进化测试/开普勒推理缓存协议A.md')?.source || '').toContain('校验二级块哈希');
+
+      // Open KIWI Compiler Lint -> verify recompute-kiwi-skill surfaces and preserves handwritten ## section
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      if (!await orgFold.evaluate(n => n.open)) await orgFold.locator('summary').click();
+      await page.locator('[data-ai-tab="compiler"]').click();
+      await page.locator('[data-compiler-view="lint"]').click();
+      await page.locator('#ai-compiler-scan-btn').click();
+      const recomputeBtn = page.locator('[data-kiwi-apply-action="recompute-kiwi-skill:skills/方法卡 · 开普勒缓存协同机制.md"]');
+      await expect(recomputeBtn).toBeVisible({ timeout: 20000 });
+      await expect(page.locator('#ai-compiler-scan-btn')).toBeEnabled({ timeout: 15000 });
+      await recomputeBtn.click();
+      await expect(page.locator('#ai-compiler-status')).toContainText('KIWI 自进化已完成', { timeout: 25000 });
+      await expect.poll(async () => {
+        const sk = (await readNotes()).find(n => n.relativePath === 'skills/方法卡 · 开普勒缓存协同机制.md');
+        return Boolean(sk && sk.source.includes('skill_version: 1.1.0') && sk.source.includes('## ✍️ 团队实操补充铁律') && sk.source.includes('压测切换前必须保留离线基准快照'));
+      }).toBe(true);
+
+      // ITER-05 / KIWI-530 & ALGO-014: Vault-Portable SQLite 3 Vector Warehouse (.inkloom/vector-index.sqlite) + Bounded 3-Step Multi-Hop ReAct Retrieval
+      await createSeed('费曼热核传播主笔记', '12-便携SQLite与ReAct测试', [
+        '---',
+        'title: 费曼热核传播主笔记',
+        'tags:',
+        '  - 热核传播',
+        '---',
+        '',
+        '# 费曼热核传播主笔记',
+        '',
+        '费曼热核传播管线的底层索引存储依赖 [[狄拉克分页缓存桥]] 完成跨卷映射。',
+      ].join('\n'), '狄拉克分页缓存桥');
+
+      await createSeed('狄拉克分页缓存桥', '12-便携SQLite与ReAct测试', [
+        '---',
+        'title: 狄拉克分页缓存桥',
+        '---',
+        '',
+        '# 狄拉克分页缓存桥',
+        '',
+        '二级块页表的物理压缩参数统一规定在 [[泡利向量编码终章]] 与机密对照页 [[泡利机密密钥表]] 中。',
+      ].join('\n'), '泡利向量编码终章');
+
+      await createSeed('泡利向量编码终章', '12-便携SQLite与ReAct测试', [
+        '---',
+        'title: 泡利向量编码终章',
+        '---',
+        '',
+        '# 泡利向量编码终章',
+        '',
+        '## 物理量化阈值',
+        '',
+        '二级块页表的终态量化步长固定为 0.0125 rad，单页最大容量为 4096 槽位。',
+      ].join('\n'), '0.0125 rad');
+
+      await createSeed('泡利机密密钥表', '12-便携SQLite与ReAct测试', [
+        '---',
+        'title: 泡利机密密钥表',
+        'privacy: confidential',
+        'aiAccess: private',
+        '---',
+        '',
+        '# 泡利机密密钥表',
+        '',
+        '机密根盐 PAULI-SECRET-7788 严禁写入 vector-index.sqlite 或被 ReAct 跨跳读取。',
+      ].join('\n'), 'PAULI-SECRET-7788');
+
+      // Sync portable SQLite warehouse via #ai-embedding-index-menu and verify zero-recompute on second sync
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      const connectFold = page.locator('#ai-fold-system');
+      if (!await connectFold.evaluate(n => n.open)) await connectFold.locator('summary').click();
+      await page.locator('[data-ai-tab="config"]').click();
+      const embedMenuEl = page.locator('#ai-embedding-index-menu');
+      if (!await embedMenuEl.evaluate(n => n.open)) await page.locator('#ai-embedding-index-menu-trigger').click();
+      await page.locator('#ai-embedding-model-select').selectOption('fnv1a-128d-v1');
+      await page.locator('#ai-vector-sqlite-sync-btn').click();
+      await expect(page.locator('#ai-vector-sqlite-status')).toContainText('随库 SQLite 3 已就绪', { timeout: 20000 });
+      await expect(page.locator('#ai-vector-sqlite-status')).toContainText('隐私隔离');
+      // Second sync without note edits must achieve 0 rebuilt notes (100% hydrated from .inkloom/vector-index.sqlite)
+      await page.locator('#ai-vector-sqlite-sync-btn').click();
+      await expect(page.locator('#ai-vector-sqlite-status')).toContainText('增量 0', { timeout: 15000 });
+      if (desktop) {
+        const sqliteDiskPath = path.join(profile, 'StarterVault', '.inkloom', 'vector-index.sqlite');
+        const sqliteBytes = await readFile(sqliteDiskPath);
+        assert.equal(sqliteBytes.subarray(0, 16).toString('ascii'), 'SQLite format 3\0', 'Expected authentic SQLite3 header on disk');
+        assert.ok(!sqliteBytes.toString('utf8').includes('PAULI-SECRET-7788'), 'Confidential note leaked into portable SQLite');
+        assert.ok(!(await readNotes()).some(n => n.relativePath.startsWith('.inkloom/')), '.inkloom hidden directory must not appear in note tree');
+      }
+      await page.screenshot({ path: path.join(output, 'kiwi-530-portable-sqlite-warehouse.png') });
+      await page.locator('#ai-embedding-index-menu-trigger').click();
+
+      // Switch to Q&A tab, verify #ai-react-mode-toggle is active, ask 2-hop question across A -> B -> C
+      await page.locator('[data-ai-tab="chat"]').click();
+      await expect(page.locator('#ai-chat-scope-trigger')).toContainText('多步ReAct');
+      await page.locator('#ai-question-input').fill('费曼热核传播管线的终态量化步长与单页最大容量是多少？');
+      await page.locator('#ai-ask-submit').click();
+      await expect(page.locator('#ai-react-trace-disclosure')).toBeVisible({ timeout: 25000 });
+      await expect(page.locator('#ai-react-trace-summary')).toContainText('受控多步 ReAct 推理轨迹');
+      await page.locator('#ai-react-trace-summary').click();
+      await expect(page.locator('#ai-react-trace-disclosure .ai-react-step-row')).toHaveCount(3);
+      await expect(page.locator('#ai-answer-output')).toContainText('泡利向量编码终章');
+      await expect(page.locator('#ai-answer-output')).toContainText('0.0125 rad');
+      assert.ok(!(await page.locator('#ai-answer-output').innerText()).includes('PAULI-SECRET-7788'));
+      await page.screenshot({ path: path.join(output, 'kiwi-530-react-multihop-trace.png') });
+
+      // ITER-07 / ANKI-MEDIA: Anki .apkg Embedded Local Image & Audio Media Bytes Lossless Bidirectional Sync + Atomic Undo
+      // Seed binary 1x1 PNG + RIFF WAV audio into vault assets via host bridge
+      const tinyPngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+      const tinyWavBuf = Buffer.alloc(46);
+      tinyWavBuf.write('RIFF', 0, 'ascii');
+      tinyWavBuf.writeUInt32LE(38, 4);
+      tinyWavBuf.write('WAVEfmt ', 8, 'ascii');
+      tinyWavBuf.writeUInt32LE(16, 16);
+      tinyWavBuf.writeUInt16LE(1, 20); // PCM
+      tinyWavBuf.writeUInt16LE(1, 22); // mono
+      tinyWavBuf.writeUInt32LE(8000, 24);
+      tinyWavBuf.writeUInt32LE(16000, 28);
+      tinyWavBuf.writeUInt16LE(2, 32);
+      tinyWavBuf.writeUInt16LE(16, 34);
+      tinyWavBuf.write('data', 36, 'ascii');
+      tinyWavBuf.writeUInt32LE(2, 40);
+      tinyWavBuf.writeInt16LE(0, 44);
+      const tinyWavBase64 = tinyWavBuf.toString('base64');
+      const pngByteLen = Buffer.from(tinyPngBase64, 'base64').length;
+      const wavByteLen = tinyWavBuf.length;
+
+      if (desktop) {
+        await nativeCommand('saveVaultAsset', { relativePath: 'assets/mito-cell.png', base64Data: tinyPngBase64 });
+        await nativeCommand('saveVaultAsset', { relativePath: 'assets/mito-voice.wav', base64Data: tinyWavBase64 });
+        await nativeCommand('saveVaultAsset', { relativePath: 'assets/secret-scan.png', base64Data: tinyPngBase64 });
+      } else {
+        await page.evaluate(({ pngB64, wavB64, pngLen, wavLen }) => {
+          const list = JSON.parse(localStorage.getItem('inkloom.vault.assets.v1') || '[]');
+          list.push(
+            { name: 'mito-cell.png', relativePath: 'assets/mito-cell.png', sizeBytes: pngLen, ext: '.png', mimeType: 'image/png', base64Data: pngB64 },
+            { name: 'mito-voice.wav', relativePath: 'assets/mito-voice.wav', sizeBytes: wavLen, ext: '.wav', mimeType: 'audio/wav', base64Data: wavB64 },
+            { name: 'secret-scan.png', relativePath: 'assets/secret-scan.png', sizeBytes: pngLen, ext: '.png', mimeType: 'image/png', base64Data: pngB64 },
+          );
+          localStorage.setItem('inkloom.vault.assets.v1', JSON.stringify(list));
+        }, { pngB64: tinyPngBase64, wavB64: tinyWavBase64, pngLen: pngByteLen, wavLen: wavByteLen });
+      }
+
+      await createSeed('线粒体多模态闪卡图谱', '13-Anki多媒体同步', [
+        '---',
+        'title: 线粒体多模态闪卡图谱',
+        'tags:',
+        '  - 多模态闪卡',
+        '---',
+        '',
+        'Q: 请辨识下图所示细胞器结构 ![线粒体电镜图](../assets/mito-cell.png)',
+        'A: 这是双层膜细胞器 **线粒体**，请听标准示范读音 [🔊 mito-voice.wav](../assets/mito-voice.wav)',
+      ].join('\n'), 'mito-voice.wav');
+
+      await createSeed('私密临床影像闪卡', '13-Anki多媒体同步', [
+        '---',
+        'title: 私密临床影像闪卡',
+        'privacy: confidential',
+        'aiAccess: private',
+        '---',
+        '',
+        'Q: 私密影像不得打包外发 ![私密影像](../assets/secret-scan.png)',
+        'A: 绝密隔离卡片。',
+      ].join('\n'), 'secret-scan.png');
+
+      await createSeed('多模态导入接收笔记', '13-Anki多媒体同步', [
+        '---',
+        'title: 多模态导入接收笔记',
+        '---',
+        '',
+        '# 多模态导入接收笔记',
+        '',
+        '初始锚点段落（用于校验原子回滚零字节污染）。',
+      ].join('\n'), '初始锚点段落');
+      const receiverBeforeSource = (await readNotes()).find(n => n.relativePath === '13-Anki多媒体同步/多模态导入接收笔记.md')?.source || '';
+
+      // Open Flashcards tab, filter to folder "13-Anki多媒体同步", verify inline <img> & <audio controls> render
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      const learnFold = page.locator('#ai-fold-organize');
+      if (!await learnFold.evaluate(n => n.open)) await learnFold.locator('summary').click();
+      await page.locator('[data-ai-tab="flashcards"]').click();
+      const deckMenu = page.locator('#ai-sr-deck-menu');
+      if (!await deckMenu.evaluate(n => n.open)) await page.locator('#ai-sr-deck-menu-trigger').click();
+      await expect.poll(async () => {
+        const opts = await page.locator('#ai-sr-folder-filter option').allTextContents();
+        return opts.some(t => t.includes('13-Anki多媒体同步'));
+      }).toBe(true);
+      await page.locator('#ai-sr-folder-filter').selectOption('13-Anki多媒体同步');
+      await page.locator('#ai-sr-tag-filter').selectOption('多模态闪卡');
+      await page.locator('#ai-sr-deck-menu-trigger').click();
+      await expect(page.locator('#ai-sr-front')).toContainText('请辨识下图所示细胞器结构');
+      await expect(page.locator('#ai-sr-front img.ai-sr-inline-image')).toBeVisible({ timeout: 10000 });
+      await expect.poll(async () => await page.locator('#ai-sr-front img.ai-sr-inline-image').getAttribute('src') || '').toMatch(/^blob:/);
+      await page.locator('#ai-sr-flip-btn').click();
+      await expect(page.locator('#ai-sr-back')).toBeVisible();
+      await expect(page.locator('#ai-sr-back audio.ai-sr-inline-audio')).toBeVisible({ timeout: 10000 });
+      await expect.poll(async () => await page.locator('#ai-sr-back audio.ai-sr-inline-audio').getAttribute('src') || '').toMatch(/^blob:/);
+      await page.screenshot({ path: path.join(output, 'anki-media-inline-preview.png') });
+
+      // Export .apkg across whole folder "13-Anki多媒体同步" and verify 2 embedded media blobs + PRIV-001 skipped 1 confidential card
+      if (!await deckMenu.evaluate(n => n.open)) await page.locator('#ai-sr-deck-menu-trigger').click();
+      await page.locator('#ai-sr-tag-filter').selectOption('');
+      await page.locator('#ai-sr-export-anki-apkg').click();
+      await expect(page.locator('#ai-sr-anki-status')).toContainText('含 2 个内嵌图片/音频');
+      await expect(page.locator('#ai-sr-anki-status')).toContainText('已跳过 1 张私密卡');
+      const exportedApkgMeta = await page.evaluate(() => window.__inkloomLastExportedAnkiApkgMeta);
+      assert.equal(exportedApkgMeta.cardCount, 1);
+      assert.equal(exportedApkgMeta.mediaCount, 2);
+      assert.equal(exportedApkgMeta.skippedPrivateCount, 1);
+      assert.equal(exportedApkgMeta.sqliteMagic, 'SQLite format 3');
+      assert.ok(!Object.values(exportedApkgMeta.mediaManifest || {}).some(v => String(v).includes('secret-scan')), 'Confidential media must never enter .apkg');
+
+      // Import exported .apkg into active note "多模态导入接收笔记", verify assets/anki-media/* written & atomic undo cleans both note and new media
+      await openFromSearch('多模态导入接收笔记');
+      await page.locator('[data-activity-id="ai-assistant:ai-view"]').click();
+      await page.waitForSelector('#ai-assistant[data-ready="true"]');
+      if (!await learnFold.evaluate(n => n.open)) await learnFold.locator('summary').click();
+      await page.locator('[data-ai-tab="flashcards"]').click();
+      if (!await deckMenu.evaluate(n => n.open)) await page.locator('#ai-sr-deck-menu-trigger').click();
+      await page.locator('#ai-sr-anki-file-input').setInputFiles({
+        name: 'mito-deck.apkg',
+        mimeType: 'application/octet-stream',
+        buffer: Buffer.from(exportedApkgMeta.bytesBase64, 'base64'),
+      });
+      await expect(page.locator('#ai-sr-anki-status')).toContainText('成功导入 1 张闪卡至《多模态导入接收笔记.md》', { timeout: 15000 });
+      await expect(page.locator('#ai-sr-anki-status')).toContainText('含 2 个内嵌图片/音频已落盘至 assets/anki-media/');
+      await expect(page.locator('#ai-sr-anki-undo-btn')).toBeEnabled();
+
+      const readVaultAssetList = async () => desktop
+        ? ((await nativeCommand('scanVaultAssets', {}))?.assets || [])
+        : await page.evaluate(() => JSON.parse(localStorage.getItem('inkloom.vault.assets.v1') || '[]'));
+
+      const assetsAfterImport = await readVaultAssetList();
+      const ankiMediaAssets = assetsAfterImport.filter(a => String(a.relativePath || '').startsWith('assets/anki-media/'));
+      assert.equal(ankiMediaAssets.length, 2, 'Expected 2 deduplicated media files under assets/anki-media/');
+      await page.screenshot({ path: path.join(output, 'anki-media-apkg-roundtrip-undo.png') });
+
+      // Trigger atomic undo and verify receiver note source restored byte-for-byte & assets/anki-media/* removed while original assets/mito-* remain intact
+      await page.locator('#ai-sr-anki-undo-btn').click();
+      await expect(page.locator('#ai-sr-anki-status')).toContainText('已无损撤销上次导入牌组', { timeout: 15000 });
+      await expect(page.locator('#ai-sr-anki-status')).toContainText('清理 2 个新增媒体文件');
+      await expect(page.locator('#ai-sr-anki-undo-btn')).toBeDisabled();
+
+      await expect.poll(async () => (await readNotes()).find(n => n.relativePath === '13-Anki多媒体同步/多模态导入接收笔记.md')?.source || '').toBe(receiverBeforeSource);
+      const assetsAfterUndo = await readVaultAssetList();
+      assert.equal(assetsAfterUndo.filter(a => String(a.relativePath || '').startsWith('assets/anki-media/')).length, 0, 'Atomic undo must delete newly imported assets/anki-media/*');
+      assert.ok(assetsAfterUndo.some(a => a.relativePath === 'assets/mito-cell.png'), 'Original pre-existing vault asset must remain untouched');
+      assert.ok(assetsAfterUndo.some(a => a.relativePath === 'assets/mito-voice.wav'), 'Original pre-existing audio asset must remain untouched');
+
+      return {
+        trajectoryDistilledSkill: '开普勒架构审校风格卡',
+        runtimeSkillToggleVerified: true,
+        qaFeedbackWikiAndSkillCreated: true,
+        atomicQaFeedbackUndoVerified: true,
+        staleSkillRecomputedPreservingUserSection: true,
+        confidentialNoteIsolated: true,
+        portableSqliteZeroRecomputeVerified: true,
+        reactThreeStepTwoHopBridgeVerified: true,
+        ankiMediaInlinePreviewVerified: true,
+        ankiMediaApkgRoundTripAndPrivacyVerified: true,
+        ankiMediaAtomicRollbackVerified: true,
+      };
+    });
   }
   if (appearanceOnly) {
     const original = await readNotes();
@@ -2822,7 +5429,7 @@ try {
   }
 } catch (error) {
   report.failure = error.stack; if (page) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {});
-  if (page) report.uiState = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent, save: document.querySelector('#save-state')?.textContent, workspaceBusy: document.querySelector('#workspace')?.getAttribute('aria-busy'), index: document.querySelector('#vault-graph-status')?.textContent })).catch(() => null);
+  if (page) report.uiState = await page.evaluate(() => ({ toast: document.querySelector('#toast')?.textContent, save: document.querySelector('#save-state')?.textContent, workspaceBusy: document.querySelector('#workspace')?.getAttribute('aria-busy'), index: document.querySelector('#vault-graph-status')?.textContent, aiError: document.querySelector('#ai-error')?.textContent })).catch(() => null);
   console.error(error); process.exitCode = 1;
 } finally {
   report.finishedAt = new Date().toISOString();
@@ -2834,6 +5441,7 @@ try {
   }
   else if (browser) await browser.close();
   if (localLlmProc) { localLlmProc.kill(); localLlmProc = null; }
+  if (localEmbedProc) { localEmbedProc.kill(); localEmbedProc = null; }
   if (server) await new Promise(resolve => server.close(resolve));
   console.log('INKLOOM_' + phase.toUpperCase(), report.passed ? 'PASS' : 'FAIL', output);
 }

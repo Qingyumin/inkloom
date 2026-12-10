@@ -9,6 +9,7 @@ function command(icon, name) { const button = element('button', 'phase-command')
 export function activate(api) {
   let libraryRequested = false;
   api.registerSetting({ id: 'library', name: '白板元件库', type: 'data', default: [] });
+  api.registerSetting({ id: 'canvas-dag-last-undo', name: '白板 DAG 编译最近写入快照', type: 'data', default: null });
   const view = api.registerView({ id: 'whiteboard-view', target: 'whiteboard', name: '白板', icon: 'pencil-ruler', location: 'activity', order: 45, mount(container, scope) {
     const current = api.activeDocument(); let board;
     try { if (current) board = whiteboardFromMarkdown(current.source); } catch { }

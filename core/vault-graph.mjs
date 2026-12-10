@@ -170,9 +170,9 @@ export function extractTags(source = '', frontMatterTags = [], bodyFrom = 0) {
 }
 
 export function parseWikiLinkBody(inner = '') {
-  const rawInner = String(inner || '').trim();
+  const rawInner = String(inner || '').replace(/\\\|/g, '|').trim();
   const pipeIndex = rawInner.indexOf('|');
-  const pathPart = (pipeIndex >= 0 ? rawInner.slice(0, pipeIndex) : rawInner).trim();
+  const pathPart = (pipeIndex >= 0 ? rawInner.slice(0, pipeIndex) : rawInner).replace(/\\+$/, '').trim();
   const alias = pipeIndex >= 0 ? rawInner.slice(pipeIndex + 1).trim() : '';
   const hashIndex = pathPart.indexOf('#');
   const target = (hashIndex >= 0 ? pathPart.slice(0, hashIndex) : pathPart).trim();
@@ -265,24 +265,150 @@ export function unescapeWikiLinksInMarkdown(source = '') {
       return rawLine;
     }
     if (inFence) return rawLine;
+    const unescapedTaskLine = line.replace(/^(\s*(?:>\s*)*(?:[-*+]|\d+\.)\s+)\\\[([ xX])\\\](\s+)/, '$1[$2]$3');
+    const isTableLine = /^\s*\|/.test(unescapedTaskLine);
     let cursor = 0;
     let output = '';
     const codeRegex = /`+[^`]*`+/g;
     const cleanSegment = segment => {
-      let s = segment.replace(/(!?)(?:\\?\[){2,}([^\][\n\\]+?)(?:\\?\]){2,}/g, '$1[[$2]]');
-      s = s.replace(/(?:\\?\[)+(\[\[[^\][\n]+\]\])(?:\\?\])+/g, '$1');
-      s = s.replace(/(\[\[[^\][\n]+\]\])(?:\s*(?:\\?\[)*\1(?:\\?\])*)+/g, '$1');
-      s = s.replace(/(?:\\?\[){2,}([^\][\n\\|]+?)\|(?=\s*(?:@sr\(|\r?$))/g, '[[$1]]');
+      let s = segment.replace(/(!?)(?:\\?\[){2,}((?:\\.|[^\][\n\\])+?)(?:\\?\]){2,}/g, (_, bang, inner) => {
+        const cleanedInner = isTableLine
+          ? inner.replace(/(?<!\\)\|/g, '\\|')
+          : inner.replace(/\\\|/g, '|');
+        return `${bang}[[${cleanedInner}]]`;
+      });
+      s = s.replace(/(?:\\?\[)+(\[\[(?:\\.|[^\][\n])+\]\])(?:\\?\])+/g, '$1');
+      s = s.replace(/(\[\[(?:\\.|[^\][\n])+\]\])(?:\s*(?:\\?\[)*\1(?:\\?\])*)+/g, '$1');
+      s = s.replace(/(?:\\?\[){2,}([^\][\n\\|]+?)\\?\|(?=\s*(?:@sr\(|\r?$))/g, '[[$1]]');
       return s;
     };
-    for (const match of line.matchAll(codeRegex)) {
-      output += cleanSegment(line.slice(cursor, match.index));
+    for (const match of unescapedTaskLine.matchAll(codeRegex)) {
+      output += cleanSegment(unescapedTaskLine.slice(cursor, match.index));
       output += match[0];
       cursor = match.index + match[0].length;
     }
-    output += cleanSegment(line.slice(cursor));
+    output += cleanSegment(unescapedTaskLine.slice(cursor));
     return hasCR ? output + '\r' : output;
   }).join('\n');
+}
+
+function parseTableSeparatorRow(line = '') {
+  const clean = line.replace(/\r$/, '').trim();
+  if (!clean.includes('|') || !clean.includes('-')) return null;
+  const inner = clean.replace(/^\|/, '').replace(/\|$/, '');
+  const cells = inner.split('|').map(cell => cell.trim());
+  if (!cells.length || !cells.every(cell => /^:?-{3,}:?$/.test(cell))) return null;
+  const alignments = cells.map(cell => {
+    const left = cell.startsWith(':');
+    const right = cell.endsWith(':');
+    if (left && right) return 'center';
+    if (right) return 'right';
+    if (left) return 'left';
+    return 'none';
+  });
+  return { cells, alignments, hasCustomAlignment: alignments.some(a => a !== 'none') };
+}
+
+function parseTableRowSignature(line = '') {
+  const clean = line.replace(/\r$/, '').trim();
+  if (!clean.includes('|')) return '';
+  return clean.replace(/^\|/, '').replace(/\|$/, '').split(/\\?\|/).map(c => c.trim()).join('\u0001');
+}
+
+export function restoreMarkdownTableAlignments(previousSource = '', nextSource = '') {
+  if (!previousSource || !nextSource || !previousSource.includes(':')) return String(nextSource || '');
+  const collectTables = text => {
+    const rawLines = String(text).split('\n');
+    const tables = [];
+    let inFence = false;
+    let fenceChar = '';
+    for (let i = 0; i < rawLines.length; i++) {
+      const line = rawLines[i].replace(/\r$/, '');
+      const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+      if (fenceMatch) {
+        const marker = fenceMatch[1][0];
+        if (!inFence) { inFence = true; fenceChar = marker; }
+        else if (marker === fenceChar) { inFence = false; fenceChar = ''; }
+        continue;
+      }
+      if (inFence || i === 0) continue;
+      const sep = parseTableSeparatorRow(line);
+      if (!sep) continue;
+      const headerLine = rawLines[i - 1].replace(/\r$/, '');
+      if (!headerLine.includes('|')) continue;
+      tables.push({
+        sepLineIndex: i,
+        colCount: sep.cells.length,
+        alignments: sep.alignments,
+        hasCustomAlignment: sep.hasCustomAlignment,
+        headerSig: parseTableRowSignature(headerLine),
+      });
+    }
+    return { rawLines, tables };
+  };
+
+  const prev = collectTables(previousSource);
+  const customPrev = prev.tables.filter(t => t.hasCustomAlignment);
+  if (!customPrev.length) return String(nextSource);
+
+  const next = collectTables(nextSource);
+  if (!next.tables.length) return String(nextSource);
+
+  const usedPrev = new Set();
+  let modified = false;
+  for (let idx = 0; idx < next.tables.length; idx++) {
+    const nt = next.tables[idx];
+    if (nt.hasCustomAlignment) continue;
+    let match = customPrev.find((pt, pIdx) => !usedPrev.has(pIdx) && pt.colCount === nt.colCount && pt.headerSig === nt.headerSig);
+    if (!match) {
+      const sameSlot = prev.tables[idx];
+      if (sameSlot && sameSlot.hasCustomAlignment && sameSlot.colCount === nt.colCount) {
+        const pIdx = customPrev.indexOf(sameSlot);
+        if (pIdx >= 0 && !usedPrev.has(pIdx)) match = sameSlot;
+      }
+    }
+    if (!match) {
+      match = customPrev.find((pt, pIdx) => !usedPrev.has(pIdx) && pt.colCount === nt.colCount);
+    }
+    if (!match) continue;
+    usedPrev.add(customPrev.indexOf(match));
+    const hasCR = next.rawLines[nt.sepLineIndex].endsWith('\r');
+    const indent = (/^(\s*)/.exec(next.rawLines[nt.sepLineIndex]) || ['', ''])[1];
+    const sepCells = match.alignments.map(align => {
+      if (align === 'center') return ':---:';
+      if (align === 'right') return '---:';
+      if (align === 'left') return ':---';
+      return '---';
+    });
+    next.rawLines[nt.sepLineIndex] = `${indent}| ${sepCells.join(' | ')} |` + (hasCR ? '\r' : '');
+    modified = true;
+  }
+  return modified ? next.rawLines.join('\n') : String(nextSource);
+}
+
+export function normalizeRichMarkdownChange(previousSource = '', change) {
+  if (!change || typeof change.insert !== 'string') return change;
+  const prev = String(previousSource || '');
+  const from = Math.max(0, Math.min(prev.length, Number(change.from) || 0));
+  const to = Math.max(from, Math.min(prev.length, Number(change.to ?? from) || from));
+  const rawNext = prev.slice(0, from) + change.insert + prev.slice(to);
+  const unescaped = rawNext.includes('\\[') || rawNext.includes('\\]')
+    ? unescapeWikiLinksInMarkdown(rawNext)
+    : rawNext;
+  const aligned = prev.includes(':') && unescaped.includes('|')
+    ? restoreMarkdownTableAlignments(prev, unescaped)
+    : unescaped;
+  if (aligned === rawNext) return change;
+  let start = 0;
+  const maxStart = Math.min(prev.length, aligned.length);
+  while (start < maxStart && prev.charCodeAt(start) === aligned.charCodeAt(start)) start++;
+  let prevEnd = prev.length;
+  let nextEnd = aligned.length;
+  while (prevEnd > start && nextEnd > start && prev.charCodeAt(prevEnd - 1) === aligned.charCodeAt(nextEnd - 1)) {
+    prevEnd--;
+    nextEnd--;
+  }
+  return { from: start, to: prevEnd, insert: aligned.slice(start, nextEnd) };
 }
 
 function summarizeNoteExcerpt(source = '', bodyFrom = 0) {

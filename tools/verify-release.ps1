@@ -1,4 +1,4 @@
-param([string]$ProjectRoot, [string]$ReleaseName = 'Inkloom-3.1.0')
+param([string]$ProjectRoot, [string]$ReleaseName = 'Inkloom-6.6.0')
 $ErrorActionPreference = 'Stop'
 $root = if ($ProjectRoot) { $ProjectRoot } else { Split-Path $PSScriptRoot -Parent }
 $release = Join-Path $root ('release\' + $ReleaseName)
@@ -27,6 +27,17 @@ try {
 } finally { $package.Dispose() }
 $files = @(Get-ChildItem $release -File -Recurse)
 if ($checked.Count -ne $files.Count) { throw 'Archive file count differs from release directory' }
+$manifestPath = Join-Path $release 'release-manifest.json'
+if (-not (Test-Path $manifestPath)) { throw 'Missing release-manifest.json in release directory' }
+$releaseManifest = Get-Content $manifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+if ($releaseManifest.schema -ne 'inkloom.release-manifest/v1' -or $releaseManifest.version -ne $metadata.version) { throw 'Invalid release-manifest.json metadata' }
+if (@($releaseManifest.files).Count -ne ($files.Count - 1)) { throw 'release-manifest.json file count mismatch' }
+foreach ($mf in $releaseManifest.files) {
+    $mfFull = Join-Path $release ($mf.path -replace '/', '\')
+    if (-not (Test-Path $mfFull)) { throw ('Missing manifest file: ' + $mf.path) }
+    $mfHash = (Get-FileHash $mfFull -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($mfHash -ne $mf.sha256) { throw ('Manifest SHA-256 mismatch: ' + $mf.path) }
+}
 $exe = Join-Path $release 'Inkloom.exe'
 $version = [Diagnostics.FileVersionInfo]::GetVersionInfo($exe).FileVersion
 if ($version -ne ($metadata.version + '.0')) { throw 'Executable version does not match package metadata' }
@@ -102,14 +113,14 @@ foreach ($gate in @(
     @{ File = 'planning-desktop-results.json'; Count = 4; Desktop = $true },
     @{ File = 'workspace-browser-results.json'; Count = 6; Desktop = $false },
     @{ File = 'workspace-desktop-results.json'; Count = 6; Desktop = $true },
-    @{ File = 'phase3-browser-results.json'; Count = 22; Desktop = $false },
-    @{ File = 'phase3-desktop-results.json'; Count = 21; Desktop = $true },
+    @{ File = 'phase3-browser-results.json'; Count = 32; Desktop = $false },
+    @{ File = 'phase3-desktop-results.json'; Count = 31; Desktop = $true },
     @{ File = 'appearance-desktop-results.json'; Count = 6; Desktop = $true },
     @{ File = 'appearance-browser-results.json'; Count = 7; Desktop = $false },
     @{ File = 'speech-browser-results.json'; Count = 5; Desktop = $false },
     @{ File = 'speech-desktop-results.json'; Count = 6; Desktop = $true },
-    @{ File = 'ux-browser-results.json'; Count = 10; Desktop = $false },
-    @{ File = 'ux-desktop-results.json'; Count = 10; Desktop = $true }
+    @{ File = 'ux-browser-results.json'; Count = 11; Desktop = $false },
+    @{ File = 'ux-desktop-results.json'; Count = 11; Desktop = $true }
 )) {
     $check = Get-Content (Join-Path $root ('verification\' + $gate.File)) -Raw -Encoding UTF8 | ConvertFrom-Json
     if (-not $check.passed -or $check.version -ne $metadata.version -or @($check.checks).Count -ne $gate.Count) { throw ('Incomplete or stale verification: ' + $gate.File) }
@@ -123,11 +134,11 @@ $benchmark = Get-Content (Join-Path $root 'verification\benchmark-results.json')
 if (-not $benchmark.passed -or $benchmark.version -ne $metadata.version -or @($benchmark.results).Count -ne 3) { throw 'Performance verification incomplete' }
 foreach ($property in $benchmark.sourceHashes.PSObject.Properties) { if ((Get-FileHash (Join-Path $root $property.Name) -Algorithm SHA256).Hash.ToLowerInvariant() -ne $property.Value) { throw ('Performance source mismatch: ' + $property.Name) } }
 $native = Get-Content (Join-Path $root 'verification\native-results.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if (-not $native.passed -or $native.version -ne $metadata.version -or @($native.checks).Count -ne 19 -or @($native.skipped).Count -ne 0 -or $native.sourceSha256 -ne (Get-FileHash (Join-Path $root 'native\VaultStore.cs') -Algorithm SHA256).Hash.ToLowerInvariant() -or $native.testSha256 -ne (Get-FileHash (Join-Path $root 'native\VaultStoreTests.cs') -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Native storage verification incomplete or stale' }
+if (-not $native.passed -or $native.version -ne $metadata.version -or @($native.checks).Count -ne 28 -or @($native.skipped).Count -ne 0 -or $native.sourceSha256 -ne (Get-FileHash (Join-Path $root 'native\VaultStore.cs') -Algorithm SHA256).Hash.ToLowerInvariant() -or $native.testSha256 -ne (Get-FileHash (Join-Path $root 'native\VaultStoreTests.cs') -Algorithm SHA256).Hash.ToLowerInvariant()) { throw 'Native storage verification incomplete or stale' }
 $docs = Get-Content (Join-Path $root 'verification\docs-results.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $docs.passed -or $docs.version -ne $metadata.version -or $docs.documents -ne 14) { throw 'Documentation verification incomplete' }
 $core = Get-Content (Join-Path $root ('verification\core-' + $metadata.version + '.tap')) -Raw
-if ($core -notmatch '(?m)^# tests 164\s*$' -or $core -notmatch '(?m)^# pass 164\s*$' -or $core -notmatch '(?m)^# fail 0\s*$') { throw 'Core test verification incomplete' }
+if ($core -notmatch '(?m)^# tests 303\s*$' -or $core -notmatch '(?m)^# pass 303\s*$' -or $core -notmatch '(?m)^# fail 0\s*$') { throw 'Core test verification incomplete' }
 $result.verification = $evidence
 $visual = Get-Content (Join-Path $root 'verification\ui-review-results.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if (-not $visual.passed -or $visual.version -ne $metadata.version -or $visual.exeSha256 -ne $result.exeSha256 -or $visual.resourcesSha256 -ne $result.resourcesSha256 -or @($visual.reviewedPanels).Count -ne 15) { throw 'Visual review is missing or bound to another build' }
@@ -135,7 +146,7 @@ $uxDesktop = Get-Content (Join-Path $root 'verification\ux-desktop-results.json'
 if ($visual.uxDesktopReport -ne $uxDesktop.report -or $visual.frontendEntrySha256 -ne $uxDesktop.frontendEntrySha256) { throw 'Visual review does not match the reviewed UX evidence' }
 foreach ($panel in $visual.reviewedPanels) { if (-not (Test-Path (Join-Path (Split-Path (Join-Path $root $visual.uxDesktopReport) -Parent) $panel.image))) { throw ('Reviewed screenshot missing: ' + $panel.image) } }
 $result.visualReview = $visual
-$result.coreTests = 164
+$result.coreTests = 303
 $result.nativeChecks = @($native.checks).Count
 $result.benchmark = $benchmark.report
 $result.documentation = $docs
@@ -143,7 +154,8 @@ $report = $result | ConvertTo-Json -Depth 10
 [IO.File]::WriteAllText((Join-Path $root 'verification\release-results.json'), $report + [char]10, (New-Object Text.UTF8Encoding($false)))
 Write-Output $report
 Write-Output 'INKLOOM_RELEASE_PASS'
-$node = (Resolve-Path (Join-Path $root '..\..\.venv\Lib\site-packages\playwright\driver\node.exe')).Path
+$venvNode = Join-Path $root '..\..\.venv\Lib\site-packages\playwright\driver\node.exe'
+$node = if (Test-Path $venvNode) { (Resolve-Path $venvNode).Path } else { (Get-Command node).Source }
 & $node --test --test-reporter=tap (Join-Path $root 'tools\prune-releases.test.mjs')
 if ($LASTEXITCODE -ne 0) { throw 'Rolling retention tests failed' }
 & $node (Join-Path $root 'tools\prune-releases.mjs') --apply --version $metadata.version --summary

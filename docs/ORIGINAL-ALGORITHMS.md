@@ -462,7 +462,62 @@ Output: Trophic height h[i], curl anomaly score curl[i], global incoherence q
 
 ---
 
-## 九、 七大核心算法工程复杂度、落地模块与企业软件复用总表
+## 八（续）、 算法 8（`ALGO-008`）：经验贝叶斯 L2 先验收缩与单调约束坐标模式搜索 FSRS-5 记忆参数本地拟合算法
+
+### 8B.1 形式化建模与目标函数
+针对单机零外网环境下个人闪卡复习样本由疏到密逐步积累的特点，设第 $c$ 张公开闪卡（通过单向 FNV-1a 散列键 `c-xxxxxxxx` 匿名标识）的跨轮次复习序列为 $\{(t_{c,k}, g_{c,k})\}_{k=1}^{m_c}$，其中 $t_{c,k} > 0$ 为两次复习的真实流逝天数，$g_{c,k} \in \{1,2,3,4\}$ 为回忆评分，二值提取标签 $y_{c,k} = \mathbb{I}(g_{c,k} \ge 2)$。在 19 维权重参数 $\mathbf{w} \in \Omega \subset \mathbb{R}^{19}$ 下，按连续幂律遗忘曲线 $R_{c,k}(\mathbf{w}) = \left(1 + \frac{19}{81}\frac{t_{c,k}}{S_{c,k-1}(\mathbf{w})}\right)^{-0.5}$ 前向递推预测回忆概率，构造**带经验贝叶斯 L2 先验收缩的正则化对数损失目标函数**：
+$$\mathcal{J}(\mathbf{w}) = -\frac{1}{N}\sum_{c,k}\Big[y_{c,k}\ln R_{c,k}(\mathbf{w}) + (1 - y_{c,k})\ln\big(1 - R_{c,k}(\mathbf{w})\big)\Big] + \frac{\lambda_0}{\max(4, N)}\sum_{j=0}^{18}\left(\frac{w_j - w_j^{(0)}}{\sigma_j}\right)^2$$
+同时在每一步投影算子 $\Pi_{\Omega}(\mathbf{w})$ 中严格施加物理盒约束 $w_j \in [l_j, u_j]$ 与四档初始稳定度严格单调递增约束 $w_0 < w_1 < w_2 < w_3$，通过四尺度（$0.32 \to 0.14 \to 0.05 \to 0.015$）Hooke-Jeeves 坐标模式搜索在纯 JavaScript 内毫秒级零依赖收敛。
+
+---
+
+## 八（三）、 算法 9（`ALGO-009`）：量纲归一化跨笔记隐性矛盾与时序过期断言自检仲裁算法
+
+### 8C.1 形式化建模与物理量纲对齐方程
+设公开笔记集 $\mathcal{V}_{\text{pub}}$ 中从自然语言陈述句提取出的结构化断言四元组为 $c = (n, \ell, s, a)$，其中 $n \in \mathcal{V}_{\text{pub}}$ 为源笔记（100% 物理排除 `PRIV-001` 机密/加密笔记），$\ell$ 为非代码块精确行号，$s$ 为归一化主语概念，$a \in \mathcal{A}_{\text{quant}} \cup \mathcal{A}_{\text{pol}} \cup \mathcal{A}_{\text{date}}$ 为断言载荷：
+1. **同族物理量纲缩放对齐（Canonical Unit Normalization）**：对数值断言 $a = (v, u)$，通过量纲映射 $\Phi(u) = (g_u, \alpha_u)$ 折算为标准基量纲标量 $\tilde{v} = \alpha_u \cdot v$（如 `ms/s/min/h`、`B/KB/MB/GB`、`%`、`tokens`），使得 `2048 MB` 与 `2 GB`、`2000 ms` 与 `2 s` 恒满足 $|\tilde{v}_1 - \tilde{v}_2| = 0$，仅当同主语同量纲族满足相对偏差 $\frac{|\tilde{v}_1 - \tilde{v}_2|}{\max(|\tilde{v}_1|, |\tilde{v}_2|)} \ge \tau_{\text{rel}}$ 时判定为跨篇数值参数冲突（`quantitative-conflict`）。
+2. **规范极性对立与时序演进废止判定**：当同主语在跨篇断言中满足极性反对易 $p_1 \cdot p_2 = -1$（强制肯定 vs 显式禁止）且共享锚点词交集非空时，若较新 ISO 日期笔记显式携带废止演进标记（`已废弃 / deprecated / 改为`）且日期差 $\Delta d \ge 1$ 天，则归类为时序过期断言覆盖（`stale-claim-conflict`），否则归类为规范极性对立（`polarity-conflict`），生成标注 `verification: pending-human-review` 的有据裁决备忘 `wiki/arbitrations/<slug>.md` 交由人类确认。
+
+---
+
+## 八（四）、 算法 10（`ALGO-010`）：二跳双向双链阻尼激活扩散与滑窗跨词紧密度重排算法
+
+### 8D.1 图谱扩散激活与紧密度重排联合打分
+针对本地小参数 GGUF 模型紧凑上下文窗口（`2048~4096 tokens`）对多跳高信噪比证据的需求，先在同隐私授权边界 $\mathcal{V}_{\text{scope}}$ 内构建对称化无向双链邻接图 $G = (\mathcal{V}_{\text{scope}}, E_{\text{wiki}})$，取第 1 轮词法-向量混合检索前 $M$ 篇种子笔记的归一化激活势 $A_0(u)$，执行带枢纽度阻尼的二跳双向激活扩散（Spreading Activation）：
+$$A^{(1)}(v) = \max_{(u,v)\in E_{\text{wiki}}} \frac{\gamma_1 A_0(u)}{\sqrt{1 + 0.35\,\deg(u)}}, \qquad A^{(2)}(w) = \max_{(v,w)\in E_{\text{wiki}}} \frac{\gamma_2 A^{(1)}(v)}{\sqrt{1 + 0.35\,\deg(v)}}$$
+同时对候选段落词序列 $(t_1,\dots,t_L)$ 与查询词集 $Q$ 计算最短覆盖滑窗跨度 $W_{\min} = \min_{[a,b]\supseteq Q_{\text{hit}}}(b - a + 1)$、覆盖率 $\rho = |Q_{\text{hit}}|/|Q|$ 与邻接保序度 $\eta$，融合为紧凑交叉重排分 $R(c, Q) = 1.15\rho + 0.65\left(\frac{|Q_{\text{hit}}|}{W_{\min}}\right)^{0.75} + 0.25\eta + \beta_{\text{wiki}}$，在不穿透任何机密笔记的前提下精准召回跨跳支撑段落。
+
+---
+
+## 八（五）、 算法 11（`ALGO-011`）：跨笔记冲突裁决受控单行 Diff 合成与状态机闭环归档算法
+
+### 8E.1 锚定偏移受控单行变换与多文件原子逆变换建模
+针对 `ALGO-009` 检出的跨篇冲突对 $(c_A, c_B)$ 及待审裁决单 $M \in \text{wiki/arbitrations/}$，为消除整篇重写带来的格式漂移与误改同行前置编号风险，定义作用在公开源笔记集合 $\mathcal{V}_{\text{pub}}$ 上的受控行变换算子 $\mathcal{T}_{\sigma}$：
+1. **字节编码不变量与引导符右侧局部替换（Cue-Anchored Minimal Span Patch）**：将源文本拆解为字节序前缀 $b_{\text{BOM}} \in \{\epsilon, \text{\texttt{FEFF}}\}$、主导行尾序列 $\nu \in \{\text{\texttt{LF}}, \text{\texttt{CRLF}}\}$ 与行数组 $L = (\ell_1,\dots,\ell_m)$。仅当目标行满足精确行守卫 $\text{trim}(\ell_{k_A}) = \text{trim}(q_A)$ 时允许求值；在数值统一策略 $\sigma \in \{\text{\texttt{unify-to-b}}, \text{\texttt{unify-to-a}}\}$ 下，令引导锚点偏移 $o_{\text{cue}} = \max\big(\text{idx}(\ell_k, s_{\text{raw}}),\, \text{idx}(\ell_k, \text{`:`})\big)$，仅对子串 $\ell_k[o_{\text{cue}}:\,]$ 内首个匹配原数值词元 $v_{\text{old}}$ 的区间替换为 $v_{\text{new}}$ 并附有据双链溯源注释，从而严格保证 $o_{\text{cue}}$ 左侧的列表序号、日期或条款号恒等不变；在历史归档策略 $\sigma = \text{\texttt{annotate-a-superseded}}$ 下保持 $\ell_{k_A}$ 原字一字不改，仅紧随其后插入单行演进归档批注行，被 `ALGO-009` 归档守卫识别从而实现重扫描幂等收敛（$|\text{Conflicts}(\mathcal{T}_{\sigma}(V))| = 0$）。
+2. **裁决单状态跃迁与二元组原子回滚群作用**：执行 $\mathcal{T}_{\sigma}$ 后，同步更新裁决单 $M' = \Psi_{\text{resolve}}(M, \sigma, H(\mathcal{T}_{\sigma}(n)))$，使其前置元数据满足 $\text{verification}: \text{\texttt{pending-human-review}} \mapsto \text{\texttt{resolved}}$ 且保留全部用户手写二级章节 $\mathcal{U}(M)$；同时构造二元逆变换批次 $\mathcal{B}^{-1} = \big((n, n_{\text{prev}}), (M, M_{\text{prev}})\big)$，确保单次撤销操作满足严格字节恒等还原 $\mathcal{B}^{-1}(\mathcal{T}_{\sigma}(n), M') = (n, M)$。
+
+---
+
+## 八（六）、 算法 12（`ALGO-012`）：写作停顿期同族量纲折算原位事实与近似双链实时对账护栏算法
+
+### 8F.1 全库公开真值索引与字符区间局部修复
+在写作停顿防抖窗口（避让 IME 组合态）内，对公开笔记集 $\mathcal{V}_{\text{pub}}$ 及已归档裁决单集 $\mathcal{M}_{\text{resolved}}$ 构建内存真值字典 $\mathcal{I}_{\text{truth}}$，扫描当前草稿非代码/非 YAML 行，以 $O(|L_{\text{draft}}|)$ 复杂度定位已裁决口径漂移、跨篇量纲归一化数值/极性冲突及编辑距离 $\le 2$ 的近似悬空 `[[双链]]`，通过字符偏移手术刀补丁在不惊动同行前置序号与换行编码的前提下完成原位校准与单栈可逆撤销。
+
+---
+
+## 八（七）、 算法 13（`ALGO-013`）：个人修订轨迹偏好蒸馏、循证问答新颖度评估反哺与方法卡增量演进算法
+
+### 8G.1 差分轨迹蒸馏、问答余弦新颖度判据与无损版本重算
+为使本地小模型在不微调权重的前提下随用户写作与提问持续进化，定义作用于公开知识库 $\mathcal{V}_{\text{pub}}$ 的三阶段闭环算子：
+1. **复合词边界保护修订差分蒸馏（Compound-Boundary Revision Delta Distillation）**：对每次人工确认应用的修订前后文本 $(x_{\text{before}}, x_{\text{after}})$，在剥离机密笔记（`PRIV-001`）与长段隐私正文后，计算最长公共前后缀并在复合词尾集合 $\Sigma_{\text{tail}}$ 上向外扩张切分边界，提取干净的术语映射对 $(\tau_{\text{from}} \mapsto \tau_{\text{to}})$ 与结构动作特征，聚合满足频次门限的轨迹生成 7/7 门禁合规的 `skills/*.md` 并编译为有界提示向量 $|\Pi_{\text{skill}}| \le 420$ 注入问答与副驾驶。
+2. **循证问答演进价值评分与多目标原子反哺**：设回答 $a$ 引用的公开源笔记集合为 $S_a \subseteq \mathcal{V}_{\text{pub}}$，二跳激活扩散引文数为 $h_a$，既有 `wiki/` 百科向量集为 $\mathcal{W}$，定义问答反哺演进分：
+   $$V_{\text{QA}}(a) = \min\!\Big(100,\; 18\min(3, |S_a|) + 6\min(4, |C_a|) + 12\mathbb{I}(h_a > 0) + \operatorname{round}\big(22\big(1 - \max_{w \in \mathcal{W}} \cos(\mathbf{v}_a, \mathbf{v}_w)\big)\big)\Big)$$
+   当 $|S_a| \ge 2$ 且 $V_{\text{QA}}(a) \ge 58$ 时触发反哺推荐，生成携带源笔记 SHA-256 指纹锁的 `wiki/qa/<slug>.md` 及可选 `skills/方法卡 · <slug>.md`，并与源笔记反链织入共同封装为可逆批次 $\mathcal{B}_{\text{QA}}^{-1}$。
+3. **上游指纹漂移检测与手写章节保真重算**：当已存方法卡 $K$ 的上游源指纹不满足 $H(n_i) = h_{K,i}$ 时，触发增量重算算子 $K' = \Psi_{\text{skill}}(K, \{n_i\})$，自动递增 `skill_version`、保留 `skill_enabled` 挂载状态并无损拼接全部非标准二级手写章节 $\mathcal{U}(K)$。
+
+---
+
+## 九、 核心算法工程复杂度、落地模块与企业软件复用总表
 
 | 编号 | 核心算法名称 | 核心数学/物理方程 | 时间复杂度 ($N$篇笔记, $E$条边) | Inkloom 落地模块 | 企业软件/本体平台复用场景 | 核心方法论主题 |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -473,4 +528,10 @@ Output: Trophic height h[i], curl anomaly score curl[i], global incoherence q
 | **`ALGO-005`** | **施密特正交化边际上下文压缩** | $\mathbf{r}_i^{(k)} = \mathbf{v}_i - \sum \langle \mathbf{v}_i, \mathbf{u}_j \rangle \mathbf{u}_j$ | $O(K^2 M \cdot D)$ (`< 2ms`) | `index.md` 省流路由与 RAG | 企业知识库高密度非冗余 Prompt 构造 | 格拉姆-施密特正交残差投影与 MDL 早停 |
 | **`ALGO-006`** | **贝叶斯信息惊奇度与思想曲率** | $\mathcal{S}_k = D_{\text{KL}}(P_k, P_{k-1})$；$\kappa_k = \arccos\langle \Delta\bar{\mathbf{x}}_k, \Delta\bar{\mathbf{x}}_{k-1}\rangle$ | $O(T \cdot D)$ (`< 2ms`) | **左侧一级模块《🌌 认知演进史》** | 企业业务规则与主数据版本演进拐点审计 | 贝叶斯惊奇度与超球面轨迹曲率演进建模 |
 | **`ALGO-007`** | **重整化群多尺度星图语义缩放** | $\mathbf{X}_I^{(z)} = \sum m_i\mathbf{x}_i / \sum m_i$ | $O(N \log N)$ (`< 4ms`) | 万象星图语义无级缩放 | 超大规模企业本体网络（1000+表）多级缩放浏览 | 实空间块自旋重整化群多尺度语义缩放 |
+| **`ALGO-008`** | **经验贝叶斯 FSRS-5 记忆权重本地拟合** | $\mathcal{J}(\mathbf{w}) = \text{BCE}(\mathbf{w}) + \frac{\lambda_0}{\max(4,N)}\|\frac{\mathbf{w}-\mathbf{w}_0}{\boldsymbol{\sigma}}\|_2^2$ | $O(P \cdot D_w \cdot N_{\text{rev}})$ (`< 15ms`) | 「闪卡温习 → 牌组与制卡 ▾」本地拟合器 | 工业设备衰减率与排程先验小样本自适应校准 | 经验贝叶斯 L2 收缩与单调约束坐标模式搜索 |
+| **`ALGO-009`** | **量纲归一化跨笔记隐性矛盾与过期断言仲裁** | $\frac{|\alpha_1 v_1 - \alpha_2 v_2|}{\max(|\tilde{v}_1|,|\tilde{v}_2|)} \ge \tau_{\text{rel}}$；$p_1 p_2 = -1$ | $O(N \cdot L_{\text{claim}})$ (`< 8ms`) | KIWI 自检台 + 长稿一致性核查（`wiki/arbitrations/`） | 跨模块 SRS/PRD 参数阈值冲突与废止条款自动对账 | 物理量纲缩放对齐与时序极性冲突仲裁 |
+| **`ALGO-010`** | **二跳双向双链阻尼激活扩散与滑窗紧密度重排** | $A^{(h)}(v) = \max \frac{\gamma_h A^{(h-1)}(u)}{\sqrt{1+0.35\deg(u)}}$；$R(c,Q)$ | $O(N \cdot L + E_{\text{seed}})$ (`< 5ms`) | 「笔记问答」与「语义搜索」多跳循证检索 | 本体多跳关联主数据检索与小窗口 RAG 精排 | 枢纽度阻尼激活扩散与最短覆盖滑窗重排 |
+| **`ALGO-011`** | **跨笔记冲突受控单行 Diff 回写与闭环归档** | $\ell'_k = \ell_k[:o_{\text{cue}}] \Vert \text{patch}(\ell_k[o_{\text{cue}}:], v_{\text{new}})$；$\mathcal{B}^{-1}\circ\mathcal{T}_{\sigma}=\text{id}$ | $O(|L_n| + |M|)$ (`< 2ms`) | KIWI 自检台 + 一致性核查（`⚡ 裁决回写 ▾`） | 跨规范文档冲突条款受控对齐回写与审计闭环 | 引导锚点局部行变换与多文件原子可逆归档 |
+| **`ALGO-012`** | **写作停顿期原位事实与近似双链实时护栏** | $|\tilde{v}_d - \tilde{v}_{\text{truth}}| > 0$；$d_{\text{edit}}(\ell, t) \le 2$ | $O(|L_{\text{draft}}| + |\mathcal{I}_{\text{truth}}|)$ (`< 3ms`) | 双栏编辑器原位波浪线 + `#inline-guardrail-popover` | 需求/技术文档编写期实时主数据口径与术语防呆 | 同族量纲折算真值树与非侵入字符区间对齐 |
+| **`ALGO-013`** | **修订轨迹蒸馏、问答新颖度反哺与方法卡自进化** | $V_{\text{QA}}(a) = f(|S_a|, h_a) + 22(1 - \max_{w\in\mathcal{W}}\cos(\mathbf{v}_a,\mathbf{v}_w))$ | $O(|S_a| + |\mathcal{W}|\cdot D)$ (`< 4ms`) | 「方法卡」蒸馏/挂载 + 「笔记问答」反哺 `wiki/qa/` + KIWI 自检 | 专家审稿修订轨迹沉淀 SOP 与工单问答自动反哺知识库 | 复合词边界差分蒸馏与余弦新颖度受控反哺 |
 

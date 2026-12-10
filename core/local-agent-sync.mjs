@@ -1,29 +1,15 @@
-import { parseFrontMatter, stripNumericPrefix } from './vault-graph.mjs';
+import { parseFrontMatter, extractWikiLinks, stripNumericPrefix } from './vault-graph.mjs';
 import { searchVaultContext } from './ai-retrieval.mjs';
 import { humanizeChunkText } from './ai-assistant.mjs';
 import { diagnoseVaultHealth } from './vault-doctor.mjs';
 import { computeNoteLineDiff } from './publication-presenter.mjs';
+import { computeSha256HexSync } from './crypto-sha256.mjs';
 
 /**
- * Deterministic 64-char hex digest (FNV-1a 64-bit cascade for synchronous isomorphic use
- * when SubtleCrypto is async, matching 64-hex format).
+ * Computes standard FIPS 180-4 64-char SHA-256 hex digest synchronously.
  */
 export function computeNoteSha256Sync(text = '') {
-  const str = String(text ?? '');
-  const seeds = [
-    0x811c9dc5, 0x9e3779b9, 0x85ebca6b, 0xc2b2ae35,
-    0x27d4eb2f, 0x165667b1, 0xd3a2646c, 0xfd7046c5,
-  ];
-  for (let i = 0; i < str.length; i++) {
-    const code = str.charCodeAt(i);
-    for (let s = 0; s < 8; s++) {
-      let h = seeds[s] ^ code;
-      h = Math.imul(h, 0x01000193 + (s << 4));
-      h ^= h >>> 13;
-      seeds[s] = h >>> 0;
-    }
-  }
-  return seeds.map(n => (n >>> 0).toString(16).padStart(8, '0')).join('');
+  return computeSha256HexSync(typeof text === 'string' ? text : String(text ?? ''));
 }
 
 export const LOCAL_MCP_TOOLS = [
@@ -33,7 +19,7 @@ export const LOCAL_MCP_TOOLS = [
     label: '跨库混合检索',
     tone: 'teal',
     readOnly: true,
-    description: '基于 128 维余弦向量与 BM25 检索全库相关段落及行号出处',
+    description: '基于随库 SQLite 向量余弦、BM25 与二跳双链扩散检索全库相关段落及行号出处',
   },
   {
     id: 'read_section',
@@ -152,6 +138,43 @@ export function runLocalMcpAgentSession(notes = [], request = {}) {
     outputSummary: citations.length
       ? `命中 ${topChunks.length} 处原文段落，去重锁定 ${citations.length} 个核心章节（首条：《${citations[0].title} · ${citations[0].heading}》第 ${citations[0].lineFrom}–${citations[0].lineTo} 行）`
       : '未命中直接词元，已自动扩展至全库核心导览与方法论卡片',
+  });
+
+  // Step 2b: Execute expand_bilinks multi-hop traversal from matched seed notes
+  const seedIds = [...new Set(citations.map(c => c.noteId))].slice(0, 3);
+  const poolByStem = new Map();
+  for (const n of searchPool) {
+    const stem = String(n.relativePath || n.name || '').replaceAll('\\', '/').replace(/\.(md|markdown)$/i, '').toLocaleLowerCase();
+    const base = stem.split('/').pop() || '';
+    const clean = stripNumericPrefix(n.title || n.name || '').trim().toLocaleLowerCase();
+    for (const k of [stem, base, clean]) {
+      if (k && !poolByStem.has(k)) poolByStem.set(k, n);
+    }
+  }
+  const bridgedTitles = [];
+  for (const sid of seedIds) {
+    const seedNote = searchPool.find(n => n.id === sid);
+    if (!seedNote) continue;
+    for (const lk of extractWikiLinks(seedNote.source || '')) {
+      if (lk.embed) continue;
+      const targetKey = String(lk.target || '').replace(/#.*$/, '').trim().replaceAll('\\', '/').replace(/\.(md|markdown)$/i, '').toLocaleLowerCase();
+      const targetNote = poolByStem.get(targetKey) || poolByStem.get(targetKey.split('/').pop() || '');
+      if (targetNote && !seedIds.includes(targetNote.id)) {
+        const cleanT = stripNumericPrefix(targetNote.title || targetNote.name || '').replace(/\.md$/i, '');
+        if (cleanT && !bridgedTitles.includes(cleanT)) bridgedTitles.push(cleanT);
+      }
+    }
+  }
+  traceSteps.push({
+    stepIndex: traceSteps.length + 1,
+    phase: 'tool_call',
+    toolId: 'expand_bilinks',
+    badgeText: `步骤 ${traceSteps.length + 1} · 调用 expand_bilinks`,
+    tone: 'indigo',
+    inputSummary: `seeds=[${seedIds.length}篇], maxHops=2`,
+    outputSummary: bridgedTitles.length
+      ? `沿双向链接跨跳追踪发现 ${bridgedTitles.length} 篇邻接笔记（${bridgedTitles.slice(0, 4).map(t => `《${t}》`).join('、')}）`
+      : '已完成种子笔记双链邻域扫描，直接命中段落已闭环覆盖',
   });
 
   // Step 3: Execute read_section on top matched notes (properly stripping YAML frontmatter!)
@@ -1009,3 +1032,56 @@ export function evaluateCrossPlatformPortability(notes = [], rawFiles = []) {
     markdownReport,
   };
 }
+
+export {
+  chunkContentFastCdc,
+  deriveZeroKnowledgeSyncKeys,
+  buildCdcZeroKnowledgeSyncBundle,
+  decryptAndVerifyCdcSyncBundle,
+  diff3MergeLines,
+  buildS3SigV4SignedRequest,
+  buildWebDavSyncRequest,
+  buildInkloomRelaySyncRequest,
+  computeCdcThreeWaySyncPlan,
+} from './sync-e2ee-cdc-engine.mjs';
+
+export {
+  isRestrictedCompanionNote,
+  buildCompanionQuickCaptureNote,
+  buildCompanionCommuteDeck,
+  recordCompanionOfflineFlashcardReview,
+  buildCompanionZeroKnowledgeSyncPackage,
+  applyCompanionSyncPackageToVault,
+  buildStandaloneCompanionPwaBundle,
+} from './companion-pwa-engine.mjs';
+
+export {
+  slugifyGardenPagePath,
+  isRestrictedGardenNote,
+  buildDigitalGardenSearchIndex,
+  searchDigitalGardenIndex,
+  renderGardenLocalMiniGraphSvg,
+  encryptGardenPasscodePayload,
+  decryptGardenPasscodePayload,
+  diffDigitalGardenIncrementalPlan,
+  compileDigitalGardenBundle,
+} from './publish-garden-compiler.mjs';
+
+export {
+  TEAM_CANON_SCHEMA,
+  normalizeCanonKey,
+  slugifyCanonEntryId,
+  isRestrictedTeamCanonNote,
+  canonicalizeTeamCanonPayload,
+  generateTeamCanonSigningKeyPair,
+  createSignedTeamCanonBundle,
+  verifySignedTeamCanonBundle,
+  parseCanonWikiLinkTarget,
+  mountTeamCanonFederation,
+  searchFederatedTeamCanon,
+  detectTeamCanonDriftGuardrails,
+} from './team-canon-federation.mjs';
+
+
+
+

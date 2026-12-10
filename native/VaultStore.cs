@@ -3,25 +3,33 @@ using System.Collections;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
+using System.Security.Cryptography.X509Certificates;
+using System.IO.Compression;
 using System.Text;
+using System.Threading;
 using Inklet;
 
 namespace Inkloom {
     public sealed class VaultStore {
         private static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
         private static readonly HashSet<string> IgnoredFolders = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
-            ".git", "node_modules", ".vs", ".vscode", ".inklet-assets", ".inklet-backups", ".inkloom-assets", ".inkloom-backups", "bin", "obj"
+            ".git", "node_modules", ".vs", ".vscode", ".inkloom", ".inklet-assets", ".inklet-backups", ".inkloom-assets", ".inkloom-backups", "bin", "obj"
         };
         private readonly FileStore hostStore;
         private readonly string stateFilePath;
         private HashSet<string> starredPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         private List<string> recentVaults = new List<string>();
         private string startupWarning = "";
+        public const long DefaultSourceByteLimit = 192L * 1024L * 1024L;
         private readonly object registryLock = new object();
         private IdentityRegistry registry;
         private string registryPath;
+        private bool registryDirty;
+        private readonly Dictionary<string, IdentityRecord> notesByPath = new Dictionary<string, IdentityRecord>(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, CachedNote> cachedNotes = new Dictionary<string, CachedNote>(StringComparer.OrdinalIgnoreCase);
     #if INKLOOM_TEST
         internal Action<string> RenameCheckpoint { get; set; }
@@ -91,6 +99,16 @@ namespace Inkloom {
             }
         }
 
+        private void RebuildPathIndex() {
+            notesByPath.Clear();
+            if (registry == null || registry.Notes == null) return;
+            foreach (var note in registry.Notes) {
+                if (!note.Deleted && !String.IsNullOrEmpty(note.RelativePath)) {
+                    notesByPath[note.RelativePath.Replace('\\', '/')] = note;
+                }
+            }
+        }
+
         private void EnsureRegistry() {
             string destination = Path.Combine(hostStore.DataDirectory, "vaults", StableNoteId(CurrentVaultPath), "identity.json");
             if (registryPath == destination && registry != null) return;
@@ -100,33 +118,51 @@ namespace Inkloom {
                 catch (Exception error) { throw new IOException("笔记身份登记损坏，原文件保留于 " + destination, error); }
                 if (loaded == null || loaded.Version != 1 || loaded.Notes == null || String.IsNullOrEmpty(loaded.Id) || loaded.Notes.Any(note => String.IsNullOrEmpty(note.Id) || String.IsNullOrEmpty(note.RelativePath)) || loaded.Notes.Select(note => note.Id).Distinct().Count() != loaded.Notes.Count)
                     throw new IOException("笔记身份登记格式无效，未重建或覆盖：" + destination);
-            } else loaded = new IdentityRegistry();
-            registry = loaded; registryPath = destination; cachedNotes.Clear();
+            } else { loaded = new IdentityRegistry(); registryDirty = true; }
+            registry = loaded; registryPath = destination; cachedNotes.Clear(); RebuildPathIndex();
         }
 
         private void SaveRegistry() {
             Directory.CreateDirectory(Path.GetDirectoryName(registryPath));
             FileStore.AtomicWrite(registryPath, Utf8.GetBytes(hostStore.Json.Serialize(registry)), true);
+            registryDirty = false;
         }
 
         private IdentityRecord Identify(string file) {
             string relative = file.Substring(CurrentVaultPath.TrimEnd('\\', '/').Length).TrimStart('\\', '/').Replace('\\', '/');
+            IdentityRecord record;
+            if (notesByPath.TryGetValue(relative, out record) && !record.Deleted) {
+                if (String.IsNullOrEmpty(record.NativeId)) {
+                    record.NativeId = NativeFileId(file);
+                    registryDirty = true;
+                }
+                if (record.RelativePath != relative) {
+                    record.RelativePath = relative;
+                    registryDirty = true;
+                }
+                return record;
+            }
             string nativeId = NativeFileId(file);
-            var record = registry.Notes.FirstOrDefault(note => !note.Deleted && String.Equals(note.RelativePath, relative, StringComparison.OrdinalIgnoreCase));
+            record = registry.Notes.FirstOrDefault(note => !note.Deleted && String.Equals(note.RelativePath, relative, StringComparison.OrdinalIgnoreCase));
             if (record == null && nativeId != null) {
                 var candidates = registry.Notes.Where(note => note.NativeId == nativeId && !File.Exists(Path.Combine(CurrentVaultPath, note.RelativePath.Replace('/', Path.DirectorySeparatorChar)))).ToArray();
-                if (candidates.Length == 1) record = candidates[0];
+                if (candidates.Length == 1) {
+                    record = candidates[0];
+                    if (!String.IsNullOrEmpty(record.RelativePath)) notesByPath.Remove(record.RelativePath.Replace('\\', '/'));
+                }
             }
             if (record == null) {
                 record = new IdentityRecord { Id = Guid.NewGuid().ToString("N"), Starred = starredPaths.Contains(relative) };
                 registry.Notes.Add(record);
             }
             record.RelativePath = relative; record.NativeId = nativeId; record.Deleted = false;
+            notesByPath[relative] = record;
+            registryDirty = true;
             return record;
         }
 
         public string NoteId(string path) {
-            lock (registryLock) { EnsureRegistry(); var record = Identify(SafeNotePath(path)); SaveRegistry(); return record.Id; }
+            lock (registryLock) { EnsureRegistry(); var record = Identify(SafeNotePath(path)); if (registryDirty || !File.Exists(registryPath)) SaveRegistry(); return record.Id; }
         }
 
         private void MoveIdentity(string oldFull, string newFull) {
@@ -136,10 +172,12 @@ namespace Inkloom {
                 var record = registry.Notes.FirstOrDefault(note => String.Equals(note.RelativePath, oldRelative, StringComparison.OrdinalIgnoreCase));
                 if (record == null) { Identify(newFull); SaveRegistry(); return; }
                 string previousNativeId = record.NativeId; bool previousDeleted = record.Deleted;
-                record.RelativePath = newFull.Substring(CurrentVaultPath.TrimEnd('\\', '/').Length).TrimStart('\\', '/').Replace('\\', '/');
+                string nextRelative = newFull.Substring(CurrentVaultPath.TrimEnd('\\', '/').Length).TrimStart('\\', '/').Replace('\\', '/');
+                record.RelativePath = nextRelative;
                 record.NativeId = NativeFileId(newFull);
                 record.Deleted = false;
-                try { SaveRegistry(); } catch { record.RelativePath = oldRelative; record.NativeId = previousNativeId; record.Deleted = previousDeleted; throw; }
+                try { SaveRegistry(); } catch { record.RelativePath = oldRelative; record.NativeId = previousNativeId; record.Deleted = previousDeleted; RebuildPathIndex(); throw; }
+                notesByPath.Remove(oldRelative); notesByPath[nextRelative] = record;
                 cachedNotes.Remove(oldFull); cachedNotes.Remove(newFull);
             }
         }
@@ -257,8 +295,8 @@ namespace Inkloom {
                 var replacement = new IdentityRegistry { Id = manifest.vaultId, StartupMode = manifest.startupMode ?? "first", StartupNoteId = manifest.startupNoteId, LastNoteId = manifest.lastNoteId };
                 foreach (var note in manifest.notes) replacement.Notes.Add(new IdentityRecord { Id = note.id, RelativePath = note.relativePath.Replace('\\', '/'), NativeId = NativeFileId(SafeNotePath(note.relativePath)), Starred = note.starred, Deleted = false });
                 registry = replacement;
-                try { SaveRegistry(); } catch { registry = previous; throw; }
-                cachedNotes.Clear(); return new { importedNotes = replacement.Notes.Count, vaultId = replacement.Id };
+                try { SaveRegistry(); } catch { registry = previous; RebuildPathIndex(); throw; }
+                RebuildPathIndex(); cachedNotes.Clear(); return new { importedNotes = replacement.Notes.Count, vaultId = replacement.Id };
             }
         }
 
@@ -408,52 +446,74 @@ namespace Inkloom {
                 } catch {
                     CurrentVaultPath = previousPath; registryPath = previousRegistryPath; registry = previousRegistry; starredPaths = previousStars;
                     recentVaults = previousRecent; startupWarning = previousWarning;
+                    RebuildPathIndex();
                     cachedNotes.Clear(); foreach (var entry in previousCache) cachedNotes.Add(entry.Key, entry.Value);
                     throw;
                 }
             }
         }
 
-        public object DescribeVault(bool force = false) {
+        public object DescribeVault(bool force = false, bool trustCache = false) {
             lock (registryLock) {
                 EnsureRegistry();
                 if (force) cachedNotes.Clear();
-                foreach (var record in registry.Notes) if (!File.Exists(Path.Combine(CurrentVaultPath, record.RelativePath.Replace('/', Path.DirectorySeparatorChar)))) record.Deleted = true;
                 string root = Path.GetFullPath(CurrentVaultPath);
                 var notes = new List<object>(); var folders = new List<string>(); var warnings = new List<string>(); long sourceBytes = 0;
+                var seenRelPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (!String.IsNullOrEmpty(startupWarning)) warnings.Add(startupWarning);
-                ScanDirectory(root, root, notes, folders, warnings, ref sourceBytes, 0);
-                SaveRegistry();
+                bool hitScanLimit = false;
+                ScanDirectory(root, root, notes, folders, warnings, seenRelPaths, ref sourceBytes, ref hitScanLimit, 0, trustCache && !force);
+                if (!hitScanLimit && warnings.Count == (String.IsNullOrEmpty(startupWarning) ? 0 : 1)) {
+                    foreach (var record in registry.Notes) {
+                        if (!record.Deleted && !seenRelPaths.Contains(record.RelativePath.Replace('\\', '/'))) {
+                            record.Deleted = true;
+                            notesByPath.Remove(record.RelativePath.Replace('\\', '/'));
+                            registryDirty = true;
+                        }
+                    }
+                } else {
+                    foreach (var record in registry.Notes) {
+                        if (!record.Deleted && !File.Exists(Path.Combine(CurrentVaultPath, record.RelativePath.Replace('/', Path.DirectorySeparatorChar)))) {
+                            record.Deleted = true;
+                            notesByPath.Remove(record.RelativePath.Replace('\\', '/'));
+                            registryDirty = true;
+                        }
+                    }
+                }
+                if (registryDirty || !File.Exists(registryPath)) SaveRegistry();
                 return new {
                     vaultId = registry.Id,
                     vaultName = Path.GetFileName(root.TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar)),
                     vaultPath = root, notes = notes.ToArray(), folders = folders.ToArray(), warnings = warnings.ToArray(),
-                    incomplete = warnings.Count > 0, noteLimit = 20000, sourceByteLimit = 48 * 1024 * 1024,
+                    incomplete = warnings.Count > 0, noteLimit = 20000, sourceByteLimit = DefaultSourceByteLimit,
                     pendingRecovery = PendingRecovery(),
                 };
             }
         }
 
-        private void ScanDirectory(string root, string current, List<object> output, List<string> folders, List<string> warnings, ref long sourceBytes, int depth) {
-            if (output.Count >= 20000 || folders.Count >= 20000 || sourceBytes >= 48 * 1024 * 1024 || depth > 64) { if (!warnings.Contains("扫描达到保护上限，未加载全部笔记。")) warnings.Add("扫描达到保护上限，未加载全部笔记。"); return; }
+        private void ScanDirectory(string root, string current, List<object> output, List<string> folders, List<string> warnings, HashSet<string> seenRelPaths, ref long sourceBytes, ref bool hitScanLimit, int depth, bool trustCache) {
+            if (output.Count >= 20000 || folders.Count >= 20000 || sourceBytes >= DefaultSourceByteLimit || depth > 64) { hitScanLimit = true; if (!warnings.Contains("扫描达到保护上限，未加载全部笔记。")) warnings.Add("扫描达到保护上限，未加载全部笔记。"); return; }
             string[] files, directories;
             try { files = Directory.GetFiles(current); directories = Directory.GetDirectories(current); }
             catch (Exception error) { warnings.Add(current + ": " + error.Message); return; }
             if (current != root) folders.Add(current.Substring(root.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Replace('\\', '/'));
             foreach (string file in files.OrderBy(value => value, StringComparer.OrdinalIgnoreCase)) {
-                if (output.Count >= 20000 || sourceBytes >= 48 * 1024 * 1024) { warnings.Add("扫描达到保护上限，未加载全部笔记。"); return; }
+                if (output.Count >= 20000 || sourceBytes >= DefaultSourceByteLimit) { hitScanLimit = true; if (!warnings.Contains("扫描达到保护上限，未加载全部笔记。")) warnings.Add("扫描达到保护上限，未加载全部笔记。"); return; }
                 string ext = Path.GetExtension(file);
                 if (!String.Equals(ext, ".md", StringComparison.OrdinalIgnoreCase) && !String.Equals(ext, ".markdown", StringComparison.OrdinalIgnoreCase)) continue;
                 string rel = file.Substring(root.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Replace('\\', '/');
+                seenRelPaths.Add(rel);
                 try {
                     SafeNotePath(file);
                     var info = new FileInfo(file);
                     if (info.Length > 24 * 1024 * 1024) { warnings.Add(rel + ": 超过 24 MB，未加载。"); continue; }
                     CachedNote cached;
-                    string text = ReadSource(file); string hash = FileStore.TextHash(text);
-                    if (!cachedNotes.TryGetValue(file, out cached) || cached.Length != info.Length || cached.Ticks != info.LastWriteTimeUtc.Ticks || cached.Hash != hash) {
-                        cached = new CachedNote { Length = info.Length, Ticks = info.LastWriteTimeUtc.Ticks, Source = text, Hash = hash };
-                        cachedNotes[file] = cached;
+                    if (!trustCache || !cachedNotes.TryGetValue(file, out cached) || cached.Length != info.Length || cached.Ticks != info.LastWriteTimeUtc.Ticks) {
+                        string text = ReadSource(file); string hash = FileStore.TextHash(text);
+                        if (!cachedNotes.TryGetValue(file, out cached) || cached.Length != info.Length || cached.Ticks != info.LastWriteTimeUtc.Ticks || cached.Hash != hash) {
+                            cached = new CachedNote { Length = info.Length, Ticks = info.LastWriteTimeUtc.Ticks, Source = text, Hash = hash };
+                            cachedNotes[file] = cached;
+                        }
                     }
                     var identity = Identify(file); sourceBytes += cached.Source.Length * 2L;
                     output.Add(new { id = identity.Id, name = Path.GetFileName(file), relativePath = rel, path = file, source = cached.Source, hash = cached.Hash, starred = identity.Starred });
@@ -464,7 +524,7 @@ namespace Inkloom {
                 if (name.StartsWith(".", StringComparison.Ordinal) || IgnoredFolders.Contains(name)) continue;
                 try { if ((File.GetAttributes(sub) & FileAttributes.ReparsePoint) != 0) { warnings.Add(sub + ": 目录联接未扫描。"); continue; } }
                 catch (Exception error) { warnings.Add(sub + ": " + error.Message); continue; }
-                ScanDirectory(root, sub, output, folders, warnings, ref sourceBytes, depth + 1);
+                ScanDirectory(root, sub, output, folders, warnings, seenRelPaths, ref sourceBytes, ref hitScanLimit, depth + 1, trustCache);
             }
         }
 
@@ -578,6 +638,7 @@ namespace Inkloom {
             byte[] output = EncodeLike(original, source);
             if (!File.ReadAllBytes(normalized).SequenceEqual(original)) throw new IOException("笔记正在被其他程序修改，操作已取消。");
             FileStore.AtomicWrite(normalized, output, true);
+            Invalidate(normalized);
         }
 
         public object ApplyRenamePlan(Dictionary<string, object> plan) {
@@ -621,6 +682,7 @@ namespace Inkloom {
                     if (entry.Value.SequenceEqual(originals[entry.Key])) continue;
                     if (!File.ReadAllBytes(entry.Key).SequenceEqual(originals[entry.Key])) throw new IOException("提交时检测到磁盘变化。");
                     FileStore.AtomicWrite(entry.Key, entry.Value, true);
+                    Invalidate(entry.Key);
                     written.Add(entry.Key);
                 }
 #if INKLOOM_TEST
@@ -1152,6 +1214,16 @@ namespace Inkloom {
             }
         }
 
+        public string ResolveSafeRawFilePath(string relativePath) {
+            lock (registryLock) {
+                if (String.IsNullOrEmpty(relativePath) || !relativePath.StartsWith("raw/", StringComparison.Ordinal) || relativePath.Contains("\\") || !SupportedRawExts.Contains(Path.GetExtension(relativePath))) throw new IOException("原件路径必须位于 raw 目录。");
+                string file = SafeDirectoryPath(relativePath, false);
+                var info = new FileInfo(file);
+                if (!info.Exists || info.Length == 0 || info.Length > 16 * 1024 * 1024) throw new IOException("原件为空、不存在或超过 16 MB 读取上限。");
+                return file;
+            }
+        }
+
         public object ReadRawFile(string relativePath) {
             lock (registryLock) {
                 if (String.IsNullOrEmpty(relativePath) || !relativePath.StartsWith("raw/", StringComparison.Ordinal) || relativePath.Contains("\\") || !SupportedRawExts.Contains(Path.GetExtension(relativePath))) throw new IOException("原件路径必须位于 raw 目录。");
@@ -1225,6 +1297,1841 @@ namespace Inkloom {
                     importedPath = "raw/" + cleanName,
                     rawFiles = ScanRawFiles(),
                     vault = DescribeVault(true)
+                };
+            }
+        }
+
+        public object DeleteRawFile(string relativePath) {
+            lock (registryLock) {
+                string cleanRel = (relativePath ?? "").Trim().Replace('\\', '/');
+                if (!cleanRel.StartsWith("raw/", StringComparison.OrdinalIgnoreCase) || cleanRel.Contains("..")) {
+                    throw new IOException("仅允许删除 raw/ 目录下的原件。");
+                }
+                string full = ResolveSafeRawFilePath(cleanRel);
+                bool deleted = false;
+                if (File.Exists(full)) {
+                    File.Delete(full);
+                    cachedNotes.Remove(full);
+                    deleted = true;
+                }
+                return new {
+                    deleted = deleted,
+                    relativePath = cleanRel,
+                    rawFiles = ScanRawFiles(),
+                    vault = DescribeVault(true)
+                };
+            }
+        }
+
+        private static readonly HashSet<string> SupportedAssetExts = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            ".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".svg", ".pdf", ".zip", ".csv", ".tsv", ".xlsx", ".docx", ".pptx", ".mp3", ".wav", ".ogg", ".m4a", ".flac", ".opus", ".webm", ".mp4"
+        };
+        private static string GuessAssetMimeType(string ext) {
+            switch ((ext ?? "").ToLowerInvariant()) {
+                case ".png": return "image/png";
+                case ".jpg":
+                case ".jpeg": return "image/jpeg";
+                case ".webp": return "image/webp";
+                case ".gif": return "image/gif";
+                case ".bmp": return "image/bmp";
+                case ".svg": return "image/svg+xml";
+                case ".mp3": return "audio/mpeg";
+                case ".wav": return "audio/wav";
+                case ".ogg": return "audio/ogg";
+                case ".m4a": return "audio/mp4";
+                case ".flac": return "audio/flac";
+                case ".opus": return "audio/opus";
+                case ".webm": return "audio/webm";
+                case ".mp4": return "video/mp4";
+                case ".pdf": return "application/pdf";
+                default: return "application/octet-stream";
+            }
+        }
+        private static readonly HashSet<string> IgnoredAssetDirs = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+            ".git", "node_modules", ".vs", ".vscode", ".inklet-backups", ".inkloom-backups", "bin", "obj"
+        };
+
+        public object[] ScanVaultAssets() {
+            lock (registryLock) {
+                string root = Path.GetFullPath(CurrentVaultPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                if (!Directory.Exists(root)) return new object[0];
+                var list = new List<object>();
+                var pending = new Stack<string>();
+                pending.Push(root);
+                while (pending.Count > 0) {
+                    string directory = pending.Pop();
+                    if ((File.GetAttributes(directory) & FileAttributes.ReparsePoint) != 0) continue;
+                    foreach (string child in Directory.GetDirectories(directory).OrderByDescending(v => v, StringComparer.OrdinalIgnoreCase)) {
+                        if ((File.GetAttributes(child) & FileAttributes.ReparsePoint) != 0) continue;
+                        string dirName = Path.GetFileName(child);
+                        if (IgnoredAssetDirs.Contains(dirName)) continue;
+                        if (String.Equals(directory, root, StringComparison.OrdinalIgnoreCase) && String.Equals(dirName, "raw", StringComparison.OrdinalIgnoreCase)) continue;
+                        if (dirName.StartsWith(".", StringComparison.Ordinal) &&
+                            !String.Equals(dirName, ".inklet-assets", StringComparison.OrdinalIgnoreCase) &&
+                            !String.Equals(dirName, ".inkloom-assets", StringComparison.OrdinalIgnoreCase)) continue;
+                        pending.Push(child);
+                    }
+                    foreach (string file in Directory.GetFiles(directory).OrderBy(v => v, StringComparer.OrdinalIgnoreCase)) {
+                        if ((File.GetAttributes(file) & FileAttributes.ReparsePoint) != 0) continue;
+                        string ext = Path.GetExtension(file);
+                        if (!SupportedAssetExts.Contains(ext)) continue;
+                        var info = new FileInfo(file);
+                        string rel = file.Substring(root.Length).TrimStart(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar).Replace('\\', '/');
+                        list.Add(new {
+                            name = Path.GetFileName(file),
+                            relativePath = rel,
+                            sizeBytes = info.Length,
+                            ext = ext.ToLowerInvariant()
+                        });
+                    }
+                }
+                return list.ToArray();
+            }
+        }
+
+        public object SaveVaultAsset(string relativePath, string base64Data) {
+            lock (registryLock) {
+                string normRel = (relativePath ?? "").Replace('\\', '/').TrimStart('/');
+                if (String.IsNullOrWhiteSpace(normRel) || normRel.Contains("..") || normRel.Contains(":") ||
+                    (!normRel.StartsWith("assets/", StringComparison.OrdinalIgnoreCase) &&
+                     !normRel.StartsWith("attachments/", StringComparison.OrdinalIgnoreCase))) {
+                    throw new IOException("本地资源路径必须位于 assets/ 或 attachments/ 目录下。");
+                }
+                string ext = Path.GetExtension(normRel);
+                if (!SupportedAssetExts.Contains(ext)) throw new IOException("不支持的资源文件扩展名：" + ext);
+                string root = Path.GetFullPath(CurrentVaultPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string fullTarget = Path.GetFullPath(Path.Combine(root, normRel.Replace('/', Path.DirectorySeparatorChar)));
+                if (!fullTarget.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) {
+                    throw new IOException("资源目标路径越出当前知识库根目录。");
+                }
+                byte[] bytes = Convert.FromBase64String((base64Data ?? "").Trim());
+                if (bytes.Length == 0 || bytes.Length > 25 * 1024 * 1024) {
+                    throw new IOException("单个资源文件大小必须在 1 B 至 25 MiB 之间。");
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(fullTarget));
+                if (File.Exists(fullTarget)) {
+                    if (!File.ReadAllBytes(fullTarget).SequenceEqual(bytes)) {
+                        throw new IOException("同名资源已存在且内容不同，未覆盖：" + normRel);
+                    }
+                } else {
+                    FileStore.AtomicWrite(fullTarget, bytes, true);
+                }
+                return new {
+                    saved = true,
+                    relativePath = normRel,
+                    sizeBytes = bytes.Length,
+                    ext = ext.ToLowerInvariant(),
+                    mimeType = GuessAssetMimeType(ext),
+                    sha256 = ComputeSha256HexLower(bytes),
+                    assets = ScanVaultAssets()
+                };
+            }
+        }
+
+        public object ReadVaultAsset(string relativePath) {
+            lock (registryLock) {
+                string normRel = (relativePath ?? "").Replace('\\', '/').TrimStart('/');
+                if (String.IsNullOrWhiteSpace(normRel) || normRel.Contains("..") || normRel.Contains(":")) {
+                    throw new IOException("非法的本地资源相对路径。");
+                }
+                string ext = Path.GetExtension(normRel);
+                if (!SupportedAssetExts.Contains(ext)) {
+                    throw new IOException("不支持的资源文件扩展名：" + ext);
+                }
+                string root = Path.GetFullPath(CurrentVaultPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                string fullTarget = Path.GetFullPath(Path.Combine(root, normRel.Replace('/', Path.DirectorySeparatorChar)));
+                if (!fullTarget.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) {
+                    throw new IOException("资源目标路径越出当前知识库根目录。");
+                }
+                if (!File.Exists(fullTarget)) {
+                    throw new IOException("找不到本地资源文件：" + normRel);
+                }
+                if ((File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) != 0) {
+                    throw new IOException("本地资源文件不允许使用符号链接或目录联接。");
+                }
+                var info = new FileInfo(fullTarget);
+                if (info.Length == 0 || info.Length > 25 * 1024 * 1024) {
+                    throw new IOException("单个资源文件大小必须在 1 B 至 25 MiB 之间。");
+                }
+                byte[] bytes = File.ReadAllBytes(fullTarget);
+                return new {
+                    name = Path.GetFileName(fullTarget),
+                    relativePath = normRel,
+                    sizeBytes = bytes.Length,
+                    ext = ext.ToLowerInvariant(),
+                    mimeType = GuessAssetMimeType(ext),
+                    sha256 = ComputeSha256HexLower(bytes),
+                    base64Data = Convert.ToBase64String(bytes)
+                };
+            }
+        }
+
+        public object DeleteVaultAssets(string[] relativePaths) {
+            lock (registryLock) {
+                string root = Path.GetFullPath(CurrentVaultPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+                int deletedCount = 0;
+                long freedBytes = 0;
+                if (relativePaths != null) {
+                    foreach (string rawRel in relativePaths) {
+                        string normRel = (rawRel ?? "").Replace('\\', '/').TrimStart('/');
+                        if (String.IsNullOrWhiteSpace(normRel) || normRel.Contains("..") || normRel.Contains(":")) {
+                            throw new IOException("包含非法的附件相对路径。");
+                        }
+                        if (normRel.StartsWith("raw/", StringComparison.OrdinalIgnoreCase)) {
+                            throw new IOException("raw/ 只读原始资料仓受保护，不允许作为孤立附件清理。");
+                        }
+                        string ext = Path.GetExtension(normRel);
+                        if (!SupportedAssetExts.Contains(ext)) {
+                            throw new IOException("仅允许清理受支持的本地图片或附件格式：" + normRel);
+                        }
+                        string fullTarget = Path.GetFullPath(Path.Combine(root, normRel.Replace('/', Path.DirectorySeparatorChar)));
+                        if (!fullTarget.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) {
+                            throw new IOException("附件路径越出当前知识库根目录。");
+                        }
+                        if (File.Exists(fullTarget) && (File.GetAttributes(fullTarget) & FileAttributes.ReparsePoint) == 0) {
+                            freedBytes += new FileInfo(fullTarget).Length;
+                            File.Delete(fullTarget);
+                            deletedCount++;
+                        }
+                    }
+                }
+                return new {
+                    deletedCount = deletedCount,
+                    freedBytes = freedBytes,
+                    assets = ScanVaultAssets()
+                };
+            }
+        }
+
+        private string ResolvePortableVectorSqlitePath() {
+            if (String.IsNullOrEmpty(CurrentVaultPath) || !Directory.Exists(CurrentVaultPath)) {
+                throw new IOException("当前未打开本地知识库目录。");
+            }
+            string root = Path.GetFullPath(CurrentVaultPath).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
+            string inkloomDir = Path.Combine(root, ".inkloom");
+            if (Directory.Exists(inkloomDir) && (new DirectoryInfo(inkloomDir).Attributes & FileAttributes.ReparsePoint) != 0) {
+                throw new IOException(".inkloom 目录不允许使用符号链接或目录联接。");
+            }
+            string sqlitePath = Path.GetFullPath(Path.Combine(inkloomDir, "vector-index.sqlite"));
+            if (!sqlitePath.StartsWith(root + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) {
+                throw new IOException("便携向量仓路径越出当前知识库根目录。");
+            }
+            return sqlitePath;
+        }
+
+        private static bool HasSqlite3MagicHeader(byte[] bytes) {
+            if (bytes == null || bytes.Length < 100) return false;
+            byte[] magic = Encoding.ASCII.GetBytes("SQLite format 3\0");
+            for (int i = 0; i < magic.Length; i++) {
+                if (bytes[i] != magic[i]) return false;
+            }
+            return true;
+        }
+
+        private static string ComputeSha256HexLower(byte[] bytes) {
+            using (var sha = SHA256.Create()) {
+                byte[] hash = sha.ComputeHash(bytes ?? new byte[0]);
+                var sb = new StringBuilder(64);
+                for (int i = 0; i < hash.Length; i++) sb.Append(hash[i].ToString("x2"));
+                return sb.ToString();
+            }
+        }
+
+        public object GetPortableVectorSqliteStatus() {
+            lock (registryLock) {
+                if (String.IsNullOrEmpty(CurrentVaultPath) || !Directory.Exists(CurrentVaultPath)) {
+                    return new { exists = false, relativePath = ".inkloom/vector-index.sqlite", byteLength = 0L, sha256 = "", updatedAt = "" };
+                }
+                string sqlitePath = ResolvePortableVectorSqlitePath();
+                if (!File.Exists(sqlitePath)) {
+                    return new {
+                        exists = false,
+                        relativePath = ".inkloom/vector-index.sqlite",
+                        fullPath = sqlitePath,
+                        byteLength = 0L,
+                        sha256 = "",
+                        updatedAt = ""
+                    };
+                }
+                byte[] bytes = File.ReadAllBytes(sqlitePath);
+                var info = new FileInfo(sqlitePath);
+                return new {
+                    exists = HasSqlite3MagicHeader(bytes),
+                    relativePath = ".inkloom/vector-index.sqlite",
+                    fullPath = sqlitePath,
+                    byteLength = (long)bytes.Length,
+                    sha256 = ComputeSha256HexLower(bytes),
+                    updatedAt = info.LastWriteTimeUtc.ToString("o")
+                };
+            }
+        }
+
+        public object ReadPortableVectorSqlite() {
+            lock (registryLock) {
+                string sqlitePath = ResolvePortableVectorSqlitePath();
+                if (!File.Exists(sqlitePath)) {
+                    return new {
+                        exists = false,
+                        relativePath = ".inkloom/vector-index.sqlite",
+                        fullPath = sqlitePath,
+                        byteLength = 0L,
+                        sha256 = "",
+                        base64Data = ""
+                    };
+                }
+                byte[] bytes = File.ReadAllBytes(sqlitePath);
+                if (!HasSqlite3MagicHeader(bytes)) {
+                    throw new IOException("检测到损坏或非 SQLite 3 格式的便携向量仓文件。");
+                }
+                return new {
+                    exists = true,
+                    relativePath = ".inkloom/vector-index.sqlite",
+                    fullPath = sqlitePath,
+                    byteLength = (long)bytes.Length,
+                    sha256 = ComputeSha256HexLower(bytes),
+                    updatedAt = new FileInfo(sqlitePath).LastWriteTimeUtc.ToString("o"),
+                    base64Data = Convert.ToBase64String(bytes)
+                };
+            }
+        }
+
+        public object WritePortableVectorSqlite(string base64Data) {
+            lock (registryLock) {
+                string sqlitePath = ResolvePortableVectorSqlitePath();
+                byte[] bytes = Convert.FromBase64String((base64Data ?? "").Trim());
+                if (bytes.Length < 100 || bytes.Length > 64 * 1024 * 1024) {
+                    throw new IOException("便携 SQLite 向量仓大小超出安全范围（100 B – 64 MiB）。");
+                }
+                if (!HasSqlite3MagicHeader(bytes)) {
+                    throw new IOException("拒绝写入：字节头不是合法的 SQLite format 3 二进制文件。");
+                }
+                Directory.CreateDirectory(Path.GetDirectoryName(sqlitePath));
+                FileStore.AtomicWrite(sqlitePath, bytes, true);
+                return new {
+                    saved = true,
+                    exists = true,
+                    relativePath = ".inkloom/vector-index.sqlite",
+                    fullPath = sqlitePath,
+                    byteLength = (long)bytes.Length,
+                    sha256 = ComputeSha256HexLower(bytes),
+                    updatedAt = DateTime.UtcNow.ToString("o")
+                };
+            }
+        }
+
+        private string ResolveSafeMcpClientConfigPath(string clientId, string targetScope) {
+            string id = (clientId ?? "vscode").Trim().ToLowerInvariant();
+            string scope = (targetScope ?? "vault").Trim().ToLowerInvariant();
+            string relative;
+            if (id == "claude") relative = Path.Combine("Claude", "claude_desktop_config.json");
+            else if (id == "cursor") relative = Path.Combine(".cursor", "mcp.json");
+            else if (id == "windsurf") relative = Path.Combine(".codeium", "windsurf", "mcp_config.json");
+            else if (id == "dsh") relative = Path.Combine(".dsh", "mcp.json");
+            else relative = Path.Combine(".vscode", "mcp.json");
+
+            string baseRoot;
+            if (scope == "vault") {
+                if (String.IsNullOrEmpty(CurrentVaultPath) || !Directory.Exists(CurrentVaultPath)) {
+                    throw new IOException("当前尚未打开有效知识库目录，无法定位知识库级 MCP 配置文件。");
+                }
+                baseRoot = Path.GetFullPath(CurrentVaultPath);
+            } else if (scope == "profile") {
+                baseRoot = Path.Combine(Path.GetFullPath(hostStore.DataDirectory), "mcp-clients");
+            } else {
+                throw new IOException("不支持的 MCP 配置作用域（仅允许 vault 或 profile）：" + scope);
+            }
+
+            string fullTarget = Path.GetFullPath(Path.Combine(baseRoot, relative));
+            string prefix = baseRoot.EndsWith(Path.DirectorySeparatorChar.ToString())
+                ? baseRoot
+                : baseRoot + Path.DirectorySeparatorChar;
+            if (!fullTarget.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) {
+                throw new IOException("拒绝越界访问 MCP 客户端配置文件路径。");
+            }
+            return fullTarget;
+        }
+
+        public object ReadMcpClientConfigStatus(string clientId, string targetScope = "vault") {
+            lock (registryLock) {
+                string fullPath = ResolveSafeMcpClientConfigPath(clientId, targetScope);
+                string backupPath = fullPath + ".inkloom-bak";
+                bool exists = File.Exists(fullPath);
+                string text = exists ? File.ReadAllText(fullPath, Utf8) : "";
+                byte[] bytes = exists ? File.ReadAllBytes(fullPath) : new byte[0];
+                return new {
+                    clientId = (clientId ?? "vscode").Trim().ToLowerInvariant(),
+                    targetScope = (targetScope ?? "vault").Trim().ToLowerInvariant(),
+                    configPath = fullPath,
+                    exists = exists,
+                    backupExists = File.Exists(backupPath),
+                    backupPath = backupPath,
+                    byteLength = (long)bytes.Length,
+                    sha256 = exists ? ComputeSha256HexLower(bytes) : "",
+                    content = text
+                };
+            }
+        }
+
+        public object WriteMergedMcpClientConfig(string clientId, string targetScope, string mergedJson, string expectedExistingSha256 = "") {
+            lock (registryLock) {
+                string fullPath = ResolveSafeMcpClientConfigPath(clientId, targetScope);
+                string backupPath = fullPath + ".inkloom-bak";
+                string createdMarkerPath = fullPath + ".inkloom-created";
+                string trimmed = (mergedJson ?? "").Trim();
+                if (String.IsNullOrEmpty(trimmed) || !trimmed.StartsWith("{") || !trimmed.EndsWith("}")) {
+                    throw new IOException("拒绝写入：合并后的 MCP 配置内容必须是合法的 JSON 对象文本。");
+                }
+                object parsedCheck = hostStore.Json.DeserializeObject(trimmed);
+                if (!(parsedCheck is IDictionary)) {
+                    throw new IOException("拒绝写入：MCP 配置 JSON 反序列化校验未通过。");
+                }
+
+                bool existedBefore = File.Exists(fullPath);
+                if (existedBefore) {
+                    byte[] prevBytes = File.ReadAllBytes(fullPath);
+                    string prevSha = ComputeSha256HexLower(prevBytes);
+                    if (!String.IsNullOrEmpty(expectedExistingSha256) &&
+                        !String.Equals(prevSha, expectedExistingSha256.Trim(), StringComparison.OrdinalIgnoreCase)) {
+                        throw new IOException("目标 MCP 配置文件已在外部被修改，请重新读取并预览差异后再写入。");
+                    }
+                    FileStore.AtomicWrite(backupPath, prevBytes, true);
+                    if (File.Exists(createdMarkerPath)) File.Delete(createdMarkerPath);
+                } else {
+                    Directory.CreateDirectory(Path.GetDirectoryName(fullPath));
+                    if (File.Exists(backupPath)) File.Delete(backupPath);
+                    FileStore.AtomicWrite(createdMarkerPath, Utf8.GetBytes("created-by-inkloom\n"), true);
+                }
+
+                byte[] nextBytes = Utf8.GetBytes(trimmed + "\n");
+                if (nextBytes.Length > 2 * 1024 * 1024) {
+                    throw new IOException("MCP 配置文件大小超出 2 MiB 安全上限。");
+                }
+                FileStore.AtomicWrite(fullPath, nextBytes, true);
+                byte[] verifyBytes = File.ReadAllBytes(fullPath);
+                string nextSha = ComputeSha256HexLower(verifyBytes);
+
+                return new {
+                    saved = true,
+                    existedBefore = existedBefore,
+                    configPath = fullPath,
+                    backupPath = existedBefore ? backupPath : "",
+                    canRollback = true,
+                    byteLength = (long)verifyBytes.Length,
+                    sha256 = nextSha
+                };
+            }
+        }
+
+        public object RollbackMcpClientConfig(string clientId, string targetScope = "vault") {
+            lock (registryLock) {
+                string fullPath = ResolveSafeMcpClientConfigPath(clientId, targetScope);
+                string backupPath = fullPath + ".inkloom-bak";
+                string createdMarkerPath = fullPath + ".inkloom-created";
+
+                if (File.Exists(backupPath)) {
+                    byte[] prevBytes = File.ReadAllBytes(backupPath);
+                    FileStore.AtomicWrite(fullPath, prevBytes, true);
+                    File.Delete(backupPath);
+                    if (File.Exists(createdMarkerPath)) File.Delete(createdMarkerPath);
+                    return new {
+                        rolledBack = true,
+                        mode = "restored-backup",
+                        configPath = fullPath,
+                        exists = true,
+                        sha256 = ComputeSha256HexLower(prevBytes)
+                    };
+                }
+
+                if (File.Exists(createdMarkerPath)) {
+                    if (File.Exists(fullPath)) File.Delete(fullPath);
+                    File.Delete(createdMarkerPath);
+                    return new {
+                        rolledBack = true,
+                        mode = "deleted-created",
+                        configPath = fullPath,
+                        exists = false,
+                        sha256 = ""
+                    };
+                }
+
+                throw new IOException("未找到可回滚的 MCP 配置备份快照。");
+            }
+        }
+
+        private static bool IsProtectedUpgradeRelativePath(string relativePath) {
+            string norm = (relativePath ?? "").Replace('\\', '/').Trim().TrimStart('/');
+            if (String.IsNullOrEmpty(norm)) return true;
+            if (norm.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)) return true;
+            if (norm.StartsWith("local-llm/", StringComparison.OrdinalIgnoreCase) || norm.StartsWith("models/", StringComparison.OrdinalIgnoreCase)) return true;
+            if (norm.StartsWith("StarterVault/", StringComparison.OrdinalIgnoreCase) || String.Equals(norm, "StarterVault", StringComparison.OrdinalIgnoreCase)) return true;
+            if (norm.StartsWith("vault-recovery/", StringComparison.OrdinalIgnoreCase) || norm.StartsWith(".inkloom-upgrade-backup/", StringComparison.OrdinalIgnoreCase)) return true;
+            string fileName = Path.GetFileName(norm);
+            if (String.Equals(fileName, "settings.json", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(fileName, "ai-secret.dpapi", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(fileName, "open-history.json", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(fileName, "recent-vaults.json", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(fileName, "vault-registry.json", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(fileName, ".inkloom-vectors.sqlite3", StringComparison.OrdinalIgnoreCase)) {
+                return true;
+            }
+            return false;
+        }
+
+        private static string NormalizeSafeReleaseEntryPath(string rawPath) {
+            string norm = (rawPath ?? "").Replace('\\', '/').Trim().TrimStart('/');
+            if (String.IsNullOrEmpty(norm) || norm.Contains(":")) {
+                throw new IOException("离线升级包路径非法：" + rawPath);
+            }
+            string[] parts = norm.Split('/');
+            foreach (string seg in parts) {
+                if (String.IsNullOrEmpty(seg) || seg == "." || seg == "..") {
+                    throw new IOException("离线升级包路径包含越界片段：" + rawPath);
+                }
+            }
+            return String.Join("/", parts);
+        }
+
+        public static object InspectBinaryAuthenticodeStatus(string binaryPath) {
+            if (String.IsNullOrWhiteSpace(binaryPath) || !File.Exists(binaryPath)) {
+                return new {
+                    exists = false,
+                    hasCertificate = false,
+                    authenticodeStatus = "NotSigned",
+                    osChainTrusted = false,
+                    selfSigned = false,
+                    subject = "",
+                    issuer = "",
+                    thumbprint = "",
+                    notAfter = ""
+                };
+            }
+            try {
+                X509Certificate rawCert = X509Certificate.CreateFromSignedFile(binaryPath);
+                var cert2 = new X509Certificate2(rawCert);
+                string subject = cert2.Subject ?? "";
+                string issuer = cert2.Issuer ?? "";
+                bool selfSigned = !String.IsNullOrEmpty(subject) && String.Equals(subject, issuer, StringComparison.Ordinal);
+                bool chainValid = false;
+                string statusCode = "UnknownError";
+                using (var chain = new X509Chain()) {
+                    chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+                    chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+                    chainValid = chain.Build(cert2);
+                    if (chainValid) {
+                        statusCode = "Valid";
+                    } else if (chain.ChainStatus != null && chain.ChainStatus.Length > 0) {
+                        statusCode = chain.ChainStatus[0].Status.ToString();
+                    }
+                }
+                return new {
+                    exists = true,
+                    hasCertificate = true,
+                    authenticodeStatus = statusCode,
+                    osChainTrusted = chainValid && !selfSigned,
+                    selfSigned = selfSigned,
+                    subject = subject,
+                    issuer = issuer,
+                    thumbprint = (cert2.Thumbprint ?? "").ToUpperInvariant(),
+                    notAfter = cert2.NotAfter.ToUniversalTime().ToString("o")
+                };
+            } catch (CryptographicException) {
+                return new {
+                    exists = true,
+                    hasCertificate = false,
+                    authenticodeStatus = "NotSigned",
+                    osChainTrusted = false,
+                    selfSigned = false,
+                    subject = "",
+                    issuer = "",
+                    thumbprint = "",
+                    notAfter = ""
+                };
+            }
+        }
+
+        private List<Dictionary<string, object>> EnumerateProtectedGgufModels(string localLlmRoot) {
+            var models = new List<Dictionary<string, object>>();
+            if (String.IsNullOrWhiteSpace(localLlmRoot)) return models;
+            string modelsDir = Path.Combine(localLlmRoot, "models");
+            if (!Directory.Exists(modelsDir)) return models;
+            foreach (string full in Directory.GetFiles(modelsDir, "*.gguf").OrderBy(p => p, StringComparer.OrdinalIgnoreCase)) {
+                var fi = new FileInfo(full);
+                models.Add(new Dictionary<string, object> {
+                    { "fileName", fi.Name },
+                    { "bytes", fi.Length },
+                    { "lastWriteUtc", fi.LastWriteTimeUtc.ToString("o") }
+                });
+            }
+            return models;
+        }
+
+        public object InspectReleaseAndUpgradeState(string installRoot, string localLlmRoot) {
+            lock (registryLock) {
+                string cleanInstall = String.IsNullOrWhiteSpace(installRoot)
+                    ? AppDomain.CurrentDomain.BaseDirectory
+                    : Path.GetFullPath(installRoot);
+                string exePath = Path.Combine(cleanInstall, "Inkloom.exe");
+                string manifestPath = Path.Combine(cleanInstall, "release-manifest.json");
+                object currentManifest = null;
+                if (File.Exists(manifestPath)) {
+                    try {
+                        currentManifest = hostStore.Json.DeserializeObject(File.ReadAllText(manifestPath, Encoding.UTF8));
+                    } catch { currentManifest = null; }
+                }
+
+                string stageRoot = Path.Combine(hostStore.DataDirectory, "staged-release");
+                string stageBackupJournal = Path.Combine(stageRoot, ".inkloom-upgrade-backup", "backup-journal.json");
+                string stageCurrentManifestPath = Path.Combine(stageRoot, "release-manifest.json");
+                object stagedManifest = null;
+                if (File.Exists(stageCurrentManifestPath)) {
+                    try {
+                        stagedManifest = hostStore.Json.DeserializeObject(File.ReadAllText(stageCurrentManifestPath, Encoding.UTF8));
+                    } catch { stagedManifest = null; }
+                }
+
+                var ggufModels = EnumerateProtectedGgufModels(localLlmRoot);
+                long ggufTotalBytes = ggufModels.Sum(m => Convert.ToInt64(m["bytes"]));
+
+                return new {
+                    desktop = true,
+                    installRoot = cleanInstall,
+                    stagedRoot = stageRoot,
+                    hasInstalledManifest = currentManifest != null,
+                    currentManifest = currentManifest,
+                    stagedManifest = stagedManifest,
+                    canRollbackStaged = File.Exists(stageBackupJournal),
+                    authenticode = InspectBinaryAuthenticodeStatus(exePath),
+                    ggufModels = ggufModels.ToArray(),
+                    ggufTotalBytes = ggufTotalBytes,
+                    protectedVaultPath = CurrentVaultPath ?? "",
+                    recentVaultCount = Math.Max(1, recentVaults.Count)
+                };
+            }
+        }
+
+        public object ApplyStagedOfflineDeltaZip(byte[] zipBytes, string targetInstallRoot, string localLlmRoot) {
+            if (zipBytes == null || zipBytes.Length == 0) {
+                throw new IOException("离线升级包字节为空。");
+            }
+            if (zipBytes.Length > 256 * 1024 * 1024) {
+                throw new IOException("离线升级包超过 256 MiB 安全上限。");
+            }
+
+            lock (registryLock) {
+                string cleanTarget = String.IsNullOrWhiteSpace(targetInstallRoot)
+                    ? Path.Combine(hostStore.DataDirectory, "staged-release")
+                    : Path.GetFullPath(targetInstallRoot);
+
+                // Safety invariant: NEVER overwrite the live running directory containing the active Inkloom.exe process
+                string runningExe = "";
+                try { runningExe = System.Diagnostics.Process.GetCurrentProcess().MainModule.FileName; } catch { }
+                if (!String.IsNullOrEmpty(runningExe)) {
+                    string runningDir = Path.GetFullPath(Path.GetDirectoryName(runningExe)).TrimEnd(Path.DirectorySeparatorChar);
+                    string targetDirNorm = cleanTarget.TrimEnd(Path.DirectorySeparatorChar);
+                    if (String.Equals(runningDir, targetDirNorm, StringComparison.OrdinalIgnoreCase)) {
+                        cleanTarget = Path.Combine(hostStore.DataDirectory, "staged-release");
+                    }
+                }
+
+                Directory.CreateDirectory(cleanTarget);
+
+                // Snapshot GGUF models before staging to prove 0-byte mutation afterward
+                var ggufBefore = EnumerateProtectedGgufModels(localLlmRoot);
+
+                var rawEntries = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                var originalCasing = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                using (var ms = new MemoryStream(zipBytes, false))
+                using (var archive = new ZipArchive(ms, ZipArchiveMode.Read, false)) {
+                    string commonPrefix = "";
+                    var fileEntries = archive.Entries.Where(e => !String.IsNullOrEmpty(e.Name) && !e.FullName.EndsWith("/") && !e.FullName.EndsWith("\\")).ToArray();
+                    if (fileEntries.Length == 0) throw new IOException("离线升级包内未找到任何有效文件。");
+                    string firstName = fileEntries[0].FullName.Replace('\\', '/');
+                    int slashIdx = firstName.IndexOf('/');
+                    if (slashIdx > 0) {
+                        string prefixCandidate = firstName.Substring(0, slashIdx + 1);
+                        if (prefixCandidate.StartsWith("Inkloom-", StringComparison.OrdinalIgnoreCase) &&
+                            fileEntries.All(e => e.FullName.Replace('\\', '/').StartsWith(prefixCandidate, StringComparison.OrdinalIgnoreCase))) {
+                            commonPrefix = prefixCandidate;
+                        }
+                    }
+
+                    foreach (var entry in fileEntries) {
+                        string fullNorm = entry.FullName.Replace('\\', '/');
+                        string rel = !String.IsNullOrEmpty(commonPrefix) ? fullNorm.Substring(commonPrefix.Length) : fullNorm;
+                        rel = NormalizeSafeReleaseEntryPath(rel);
+                        using (var es = entry.Open())
+                        using (var buf = new MemoryStream()) {
+                            es.CopyTo(buf);
+                            rawEntries[rel] = buf.ToArray();
+                            originalCasing[rel] = rel;
+                        }
+                    }
+                }
+
+                bool isDeltaBundle = rawEntries.ContainsKey("delta-meta.json") && rawEntries.ContainsKey("release-manifest.json");
+                if (!rawEntries.ContainsKey("release-manifest.json")) {
+                    throw new IOException("离线升级包缺少 release-manifest.json 签名清单，已阻断暂存应用。");
+                }
+
+                string manifestJson = Encoding.UTF8.GetString(rawEntries["release-manifest.json"]);
+                var manifestObj = hostStore.Json.Deserialize<Dictionary<string, object>>(manifestJson);
+                if (manifestObj == null || Convert.ToString(manifestObj.ContainsKey("schema") ? manifestObj["schema"] : "") != "inkloom.release-manifest/v1") {
+                    throw new IOException("release-manifest.json schema 不合法。");
+                }
+
+                string targetVersion = Convert.ToString(manifestObj["version"] ?? "");
+                string expectedPayloadSha = Convert.ToString(manifestObj["payloadSha256"] ?? "").ToLowerInvariant();
+                var filesArr = (manifestObj["files"] as IEnumerable ?? new object[0]).Cast<Dictionary<string, object>>().ToArray();
+                if (filesArr.Length == 0) throw new IOException("release-manifest.json 文件列表为空。");
+
+                // Recompute canonical payloadSha256 to guarantee tamper-proof manifest integrity
+                var sortedManifestFiles = filesArr
+                    .Select(f => new {
+                        path = NormalizeSafeReleaseEntryPath(Convert.ToString(f["path"])),
+                        bytes = Convert.ToInt64(f["bytes"]),
+                        sha256 = Convert.ToString(f["sha256"]).Trim().ToLowerInvariant()
+                    })
+                    .OrderBy(f => f.path, StringComparer.Ordinal)
+                    .ToArray();
+
+                var canonicalLines = new List<string> {
+                    "schema=" + Convert.ToString(manifestObj["schema"]),
+                    "version=" + targetVersion,
+                    "releaseName=" + Convert.ToString(manifestObj["releaseName"]),
+                    "fileCount=" + sortedManifestFiles.Length
+                };
+                foreach (var sf in sortedManifestFiles) {
+                    if (IsProtectedUpgradeRelativePath(sf.path)) {
+                        throw new IOException("升级清单违规包含受保护用户数据或 GGUF 模型路径：" + sf.path);
+                    }
+                    canonicalLines.Add(sf.path + "|" + sf.bytes + "|" + sf.sha256);
+                }
+                string computedPayloadSha = ComputeSha256HexLower(Encoding.UTF8.GetBytes(String.Join("\n", canonicalLines)));
+                if (!String.Equals(computedPayloadSha, expectedPayloadSha, StringComparison.OrdinalIgnoreCase)) {
+                    throw new IOException("升级清单 payloadSha256 校验失败，清单已被篡改。");
+                }
+
+                // Map incoming payload bytes and validate every file's SHA-256 before writing a single byte to target
+                var incomingPayloads = new Dictionary<string, byte[]>(StringComparer.OrdinalIgnoreCase);
+                foreach (var kv in rawEntries) {
+                    if (String.Equals(kv.Key, "release-manifest.json", StringComparison.OrdinalIgnoreCase) ||
+                        String.Equals(kv.Key, "delta-meta.json", StringComparison.OrdinalIgnoreCase)) {
+                        continue;
+                    }
+                    string cleanRel = kv.Key;
+                    if (isDeltaBundle) {
+                        if (!cleanRel.StartsWith("payload/", StringComparison.OrdinalIgnoreCase)) {
+                            throw new IOException("差分包包含非法顶层条目：" + cleanRel);
+                        }
+                        cleanRel = NormalizeSafeReleaseEntryPath(cleanRel.Substring("payload/".Length));
+                    }
+                    if (IsProtectedUpgradeRelativePath(cleanRel)) {
+                        throw new IOException("升级包试图写入受保护用户数据或本地 GGUF 模型路径，已拦截：" + cleanRel);
+                    }
+                    incomingPayloads[cleanRel] = kv.Value;
+                }
+
+                var writePlan = new List<Tuple<string, byte[], string>>();
+                int unchangedCount = 0;
+                int updatedCount = 0;
+                int addedCount = 0;
+
+                foreach (var mf in sortedManifestFiles) {
+                    string destFull = Path.GetFullPath(Path.Combine(cleanTarget, mf.path.Replace('/', Path.DirectorySeparatorChar)));
+                    if (!destFull.StartsWith(cleanTarget.TrimEnd(Path.DirectorySeparatorChar) + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)) {
+                        throw new IOException("目标路径越出暂存安装目录：" + mf.path);
+                    }
+
+                    bool existsOnDisk = File.Exists(destFull);
+                    if (existsOnDisk) {
+                        byte[] diskBytes = File.ReadAllBytes(destFull);
+                        string diskSha = ComputeSha256HexLower(diskBytes);
+                        if (diskBytes.LongLength == mf.bytes && String.Equals(diskSha, mf.sha256, StringComparison.OrdinalIgnoreCase)) {
+                            unchangedCount++;
+                            continue;
+                        }
+                    }
+
+                    byte[] nextBytes;
+                    if (!incomingPayloads.TryGetValue(mf.path, out nextBytes)) {
+                        throw new IOException("升级包缺失变更文件字节：" + mf.path);
+                    }
+                    string nextSha = ComputeSha256HexLower(nextBytes);
+                    if (nextBytes.LongLength != mf.bytes || !String.Equals(nextSha, mf.sha256, StringComparison.OrdinalIgnoreCase)) {
+                        throw new IOException("升级包文件字节 SHA-256 与清单不一致：" + mf.path);
+                    }
+
+                    if (existsOnDisk) updatedCount++;
+                    else addedCount++;
+                    writePlan.Add(Tuple.Create(mf.path, nextBytes, mf.sha256));
+                }
+
+                // Identify obsolete files from previous release-manifest.json in cleanTarget
+                var obsoletePaths = new List<string>();
+                string prevManifestPath = Path.Combine(cleanTarget, "release-manifest.json");
+                string prevManifestRaw = File.Exists(prevManifestPath) ? File.ReadAllText(prevManifestPath, Encoding.UTF8) : "";
+                if (!String.IsNullOrEmpty(prevManifestRaw)) {
+                    try {
+                        var prevObj = hostStore.Json.Deserialize<Dictionary<string, object>>(prevManifestRaw);
+                        var prevFiles = (prevObj != null && prevObj.ContainsKey("files") ? prevObj["files"] as IEnumerable : null);
+                        if (prevFiles != null) {
+                            var targetPathSet = new HashSet<string>(sortedManifestFiles.Select(f => f.path), StringComparer.OrdinalIgnoreCase);
+                            foreach (var pf in prevFiles.Cast<Dictionary<string, object>>()) {
+                                string oldRel = NormalizeSafeReleaseEntryPath(Convert.ToString(pf["path"]));
+                                if (!targetPathSet.Contains(oldRel) && !IsProtectedUpgradeRelativePath(oldRel)) {
+                                    string oldFull = Path.Combine(cleanTarget, oldRel.Replace('/', Path.DirectorySeparatorChar));
+                                    if (File.Exists(oldFull)) obsoletePaths.Add(oldRel);
+                                }
+                            }
+                        }
+                    } catch { }
+                }
+
+                // Build atomic rollback backup inside cleanTarget/.inkloom-upgrade-backup
+                string backupRoot = Path.Combine(cleanTarget, ".inkloom-upgrade-backup");
+                string backupFilesRoot = Path.Combine(backupRoot, "files");
+                if (Directory.Exists(backupRoot)) Directory.Delete(backupRoot, true);
+                Directory.CreateDirectory(backupFilesRoot);
+
+                var backedUpFiles = new List<Dictionary<string, object>>();
+                var newlyAddedPaths = new List<string>();
+
+                foreach (var item in writePlan) {
+                    string rel = item.Item1;
+                    string destFull = Path.Combine(cleanTarget, rel.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(destFull)) {
+                        byte[] orig = File.ReadAllBytes(destFull);
+                        string bakFile = Path.Combine(backupFilesRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(Path.GetDirectoryName(bakFile));
+                        FileStore.AtomicWrite(bakFile, orig, true);
+                        backedUpFiles.Add(new Dictionary<string, object> {
+                            { "path", rel },
+                            { "sha256", ComputeSha256HexLower(orig) },
+                            { "bytes", (long)orig.Length }
+                        });
+                    } else {
+                        newlyAddedPaths.Add(rel);
+                    }
+                }
+
+                foreach (string obsRel in obsoletePaths) {
+                    string obsFull = Path.Combine(cleanTarget, obsRel.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(obsFull)) {
+                        byte[] orig = File.ReadAllBytes(obsFull);
+                        string bakFile = Path.Combine(backupFilesRoot, obsRel.Replace('/', Path.DirectorySeparatorChar));
+                        Directory.CreateDirectory(Path.GetDirectoryName(bakFile));
+                        FileStore.AtomicWrite(bakFile, orig, true);
+                        backedUpFiles.Add(new Dictionary<string, object> {
+                            { "path", obsRel },
+                            { "sha256", ComputeSha256HexLower(orig) },
+                            { "bytes", (long)orig.Length }
+                        });
+                    }
+                }
+
+                if (!String.IsNullOrEmpty(prevManifestRaw)) {
+                    FileStore.AtomicWrite(Path.Combine(backupRoot, "prev-release-manifest.json"), Encoding.UTF8.GetBytes(prevManifestRaw), true);
+                }
+
+                var journal = new Dictionary<string, object> {
+                    { "createdAt", DateTime.UtcNow.ToString("o") },
+                    { "targetVersion", targetVersion },
+                    { "hadPreviousManifest", !String.IsNullOrEmpty(prevManifestRaw) },
+                    { "backedUpFiles", backedUpFiles.ToArray() },
+                    { "newlyAddedPaths", newlyAddedPaths.ToArray() }
+                };
+                FileStore.AtomicWrite(Path.Combine(backupRoot, "backup-journal.json"), Encoding.UTF8.GetBytes(hostStore.Json.Serialize(journal)), true);
+
+                // Apply staged delta writes and verify post-write SHA-256
+                foreach (var item in writePlan) {
+                    string rel = item.Item1;
+                    string destFull = Path.Combine(cleanTarget, rel.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(destFull));
+                    FileStore.AtomicWrite(destFull, item.Item2, true);
+                    string verifySha = ComputeSha256HexLower(File.ReadAllBytes(destFull));
+                    if (!String.Equals(verifySha, item.Item3, StringComparison.OrdinalIgnoreCase)) {
+                        throw new IOException("差分写入回读 SHA-256 校验不一致：" + rel);
+                    }
+                }
+
+                foreach (string obsRel in obsoletePaths) {
+                    string obsFull = Path.Combine(cleanTarget, obsRel.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(obsFull)) File.Delete(obsFull);
+                }
+
+                FileStore.AtomicWrite(prevManifestPath, Encoding.UTF8.GetBytes(manifestJson), true);
+
+                // Verify GGUF model warehouse remained 100% untouched
+                var ggufAfter = EnumerateProtectedGgufModels(localLlmRoot);
+                bool ggufIntact = ggufBefore.Count == ggufAfter.Count &&
+                    ggufBefore.Zip(ggufAfter, (a, b) =>
+                        String.Equals(Convert.ToString(a["fileName"]), Convert.ToString(b["fileName"]), StringComparison.Ordinal) &&
+                        Convert.ToInt64(a["bytes"]) == Convert.ToInt64(b["bytes"])).All(x => x);
+                if (!ggufIntact) {
+                    throw new IOException("严重异常：离线差分暂存前后本地 GGUF 模型列表发生变化。");
+                }
+
+                string stagedExe = Path.Combine(cleanTarget, "Inkloom.exe");
+                return new {
+                    applied = true,
+                    bundleKind = isDeltaBundle ? "delta" : "full-release",
+                    stagedRoot = cleanTarget,
+                    targetVersion = targetVersion,
+                    unchangedCount = unchangedCount,
+                    updatedCount = updatedCount,
+                    addedCount = addedCount,
+                    obsoleteRemovedCount = obsoletePaths.Count,
+                    canRollback = true,
+                    ggufPreservedCount = ggufAfter.Count,
+                    ggufIntact = true,
+                    stagedExeAuthenticode = InspectBinaryAuthenticodeStatus(stagedExe)
+                };
+            }
+        }
+
+        public object RollbackStagedOfflineDelta(string targetInstallRoot, string localLlmRoot) {
+            lock (registryLock) {
+                string cleanTarget = String.IsNullOrWhiteSpace(targetInstallRoot)
+                    ? Path.Combine(hostStore.DataDirectory, "staged-release")
+                    : Path.GetFullPath(targetInstallRoot);
+                string backupRoot = Path.Combine(cleanTarget, ".inkloom-upgrade-backup");
+                string journalPath = Path.Combine(backupRoot, "backup-journal.json");
+                if (!File.Exists(journalPath)) {
+                    throw new IOException("未找到可回滚的离线差分升级快照。");
+                }
+
+                var ggufBefore = EnumerateProtectedGgufModels(localLlmRoot);
+                var journal = hostStore.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(journalPath, Encoding.UTF8));
+                var newlyAdded = (journal.ContainsKey("newlyAddedPaths") ? journal["newlyAddedPaths"] as IEnumerable : new object[0])
+                    .Cast<object>().Select(Convert.ToString).ToArray();
+                var backedUp = (journal.ContainsKey("backedUpFiles") ? journal["backedUpFiles"] as IEnumerable : new object[0])
+                    .Cast<Dictionary<string, object>>().ToArray();
+                bool hadPrevManifest = journal.ContainsKey("hadPreviousManifest") && Convert.ToBoolean(journal["hadPreviousManifest"]);
+
+                foreach (string addedRel in newlyAdded) {
+                    string safeRel = NormalizeSafeReleaseEntryPath(addedRel);
+                    if (IsProtectedUpgradeRelativePath(safeRel)) continue;
+                    string full = Path.Combine(cleanTarget, safeRel.Replace('/', Path.DirectorySeparatorChar));
+                    if (File.Exists(full)) File.Delete(full);
+                }
+
+                string backupFilesRoot = Path.Combine(backupRoot, "files");
+                int restoredCount = 0;
+                foreach (var entry in backedUp) {
+                    string rel = NormalizeSafeReleaseEntryPath(Convert.ToString(entry["path"]));
+                    if (IsProtectedUpgradeRelativePath(rel)) continue;
+                    string expectedSha = Convert.ToString(entry["sha256"]).ToLowerInvariant();
+                    string bakFull = Path.Combine(backupFilesRoot, rel.Replace('/', Path.DirectorySeparatorChar));
+                    if (!File.Exists(bakFull)) throw new IOException("回滚备份文件缺失：" + rel);
+                    byte[] origBytes = File.ReadAllBytes(bakFull);
+                    if (!String.Equals(ComputeSha256HexLower(origBytes), expectedSha, StringComparison.OrdinalIgnoreCase)) {
+                        throw new IOException("回滚备份文件 SHA-256 校验失败：" + rel);
+                    }
+                    string destFull = Path.Combine(cleanTarget, rel.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(destFull));
+                    FileStore.AtomicWrite(destFull, origBytes, true);
+                    restoredCount++;
+                }
+
+                string manifestPath = Path.Combine(cleanTarget, "release-manifest.json");
+                string prevManifestBackup = Path.Combine(backupRoot, "prev-release-manifest.json");
+                if (hadPrevManifest && File.Exists(prevManifestBackup)) {
+                    FileStore.AtomicWrite(manifestPath, File.ReadAllBytes(prevManifestBackup), true);
+                } else if (File.Exists(manifestPath)) {
+                    File.Delete(manifestPath);
+                }
+
+                Directory.Delete(backupRoot, true);
+
+                var ggufAfter = EnumerateProtectedGgufModels(localLlmRoot);
+                bool ggufIntact = ggufBefore.Count == ggufAfter.Count;
+                return new {
+                    rolledBack = true,
+                    stagedRoot = cleanTarget,
+                    restoredFileCount = restoredCount,
+                    removedAddedCount = newlyAdded.Length,
+                    ggufPreservedCount = ggufAfter.Count,
+                    ggufIntact = ggufIntact
+                };
+            }
+        }
+    }
+
+    /* ============================================================================
+     * ITER-14: Controlled Local 127.0.0.1 Loopback Cleanroom Clipper Gateway
+     * Binds strictly to IPAddress.Loopback (127.0.0.1) via user-mode TcpListener
+     * (zero UAC elevation, zero Windows Firewall prompt, zero LAN exposure).
+     * Enforces Host header check + constant-time Bearer token CSRF defense + 2MB cap.
+     * ========================================================================== */
+    public sealed class LoopbackClipperGateway : IDisposable {
+        public const int DefaultPort = 17845;
+        public const int MaxPayloadBytes = 2 * 1024 * 1024;
+        private readonly FileStore hostStore;
+        private readonly object syncRoot = new object();
+        private readonly List<Dictionary<string, object>> pendingQueue = new List<Dictionary<string, object>>();
+        private TcpListener listener;
+        private CancellationTokenSource cts;
+        private string bearerToken;
+        private int boundPort = 0;
+        private int totalReceivedCount = 0;
+        public event Action<Dictionary<string, object>> ClipReceived;
+
+        public LoopbackClipperGateway(FileStore store) {
+            hostStore = store;
+            bearerToken = LoadOrCreateBearerToken();
+        }
+
+        private string TokenFilePath {
+            get { return Path.Combine(hostStore.DataDirectory, "clipper-gateway-token.txt"); }
+        }
+
+        private string LoadOrCreateBearerToken() {
+            try {
+                if (File.Exists(TokenFilePath)) {
+                    string saved = File.ReadAllText(TokenFilePath, Encoding.UTF8).Trim();
+                    if (saved.StartsWith("ikl_clip_", StringComparison.Ordinal) && saved.Length >= 32) {
+                        return saved;
+                    }
+                }
+            } catch { }
+            return RotateTokenInternal();
+        }
+
+        private string RotateTokenInternal() {
+            byte[] rnd = new byte[24];
+            using (var rng = RandomNumberGenerator.Create()) {
+                rng.GetBytes(rnd);
+            }
+            string token = "ikl_clip_" + BitConverter.ToString(rnd).Replace("-", "").ToLowerInvariant().Substring(0, 36);
+            try {
+                Directory.CreateDirectory(hostStore.DataDirectory);
+                FileStore.AtomicWrite(TokenFilePath, Encoding.UTF8.GetBytes(token), true);
+            } catch { }
+            bearerToken = token;
+            return token;
+        }
+
+        public object GetStatus() {
+            lock (syncRoot) {
+                bool running = listener != null && boundPort > 0;
+                return new {
+                    running = running,
+                    bindAddress = "127.0.0.1",
+                    port = running ? boundPort : DefaultPort,
+                    endpoint = running ? ("http://127.0.0.1:" + boundPort + "/api/v1/clip") : ("http://127.0.0.1:" + DefaultPort + "/api/v1/clip"),
+                    healthEndpoint = running ? ("http://127.0.0.1:" + boundPort + "/api/v1/health") : ("http://127.0.0.1:" + DefaultPort + "/api/v1/health"),
+                    token = bearerToken,
+                    maskedToken = bearerToken.Substring(0, 12) + "••••" + bearerToken.Substring(bearerToken.Length - 4),
+                    queuedCount = pendingQueue.Count,
+                    totalReceivedCount = totalReceivedCount
+                };
+            }
+        }
+
+        public object Start(int preferredPort = DefaultPort, bool rotateToken = false) {
+            lock (syncRoot) {
+                if (rotateToken) RotateTokenInternal();
+                if (listener != null && boundPort > 0) {
+                    return GetStatus();
+                }
+                int targetPort = (preferredPort == 0 || (preferredPort >= 1024 && preferredPort <= 65535)) ? preferredPort : DefaultPort;
+                TcpListener nextListener = null;
+                try {
+                    nextListener = new TcpListener(IPAddress.Loopback, targetPort);
+                    nextListener.Start();
+                } catch (SocketException) {
+                    if (targetPort != 0) {
+                        nextListener = new TcpListener(IPAddress.Loopback, 0);
+                        nextListener.Start();
+                    } else {
+                        throw;
+                    }
+                }
+                listener = nextListener;
+                boundPort = ((IPEndPoint)listener.LocalEndpoint).Port;
+                cts = new CancellationTokenSource();
+                var token = cts.Token;
+                var activeListener = listener;
+                ThreadPool.QueueUserWorkItem(_ => AcceptLoop(activeListener, token));
+                return GetStatus();
+            }
+        }
+
+        public object Stop() {
+            TcpListener toStop = null;
+            CancellationTokenSource toCancel = null;
+            lock (syncRoot) {
+                toStop = listener;
+                toCancel = cts;
+                listener = null;
+                cts = null;
+                boundPort = 0;
+            }
+            try { if (toCancel != null) toCancel.Cancel(); } catch { }
+            try { if (toStop != null) toStop.Stop(); } catch { }
+            return GetStatus();
+        }
+
+        public object RotateToken() {
+            lock (syncRoot) {
+                RotateTokenInternal();
+                return GetStatus();
+            }
+        }
+
+        public object DrainQueue() {
+            lock (syncRoot) {
+                var items = pendingQueue.ToArray();
+                pendingQueue.Clear();
+                return new {
+                    items = items,
+                    remaining = 0
+                };
+            }
+        }
+
+        private void AcceptLoop(TcpListener activeListener, CancellationToken token) {
+            while (!token.IsCancellationRequested) {
+                TcpClient client = null;
+                try {
+                    client = activeListener.AcceptTcpClient();
+                    var accepted = client;
+                    ThreadPool.QueueUserWorkItem(_ => HandleClient(accepted));
+                } catch {
+                    if (client != null) { try { client.Close(); } catch { } }
+                    if (token.IsCancellationRequested) break;
+                    break;
+                }
+            }
+        }
+
+        private static bool ConstantTimeEquals(string a, string b) {
+            if (String.IsNullOrEmpty(a) || String.IsNullOrEmpty(b) || a.Length < 16) return false;
+            int max = Math.Max(a.Length, b.Length);
+            int diff = a.Length ^ b.Length;
+            for (int i = 0; i < max; i++) {
+                int ca = i < a.Length ? a[i] : 0;
+                int cb = i < b.Length ? b[i] : 0;
+                diff |= (ca ^ cb);
+            }
+            return diff == 0;
+        }
+
+        private static bool IsAllowedLoopbackHostHeader(string host) {
+            string clean = (host ?? "").Trim().ToLowerInvariant();
+            if (String.IsNullOrEmpty(clean)) return false;
+            if (clean == "127.0.0.1" || clean == "localhost") return true;
+            if (clean.StartsWith("127.0.0.1:") || clean.StartsWith("localhost:")) {
+                string portPart = clean.Substring(clean.IndexOf(':') + 1);
+                int p;
+                return Int32.TryParse(portPart, out p) && p >= 1 && p <= 65535;
+            }
+            return false;
+        }
+
+        private void HandleClient(TcpClient client) {
+            try {
+                client.ReceiveTimeout = 5000;
+                client.SendTimeout = 5000;
+                var remoteEp = client.Client.RemoteEndPoint as IPEndPoint;
+                if (remoteEp == null || !IPAddress.IsLoopback(remoteEp.Address)) {
+                    return;
+                }
+                using (var stream = client.GetStream()) {
+                    byte[] headerBuf = new byte[16384];
+                    int totalRead = 0;
+                    int headerEnd = -1;
+                    while (totalRead < headerBuf.Length) {
+                        int n = stream.Read(headerBuf, totalRead, headerBuf.Length - totalRead);
+                        if (n <= 0) break;
+                        totalRead += n;
+                        headerEnd = FindDoubleCrlf(headerBuf, totalRead);
+                        if (headerEnd >= 0) break;
+                    }
+                    if (headerEnd < 0) {
+                        WriteJsonResponse(stream, 400, "{\"ok\":false,\"error\":\"请求头不完整或超长\"}");
+                        return;
+                    }
+
+                    string headerText = Encoding.ASCII.GetString(headerBuf, 0, headerEnd);
+                    string[] headerLines = headerText.Split(new[] { "\r\n" }, StringSplitOptions.None);
+                    if (headerLines.Length == 0) return;
+                    string[] reqParts = headerLines[0].Split(' ');
+                    if (reqParts.Length < 2) {
+                        WriteJsonResponse(stream, 400, "{\"ok\":false,\"error\":\"无效 HTTP 请求行\"}");
+                        return;
+                    }
+                    string method = reqParts[0].Trim().ToUpperInvariant();
+                    string rawPath = reqParts[1].Trim();
+                    int qIdx = rawPath.IndexOf('?');
+                    string path = qIdx >= 0 ? rawPath.Substring(0, qIdx) : rawPath;
+
+                    var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                    for (int i = 1; i < headerLines.Length; i++) {
+                        int colon = headerLines[i].IndexOf(':');
+                        if (colon > 0) {
+                            headers[headerLines[i].Substring(0, colon).Trim()] = headerLines[i].Substring(colon + 1).Trim();
+                        }
+                    }
+
+                    string hostHdr = headers.ContainsKey("Host") ? headers["Host"] : "";
+                    if (!IsAllowedLoopbackHostHeader(hostHdr)) {
+                        WriteJsonResponse(stream, 403, "{\"ok\":false,\"code\":\"INVALID_HOST_HEADER\",\"error\":\"拒绝非 127.0.0.1 / localhost 的 Host 头\"}");
+                        return;
+                    }
+
+                    if (method == "OPTIONS") {
+                        WriteCorsPreflight(stream);
+                        return;
+                    }
+
+                    if (method == "GET" && path == "/api/v1/health") {
+                        WriteJsonResponse(stream, 200, "{\"ok\":true,\"service\":\"inkloom-loopback-clipper\",\"bind\":\"127.0.0.1\",\"readAccess\":false}");
+                        return;
+                    }
+
+                    if (method != "POST" || path != "/api/v1/clip") {
+                        WriteJsonResponse(stream, 404, "{\"ok\":false,\"code\":\"NOT_FOUND\",\"error\":\"仅开放 POST /api/v1/clip 单向剪藏写入，知识库读取已物理阻断\"}");
+                        return;
+                    }
+
+                    string expected;
+                    lock (syncRoot) { expected = bearerToken; }
+                    string authHdr = headers.ContainsKey("Authorization") ? headers["Authorization"] : "";
+                    string candidate = "";
+                    if (authHdr.StartsWith("Bearer ", StringComparison.OrdinalIgnoreCase)) {
+                        candidate = authHdr.Substring(7).Trim();
+                    } else if (headers.ContainsKey("X-Inkloom-Clip-Token")) {
+                        candidate = headers["X-Inkloom-Clip-Token"].Trim();
+                    }
+                    if (!ConstantTimeEquals(candidate, expected)) {
+                        WriteJsonResponse(stream, 401, "{\"ok\":false,\"code\":\"INVALID_TOKEN\",\"error\":\"剪藏网关 Bearer 鉴权口令不匹配\"}");
+                        return;
+                    }
+
+                    int contentLength = 0;
+                    if (headers.ContainsKey("Content-Length")) {
+                        Int32.TryParse(headers["Content-Length"], out contentLength);
+                    }
+                    if (contentLength <= 0) {
+                        WriteJsonResponse(stream, 400, "{\"ok\":false,\"code\":\"EMPTY_PAYLOAD\",\"error\":\"Content-Length 必须大于 0\"}");
+                        return;
+                    }
+                    if (contentLength > MaxPayloadBytes) {
+                        WriteJsonResponse(stream, 413, "{\"ok\":false,\"code\":\"PAYLOAD_TOO_LARGE\",\"error\":\"剪藏请求超过 2 MB 安全上限\"}");
+                        return;
+                    }
+
+                    byte[] bodyBytes = new byte[contentLength];
+                    int bodyOffset = headerEnd + 4;
+                    int alreadyInBuf = Math.Min(contentLength, Math.Max(0, totalRead - bodyOffset));
+                    if (alreadyInBuf > 0) {
+                        Buffer.BlockCopy(headerBuf, bodyOffset, bodyBytes, 0, alreadyInBuf);
+                    }
+                    int bodyRead = alreadyInBuf;
+                    while (bodyRead < contentLength) {
+                        int n = stream.Read(bodyBytes, bodyRead, contentLength - bodyRead);
+                        if (n <= 0) break;
+                        bodyRead += n;
+                    }
+                    if (bodyRead < contentLength) {
+                        WriteJsonResponse(stream, 400, "{\"ok\":false,\"error\":\"请求体读取不完整\"}");
+                        return;
+                    }
+
+                    string bodyJson = Encoding.UTF8.GetString(bodyBytes);
+                    Dictionary<string, object> parsedPayload;
+                    try {
+                        parsedPayload = hostStore.Json.Deserialize<Dictionary<string, object>>(bodyJson);
+                    } catch {
+                        WriteJsonResponse(stream, 400, "{\"ok\":false,\"code\":\"INVALID_JSON\",\"error\":\"请求体不是合法的 JSON\"}");
+                        return;
+                    }
+                    if (parsedPayload == null) {
+                        WriteJsonResponse(stream, 400, "{\"ok\":false,\"code\":\"INVALID_JSON\",\"error\":\"空 JSON 对象\"}");
+                        return;
+                    }
+
+                    string html = parsedPayload.ContainsKey("html") && parsedPayload["html"] != null ? Convert.ToString(parsedPayload["html"]).Trim() : "";
+                    string text = parsedPayload.ContainsKey("text") && parsedPayload["text"] != null ? Convert.ToString(parsedPayload["text"]).Trim() : "";
+                    if (String.IsNullOrEmpty(html) && String.IsNullOrEmpty(text)) {
+                        WriteJsonResponse(stream, 400, "{\"ok\":false,\"code\":\"EMPTY_CONTENT\",\"error\":\"未检测到网页 HTML 或选中文本\"}");
+                        return;
+                    }
+
+                    string clipId = Guid.NewGuid().ToString("N");
+                    var queuedItem = new Dictionary<string, object> {
+                        { "clipId", clipId },
+                        { "receivedAt", DateTime.UtcNow.ToString("o") },
+                        { "title", parsedPayload.ContainsKey("title") && parsedPayload["title"] != null ? Convert.ToString(parsedPayload["title"]) : "" },
+                        { "url", parsedPayload.ContainsKey("url") && parsedPayload["url"] != null ? Convert.ToString(parsedPayload["url"]) : "" },
+                        { "html", html },
+                        { "text", text },
+                        { "selectionOnly", parsedPayload.ContainsKey("selectionOnly") && Convert.ToBoolean(parsedPayload["selectionOnly"]) },
+                        { "autoKiwiSummary", !parsedPayload.ContainsKey("autoKiwiSummary") || Convert.ToBoolean(parsedPayload["autoKiwiSummary"]) }
+                    };
+
+                    int queueDepth;
+                    lock (syncRoot) {
+                        if (pendingQueue.Count >= 64) pendingQueue.RemoveAt(0);
+                        pendingQueue.Add(queuedItem);
+                        totalReceivedCount++;
+                        queueDepth = pendingQueue.Count;
+                    }
+
+                    var handler = ClipReceived;
+                    if (handler != null) {
+                        try { handler(queuedItem); } catch { }
+                    }
+
+                    string okResp = hostStore.Json.Serialize(new Dictionary<string, object> {
+                        { "ok", true },
+                        { "clipId", clipId },
+                        { "queuedCount", queueDepth },
+                        { "rawRelativePath", "raw/pending-cleanroom-ingest" }
+                    });
+                    WriteJsonResponse(stream, 200, okResp);
+                }
+            } catch {
+            } finally {
+                try { client.Close(); } catch { }
+            }
+        }
+
+        private static int FindDoubleCrlf(byte[] buf, int length) {
+            for (int i = 0; i <= length - 4; i++) {
+                if (buf[i] == 13 && buf[i + 1] == 10 && buf[i + 2] == 13 && buf[i + 3] == 10) {
+                    return i;
+                }
+            }
+            return -1;
+        }
+
+        private static void WriteCorsPreflight(NetworkStream stream) {
+            string resp =
+                "HTTP/1.1 204 No Content\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                "Access-Control-Allow-Methods: POST, GET, OPTIONS\r\n" +
+                "Access-Control-Allow-Headers: Content-Type, Authorization, X-Inkloom-Clip-Token\r\n" +
+                "Access-Control-Allow-Private-Network: true\r\n" +
+                "Access-Control-Max-Age: 600\r\n" +
+                "Connection: close\r\n\r\n";
+            byte[] bytes = Encoding.ASCII.GetBytes(resp);
+            stream.Write(bytes, 0, bytes.Length);
+            stream.Flush();
+        }
+
+        private static void WriteJsonResponse(NetworkStream stream, int statusCode, string jsonBody) {
+            string reason = statusCode == 200 ? "OK"
+                : statusCode == 400 ? "Bad Request"
+                : statusCode == 401 ? "Unauthorized"
+                : statusCode == 403 ? "Forbidden"
+                : statusCode == 404 ? "Not Found"
+                : statusCode == 413 ? "Payload Too Large"
+                : "Error";
+            byte[] bodyBytes = Encoding.UTF8.GetBytes(jsonBody ?? "{}");
+            string head =
+                "HTTP/1.1 " + statusCode + " " + reason + "\r\n" +
+                "Content-Type: application/json; charset=utf-8\r\n" +
+                "Content-Length: " + bodyBytes.Length + "\r\n" +
+                "Access-Control-Allow-Origin: *\r\n" +
+                "Access-Control-Allow-Headers: Content-Type, Authorization, X-Inkloom-Clip-Token\r\n" +
+                "Access-Control-Allow-Private-Network: true\r\n" +
+                "Cache-Control: no-store\r\n" +
+                "Connection: close\r\n\r\n";
+            byte[] headBytes = Encoding.ASCII.GetBytes(head);
+            stream.Write(headBytes, 0, headBytes.Length);
+            stream.Write(bodyBytes, 0, bodyBytes.Length);
+            stream.Flush();
+        }
+
+        public void Dispose() {
+            Stop();
+        }
+    }
+
+    /* ============================================================================
+     * ITER-15 (v6.3.0 · SYNC-E2EE): Zero-Knowledge Encrypted CAS Repository Store
+     * Stores only blinded FastCDC ciphertext chunks (cdc-*) and AES-256-GCM encrypted
+     * manifests on disk (.inkloom-e2ee-cas/) or pushes/pulls via WebDAV / S3 SigV4 /
+     * Inkloom Relay HTTP endpoints. Rejects any plaintext note leakage at the boundary.
+     * ========================================================================== */
+    public sealed class ZeroKnowledgeCasStore {
+        private readonly FileStore hostStore;
+        private readonly object syncRoot = new object();
+
+        public ZeroKnowledgeCasStore(FileStore store) {
+            hostStore = store;
+        }
+
+        private string CasRootPath {
+            get { return Path.Combine(hostStore.DataDirectory, "e2ee-cas-repo"); }
+        }
+
+        private static string SanitizeChannel(string channel) {
+            string raw = (channel ?? "default").Trim();
+            var sb = new StringBuilder();
+            foreach (char c in raw) {
+                if ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_') {
+                    sb.Append(c);
+                }
+            }
+            return sb.Length > 0 ? sb.ToString() : "default";
+        }
+
+        private static string ComputeSha256Hex(string text) {
+            using (var sha = SHA256.Create()) {
+                byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(text ?? ""));
+                return BitConverter.ToString(hash).Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        public object GetStatus(string channel = "default", string protocol = "local-cas", string endpoint = "") {
+            lock (syncRoot) {
+                string cleanChannel = SanitizeChannel(channel);
+                string chanDir = Path.Combine(CasRootPath, cleanChannel);
+                string chunksDir = Path.Combine(chanDir, "chunks");
+                string manifestPath = Path.Combine(chanDir, "manifest.e2ee.json");
+
+                int chunkFileCount = Directory.Exists(chunksDir)
+                    ? Directory.GetFiles(chunksDir, "cdc-*.json").Length
+                    : 0;
+                bool hasManifest = File.Exists(manifestPath);
+                string manifestSha256 = "";
+                string updatedAt = "";
+                long totalCipherBytes = 0;
+
+                if (Directory.Exists(chunksDir)) {
+                    foreach (string f in Directory.GetFiles(chunksDir, "cdc-*.json")) {
+                        try { totalCipherBytes += new FileInfo(f).Length; } catch { }
+                    }
+                }
+                if (hasManifest) {
+                    try {
+                        string rawJson = File.ReadAllText(manifestPath, Encoding.UTF8);
+                        var meta = hostStore.Json.Deserialize<Dictionary<string, object>>(rawJson);
+                        if (meta != null) {
+                            if (meta.ContainsKey("manifestSha256") && meta["manifestSha256"] != null) {
+                                manifestSha256 = Convert.ToString(meta["manifestSha256"]);
+                            }
+                            if (meta.ContainsKey("updatedAt") && meta["updatedAt"] != null) {
+                                updatedAt = Convert.ToString(meta["updatedAt"]);
+                            }
+                        }
+                    } catch { }
+                }
+
+                return new {
+                    ok = true,
+                    channel = cleanChannel,
+                    protocol = String.IsNullOrWhiteSpace(protocol) ? "local-cas" : protocol.Trim(),
+                    endpoint = endpoint ?? "",
+                    casPath = chanDir,
+                    hasManifest = hasManifest,
+                    manifestSha256 = manifestSha256,
+                    storedChunkCount = chunkFileCount,
+                    totalCipherBytes = totalCipherBytes,
+                    updatedAt = updatedAt
+                };
+            }
+        }
+
+        public object PushBundle(string bundleJson, string channel = "default", string protocol = "local-cas", string endpoint = "", Dictionary<string, string> customHeaders = null) {
+            if (String.IsNullOrWhiteSpace(bundleJson)) {
+                throw new IOException("SYNC-E2EE 同步包 JSON 不能为空。");
+            }
+            var parsed = hostStore.Json.Deserialize<Dictionary<string, object>>(bundleJson);
+            if (parsed == null || !parsed.ContainsKey("encryptedManifest") || !parsed.ContainsKey("salt")) {
+                throw new IOException("SYNC-E2EE 同步包缺少 encryptedManifest 或 salt 字段。");
+            }
+            // Zero-knowledge boundary gate: reject if plaintext "notes" array or "plainSource" is leaked in bundle
+            if (parsed.ContainsKey("notes") || parsed.ContainsKey("plainNotes") || parsed.ContainsKey("decryptedManifest")) {
+                throw new IOException("零知识边界阻断：禁止向 E2EE 远端密文仓上传任何明文笔记列表。");
+            }
+
+            lock (syncRoot) {
+                string cleanChannel = SanitizeChannel(channel);
+                string chanDir = Path.Combine(CasRootPath, cleanChannel);
+                string chunksDir = Path.Combine(chanDir, "chunks");
+                Directory.CreateDirectory(chunksDir);
+
+                int newlyWrittenChunks = 0;
+                int deduplicatedChunks = 0;
+
+                if (parsed.ContainsKey("cdcChunks") && parsed["cdcChunks"] is Dictionary<string, object>) {
+                    var cdcChunks = (Dictionary<string, object>)parsed["cdcChunks"];
+                    foreach (var kv in cdcChunks) {
+                        string chunkId = kv.Key ?? "";
+                        if (!chunkId.StartsWith("cdc-", StringComparison.Ordinal) || chunkId.Contains("..") || chunkId.Contains("/") || chunkId.Contains("\\")) {
+                            throw new IOException("非法 FastCDC 盲化块标识：" + chunkId);
+                        }
+                        var chunkObj = kv.Value as Dictionary<string, object>;
+                        if (chunkObj == null || !chunkObj.ContainsKey("ct") || !chunkObj.ContainsKey("iv")) {
+                            throw new IOException("FastCDC 密文块缺少 ct 或 iv：" + chunkId);
+                        }
+                        string ct = Convert.ToString(chunkObj["ct"] ?? "");
+                        string expectedSha = chunkObj.ContainsKey("cipherSha256") ? Convert.ToString(chunkObj["cipherSha256"] ?? "") : "";
+                        string actualSha = ComputeSha256Hex(ct);
+                        if (!String.IsNullOrEmpty(expectedSha) && !String.Equals(actualSha, expectedSha, StringComparison.OrdinalIgnoreCase)) {
+                            throw new IOException("FastCDC 密文块传输 SHA-256 校验不一致：" + chunkId);
+                        }
+
+                        string chunkPath = Path.Combine(chunksDir, chunkId + ".json");
+                        if (File.Exists(chunkPath)) {
+                            deduplicatedChunks++;
+                        } else {
+                            string singleChunkJson = hostStore.Json.Serialize(chunkObj);
+                            FileStore.AtomicWrite(chunkPath, Encoding.UTF8.GetBytes(singleChunkJson), true);
+                            newlyWrittenChunks++;
+                        }
+                    }
+                }
+
+                parsed["updatedAt"] = DateTime.UtcNow.ToString("o");
+                string manifestPath = Path.Combine(chanDir, "manifest.e2ee.json");
+                string finalJson = hostStore.Json.Serialize(parsed);
+                FileStore.AtomicWrite(manifestPath, Encoding.UTF8.GetBytes(finalJson), true);
+
+                bool remoteHttpDelivered = false;
+                int remoteHttpStatus = 0;
+                if (!String.IsNullOrWhiteSpace(endpoint) &&
+                    (endpoint.StartsWith("http://", StringComparison.OrdinalIgnoreCase) || endpoint.StartsWith("https://", StringComparison.OrdinalIgnoreCase))) {
+                    try {
+                        var req = (HttpWebRequest)WebRequest.Create(endpoint);
+                        req.Method = "PUT";
+                        req.Timeout = 4000;
+                        req.ReadWriteTimeout = 4000;
+                        req.ContentType = "application/octet-stream";
+                        if (customHeaders != null) {
+                            foreach (var h in customHeaders) {
+                                if (String.Equals(h.Key, "Host", StringComparison.OrdinalIgnoreCase) ||
+                                    String.Equals(h.Key, "Content-Type", StringComparison.OrdinalIgnoreCase) ||
+                                    String.Equals(h.Key, "Content-Length", StringComparison.OrdinalIgnoreCase)) continue;
+                                req.Headers[h.Key] = h.Value;
+                            }
+                        }
+                        byte[] payloadBytes = Encoding.UTF8.GetBytes(finalJson);
+                        req.ContentLength = payloadBytes.Length;
+                        using (var reqStream = req.GetRequestStream()) {
+                            reqStream.Write(payloadBytes, 0, payloadBytes.Length);
+                        }
+                        using (var resp = (HttpWebResponse)req.GetResponse()) {
+                            remoteHttpStatus = (int)resp.StatusCode;
+                            remoteHttpDelivered = remoteHttpStatus >= 200 && remoteHttpStatus < 300;
+                        }
+                    } catch {
+                        remoteHttpDelivered = false;
+                    }
+                }
+
+                return new {
+                    ok = true,
+                    channel = cleanChannel,
+                    protocol = String.IsNullOrWhiteSpace(protocol) ? "local-cas" : protocol.Trim(),
+                    casPath = chanDir,
+                    newlyWrittenChunks = newlyWrittenChunks,
+                    deduplicatedChunks = deduplicatedChunks,
+                    totalStoredChunks = Directory.GetFiles(chunksDir, "cdc-*.json").Length,
+                    manifestSha256 = parsed.ContainsKey("manifestSha256") ? Convert.ToString(parsed["manifestSha256"]) : "",
+                    remoteHttpDelivered = remoteHttpDelivered,
+                    remoteHttpStatus = remoteHttpStatus
+                };
+            }
+        }
+
+        public object PullBundle(string channel = "default") {
+            lock (syncRoot) {
+                string cleanChannel = SanitizeChannel(channel);
+                string chanDir = Path.Combine(CasRootPath, cleanChannel);
+                string chunksDir = Path.Combine(chanDir, "chunks");
+                string manifestPath = Path.Combine(chanDir, "manifest.e2ee.json");
+                if (!File.Exists(manifestPath)) {
+                    return new {
+                        ok = false,
+                        exists = false,
+                        channel = cleanChannel,
+                        bundle = (object)null
+                    };
+                }
+                string rawManifest = File.ReadAllText(manifestPath, Encoding.UTF8);
+                var bundleObj = hostStore.Json.Deserialize<Dictionary<string, object>>(rawManifest);
+                var rehydratedChunks = new Dictionary<string, object>(StringComparer.Ordinal);
+                if (Directory.Exists(chunksDir)) {
+                    foreach (string chunkFile in Directory.GetFiles(chunksDir, "cdc-*.json")) {
+                        string cid = Path.GetFileNameWithoutExtension(chunkFile);
+                        try {
+                            rehydratedChunks[cid] = hostStore.Json.DeserializeObject(File.ReadAllText(chunkFile, Encoding.UTF8));
+                        } catch { }
+                    }
+                }
+                if (rehydratedChunks.Count > 0) {
+                    bundleObj["cdcChunks"] = rehydratedChunks;
+                }
+                return new {
+                    ok = true,
+                    exists = true,
+                    channel = cleanChannel,
+                    storedChunkCount = rehydratedChunks.Count,
+                    bundle = bundleObj
+                };
+            }
+        }
+
+        public object ExportCompanionPwaBundle(Dictionary<string, object> filesMap, Dictionary<string, object> statsObj = null) {
+            if (filesMap == null || !filesMap.ContainsKey("index.html") || !filesMap.ContainsKey("manifest.webmanifest") || !filesMap.ContainsKey("sw.js")) {
+                throw new IOException("随行伴侣 PWA 导出包缺少核心文件（index.html / manifest.webmanifest / sw.js）。");
+            }
+            lock (syncRoot) {
+                string pwaDir = Path.Combine(hostStore.DataDirectory, "companion-pwa");
+                Directory.CreateDirectory(pwaDir);
+                int writtenFiles = 0;
+                long totalBytes = 0;
+                foreach (var kv in filesMap) {
+                    string relName = (kv.Key ?? "").Trim();
+                    if (String.IsNullOrEmpty(relName) || relName.Contains("..") || relName.Contains("/") || relName.Contains("\\") || relName.Contains(":")) {
+                        throw new IOException("非法随行伴侣 PWA 文件名：" + relName);
+                    }
+                    string content = Convert.ToString(kv.Value ?? "");
+                    if (content.IndexOf("privacy: confidential", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        content.IndexOf("privacy: private", StringComparison.OrdinalIgnoreCase) >= 0) {
+                        throw new IOException("PRIV-001 隐私门禁阻断：禁止将 private / confidential 机密笔记导出至移动端随行伴侣 PWA。");
+                    }
+                    byte[] rawBytes = Encoding.UTF8.GetBytes(content);
+                    string targetPath = Path.Combine(pwaDir, relName);
+                    FileStore.AtomicWrite(targetPath, rawBytes, true);
+                    writtenFiles++;
+                    totalBytes += rawBytes.LongLength;
+                }
+                string metaPath = Path.Combine(pwaDir, "companion-meta.json");
+                var meta = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) {
+                    { "schema", "inkloom.companion-pwa-bundle/v1" },
+                    { "exportedAt", DateTime.UtcNow.ToString("o") },
+                    { "writtenFiles", writtenFiles },
+                    { "totalBytes", totalBytes },
+                    { "stats", statsObj ?? new Dictionary<string, object>() }
+                };
+                FileStore.AtomicWrite(metaPath, Encoding.UTF8.GetBytes(hostStore.Json.Serialize(meta)), true);
+                return new {
+                    ok = true,
+                    pwaDirectory = pwaDir,
+                    indexHtmlPath = Path.Combine(pwaDir, "index.html"),
+                    writtenFiles = writtenFiles,
+                    totalBytes = totalBytes,
+                    exportedAt = meta["exportedAt"]
+                };
+            }
+        }
+
+        public object GetCompanionPwaStatus() {
+            lock (syncRoot) {
+                string pwaDir = Path.Combine(hostStore.DataDirectory, "companion-pwa");
+                string indexPath = Path.Combine(pwaDir, "index.html");
+                string metaPath = Path.Combine(pwaDir, "companion-meta.json");
+                bool exists = File.Exists(indexPath) && File.Exists(Path.Combine(pwaDir, "sw.js"));
+                object meta = null;
+                if (File.Exists(metaPath)) {
+                    try { meta = hostStore.Json.DeserializeObject(File.ReadAllText(metaPath, Encoding.UTF8)); } catch { }
+                }
+                return new {
+                    ok = true,
+                    exists = exists,
+                    pwaDirectory = pwaDir,
+                    indexHtmlPath = indexPath,
+                    meta = meta
+                };
+            }
+        }
+
+        public object ExportPublishGardenBundle(Dictionary<string, object> filesMap, Dictionary<string, object> statsObj = null) {
+            if (filesMap == null || !filesMap.ContainsKey("index.html") || !filesMap.ContainsKey("search-index.json") || !filesMap.ContainsKey("garden-manifest.json")) {
+                throw new IOException("数字花园导出包缺少核心文件（index.html / search-index.json / garden-manifest.json）。");
+            }
+            lock (syncRoot) {
+                string gardenDir = Path.Combine(hostStore.DataDirectory, "publish-garden");
+                string notesDir = Path.Combine(gardenDir, "notes");
+                Directory.CreateDirectory(gardenDir);
+                Directory.CreateDirectory(notesDir);
+
+                var validTopLevel = new HashSet<string>(StringComparer.OrdinalIgnoreCase) {
+                    "index.html",
+                    "hover-cards.json",
+                    "search-index.json",
+                    "garden-manifest.json",
+                    ".nojekyll"
+                };
+
+                int writtenFiles = 0;
+                long totalBytes = 0;
+                foreach (var kv in filesMap) {
+                    string relName = (kv.Key ?? "").Trim().Replace('\\', '/').TrimStart('/');
+                    if (String.IsNullOrEmpty(relName) || relName.Contains("..") || relName.Contains(":")) {
+                        throw new IOException("非法数字花园相对路径：" + relName);
+                    }
+                    bool isNotePage = relName.StartsWith("notes/", StringComparison.OrdinalIgnoreCase) &&
+                                      relName.EndsWith(".html", StringComparison.OrdinalIgnoreCase) &&
+                                      relName.IndexOf('/', 6) < 0;
+                    if (!validTopLevel.Contains(relName) && !isNotePage) {
+                        throw new IOException("非法数字花园导出文件路径：" + relName);
+                    }
+                    string content = Convert.ToString(kv.Value ?? "");
+                    if (content.IndexOf("privacy: confidential", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                        content.IndexOf("privacy: private", StringComparison.OrdinalIgnoreCase) >= 0) {
+                        throw new IOException("PRIV-001 隐私门禁阻断：禁止将 private / confidential 机密笔记导出至公开静态数字花园。");
+                    }
+                    byte[] rawBytes = Encoding.UTF8.GetBytes(content);
+                    string targetPath = Path.Combine(gardenDir, relName.Replace('/', Path.DirectorySeparatorChar));
+                    Directory.CreateDirectory(Path.GetDirectoryName(targetPath));
+                    FileStore.AtomicWrite(targetPath, rawBytes, true);
+                    writtenFiles++;
+                    totalBytes += rawBytes.LongLength;
+                }
+                string metaPath = Path.Combine(gardenDir, "garden-meta.json");
+                var meta = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) {
+                    { "schema", "inkloom.publish-garden-bundle/v1" },
+                    { "exportedAt", DateTime.UtcNow.ToString("o") },
+                    { "writtenFiles", writtenFiles },
+                    { "totalBytes", totalBytes },
+                    { "stats", statsObj ?? new Dictionary<string, object>() }
+                };
+                FileStore.AtomicWrite(metaPath, Encoding.UTF8.GetBytes(hostStore.Json.Serialize(meta)), true);
+                return new {
+                    ok = true,
+                    gardenDirectory = gardenDir,
+                    indexHtmlPath = Path.Combine(gardenDir, "index.html"),
+                    writtenFiles = writtenFiles,
+                    totalBytes = totalBytes,
+                    exportedAt = meta["exportedAt"]
+                };
+            }
+        }
+
+        public object GetPublishGardenStatus() {
+            lock (syncRoot) {
+                string gardenDir = Path.Combine(hostStore.DataDirectory, "publish-garden");
+                string indexPath = Path.Combine(gardenDir, "index.html");
+                string manifestPath = Path.Combine(gardenDir, "garden-manifest.json");
+                string metaPath = Path.Combine(gardenDir, "garden-meta.json");
+                bool exists = File.Exists(indexPath) && File.Exists(manifestPath);
+                object meta = null;
+                object manifest = null;
+                if (File.Exists(metaPath)) {
+                    try { meta = hostStore.Json.DeserializeObject(File.ReadAllText(metaPath, Encoding.UTF8)); } catch { }
+                }
+                if (File.Exists(manifestPath)) {
+                    try { manifest = hostStore.Json.DeserializeObject(File.ReadAllText(manifestPath, Encoding.UTF8)); } catch { }
+                }
+                return new {
+                    ok = true,
+                    exists = exists,
+                    gardenDirectory = gardenDir,
+                    indexHtmlPath = indexPath,
+                    meta = meta,
+                    manifest = manifest
+                };
+            }
+        }
+
+        public object CleanPublishGardenBundle() {
+            lock (syncRoot) {
+                string gardenDir = Path.Combine(hostStore.DataDirectory, "publish-garden");
+                int removedFiles = 0;
+                if (Directory.Exists(gardenDir)) {
+                    removedFiles = Directory.GetFiles(gardenDir, "*", SearchOption.AllDirectories).Length;
+                    Directory.Delete(gardenDir, true);
+                }
+                return new {
+                    ok = true,
+                    cleaned = true,
+                    removedFiles = removedFiles,
+                    gardenDirectory = gardenDir
+                };
+            }
+        }
+
+        public object ExportTeamCanonBundle(string bundleJson, Dictionary<string, object> statsObj = null) {
+            if (String.IsNullOrWhiteSpace(bundleJson) || bundleJson.IndexOf("\"inkloom.team-canon/v1\"", StringComparison.Ordinal) < 0) {
+                throw new IOException("非法的团队签名知识母库清单（必须包含 schema: inkloom.team-canon/v1）。");
+            }
+            if (bundleJson.IndexOf("\"readOnly\":true", StringComparison.OrdinalIgnoreCase) < 0 &&
+                bundleJson.IndexOf("\"readOnly\": true", StringComparison.OrdinalIgnoreCase) < 0) {
+                throw new IOException("团队签名知识母库必须强制声明 readOnly: true。");
+            }
+            if (bundleJson.IndexOf("privacy: confidential", StringComparison.OrdinalIgnoreCase) >= 0 ||
+                bundleJson.IndexOf("privacy: private", StringComparison.OrdinalIgnoreCase) >= 0) {
+                throw new IOException("PRIV-001 隐私门禁阻断：禁止将 private / confidential 机密笔记打包进团队签名知识母库。");
+            }
+            lock (syncRoot) {
+                string canonDir = Path.Combine(hostStore.DataDirectory, "team-canon");
+                Directory.CreateDirectory(canonDir);
+                string bundlePath = Path.Combine(canonDir, "canon-bundle.json");
+                byte[] rawBytes = Encoding.UTF8.GetBytes(bundleJson);
+                string sha256Hex = FileStore.TextHash(bundleJson);
+                FileStore.AtomicWrite(bundlePath, rawBytes, true);
+
+                string metaPath = Path.Combine(canonDir, "canon-meta.json");
+                var meta = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase) {
+                    { "schema", "inkloom.team-canon/v1" },
+                    { "mounted", true },
+                    { "readOnly", true },
+                    { "bundleSha256", sha256Hex },
+                    { "totalBytes", rawBytes.LongLength },
+                    { "exportedAt", DateTime.UtcNow.ToString("o") },
+                    { "stats", statsObj ?? new Dictionary<string, object>() }
+                };
+                FileStore.AtomicWrite(metaPath, Encoding.UTF8.GetBytes(hostStore.Json.Serialize(meta)), true);
+
+                return new {
+                    ok = true,
+                    mounted = true,
+                    readOnly = true,
+                    canonDirectory = canonDir,
+                    bundlePath = bundlePath,
+                    bundleSha256 = sha256Hex,
+                    totalBytes = rawBytes.LongLength,
+                    exportedAt = meta["exportedAt"]
+                };
+            }
+        }
+
+        public object GetTeamCanonStatus() {
+            lock (syncRoot) {
+                string canonDir = Path.Combine(hostStore.DataDirectory, "team-canon");
+                string bundlePath = Path.Combine(canonDir, "canon-bundle.json");
+                string metaPath = Path.Combine(canonDir, "canon-meta.json");
+                bool exists = File.Exists(bundlePath);
+                object meta = null;
+                object bundle = null;
+                if (File.Exists(metaPath)) {
+                    try { meta = hostStore.Json.DeserializeObject(File.ReadAllText(metaPath, Encoding.UTF8)); } catch { }
+                }
+                if (exists) {
+                    try { bundle = hostStore.Json.DeserializeObject(File.ReadAllText(bundlePath, Encoding.UTF8)); } catch { }
+                }
+                return new {
+                    ok = true,
+                    mounted = exists,
+                    readOnly = true,
+                    canonDirectory = canonDir,
+                    bundlePath = bundlePath,
+                    meta = meta,
+                    bundle = bundle
+                };
+            }
+        }
+
+        public object UnmountTeamCanonBundle() {
+            lock (syncRoot) {
+                string canonDir = Path.Combine(hostStore.DataDirectory, "team-canon");
+                int removedFiles = 0;
+                if (Directory.Exists(canonDir)) {
+                    removedFiles = Directory.GetFiles(canonDir, "*", SearchOption.AllDirectories).Length;
+                    Directory.Delete(canonDir, true);
+                }
+                return new {
+                    ok = true,
+                    unmounted = true,
+                    removedFiles = removedFiles,
+                    canonDirectory = canonDir
                 };
             }
         }

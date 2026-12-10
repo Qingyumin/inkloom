@@ -2,6 +2,12 @@ import { createStarterVaultNotes } from './sample-vault.js';
 import { planVaultRename, planVaultMove, planVaultFolderMove, localDate } from '../../core/vault-graph.mjs';
 import { createStarterRawFiles, computeSimpleSha256Hex } from '../../core/raw-document-ingestor.mjs';
 import { validateSecondaryWindowSpec } from '../../core/multi-window-docking.mjs';
+import { consumeAiStreamResponse } from '../../core/ai-assistant.mjs';
+import {
+  DEFAULT_CLIPPER_GATEWAY_PORT,
+  generateClipperGatewayToken,
+  validateLoopbackClipRequest,
+} from '../../core/ingest-clipper-gateway.mjs';
 
 const pending = new Map();
 const assets = new Map();
@@ -34,9 +40,74 @@ function describeBrowserWindows() {
 
 const browserVaultKey = 'inkloom.vault.notes.v1';
 const browserRawKey = 'inkloom.vault.raw.v1';
+const browserAssetsKey = 'inkloom.vault.assets.v1';
 let browserVault = null;
 let browserRawFiles = null;
+let browserVaultAssets = null;
 let browserAiSecret = '';
+const browserAiStreams = new Map();
+const browserClipperTokenKey = 'inkloom.clipper.token.v1';
+const browserClipperGateway = {
+  running: false,
+  port: DEFAULT_CLIPPER_GATEWAY_PORT,
+  token: '',
+  queue: [],
+  totalReceivedCount: 0,
+};
+
+function ensureBrowserClipperToken(rotate = false) {
+  if (!rotate && browserClipperGateway.token) return browserClipperGateway.token;
+  if (!rotate) {
+    try {
+      const saved = localStorage.getItem(browserClipperTokenKey);
+      if (saved && saved.startsWith('ikl_clip_') && saved.length >= 32) {
+        browserClipperGateway.token = saved;
+        return saved;
+      }
+    } catch {}
+  }
+  const rnd = new Uint8Array(24);
+  crypto.getRandomValues(rnd);
+  const nextToken = generateClipperGatewayToken(rnd);
+  browserClipperGateway.token = nextToken;
+  try { localStorage.setItem(browserClipperTokenKey, nextToken); } catch {}
+  return nextToken;
+}
+
+function describeBrowserClipperStatus() {
+  const token = ensureBrowserClipperToken(false);
+  const port = browserClipperGateway.port || DEFAULT_CLIPPER_GATEWAY_PORT;
+  return {
+    running: browserClipperGateway.running,
+    bindAddress: '127.0.0.1',
+    port,
+    endpoint: `http://127.0.0.1:${port}/api/v1/clip`,
+    healthEndpoint: `http://127.0.0.1:${port}/api/v1/health`,
+    token,
+    maskedToken: `${token.slice(0, 12)}••••${token.slice(-4)}`,
+    queuedCount: browserClipperGateway.queue.length,
+    totalReceivedCount: browserClipperGateway.totalReceivedCount,
+  };
+}
+
+function ensureBrowserVaultAssets() {
+  try {
+    const parsed = JSON.parse(localStorage.getItem(browserAssetsKey) || 'null');
+    if (Array.isArray(parsed)) {
+      browserVaultAssets = parsed;
+      return browserVaultAssets;
+    }
+  } catch {}
+  if (browserVaultAssets) return browserVaultAssets;
+  browserVaultAssets = [];
+  localStorage.setItem(browserAssetsKey, JSON.stringify(browserVaultAssets));
+  return browserVaultAssets;
+}
+
+function saveBrowserVaultAssets(next) {
+  localStorage.setItem(browserAssetsKey, JSON.stringify(next));
+  browserVaultAssets = next;
+}
 
 function ensureBrowserRawFiles() {
   if (browserRawFiles) return browserRawFiles;
@@ -47,13 +118,16 @@ function ensureBrowserRawFiles() {
     browserRawFiles = cached;
     return browserRawFiles;
   }
-  browserRawFiles = createStarterRawFiles('2026-10-21').map(item => ({
-    ...item,
-    id: 'raw:' + item.relativePath,
-    path: 'vault://' + item.relativePath,
-    sizeBytes: (item.source || '').length,
-    sha256: computeSimpleSha256Hex(item.source || ''),
-  }));
+  browserRawFiles = createStarterRawFiles('2026-10-21').map(item => {
+    const rawBytes = new TextEncoder().encode(item.source || '');
+    return {
+      ...item,
+      id: 'raw:' + item.relativePath,
+      path: 'vault://' + item.relativePath,
+      sizeBytes: rawBytes.byteLength,
+      sha256: computeSimpleSha256Hex(rawBytes),
+    };
+  });
   localStorage.setItem(browserRawKey, JSON.stringify(browserRawFiles));
   return browserRawFiles;
 }
@@ -488,6 +562,140 @@ async function browserCall(command, args) {
     return { rawFiles: ensureBrowserRawFiles() };
   }
 
+  if (command === 'scanVaultAssets') {
+    const list = ensureBrowserVaultAssets().map(({ name, relativePath, sizeBytes, ext }) => ({
+      name,
+      relativePath,
+      sizeBytes,
+      ext,
+    }));
+    return { assets: list };
+  }
+
+  if (command === 'readVaultAsset') {
+    const normRel = String(args.relativePath || '').replaceAll('\\', '/').replace(/^\/+/, '').trim();
+    if (!normRel || normRel.includes('..') || normRel.includes(':')) {
+      throw new Error('非法的本地资源相对路径：' + normRel);
+    }
+    const extMatch = /(\.[a-z0-9]+)$/i.exec(normRel);
+    const ext = extMatch ? extMatch[1].toLowerCase() : '';
+    if (!/^\.(?:png|jpe?g|webp|gif|bmp|svg|pdf|zip|csv|tsv|xlsx|docx|pptx|mp3|wav|ogg|m4a|flac|opus|webm|mp4)$/.test(ext)) {
+      throw new Error('不支持的资源文件扩展名：' + ext);
+    }
+    const list = ensureBrowserVaultAssets();
+    const record = list.find(item => item.relativePath.toLowerCase() === normRel.toLowerCase());
+    if (!record || !record.base64Data) {
+      throw new Error('找不到本地资源文件：' + normRel);
+    }
+    const bytes = Uint8Array.from(atob(record.base64Data), ch => ch.charCodeAt(0));
+    const mimeMap = {
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.webp': 'image/webp',
+      '.gif': 'image/gif',
+      '.bmp': 'image/bmp',
+      '.svg': 'image/svg+xml',
+      '.mp3': 'audio/mpeg',
+      '.wav': 'audio/wav',
+      '.ogg': 'audio/ogg',
+      '.m4a': 'audio/mp4',
+      '.flac': 'audio/flac',
+      '.opus': 'audio/opus',
+      '.webm': 'audio/webm',
+      '.mp4': 'video/mp4',
+      '.pdf': 'application/pdf',
+    };
+    return {
+      name: record.name || normRel.split('/').pop() || normRel,
+      relativePath: record.relativePath,
+      sizeBytes: bytes.length,
+      ext,
+      mimeType: record.mimeType || mimeMap[ext] || 'application/octet-stream',
+      sha256: computeSimpleSha256Hex(bytes),
+      base64Data: record.base64Data,
+    };
+  }
+
+  if (command === 'saveVaultAsset') {
+    const normRel = String(args.relativePath || '').replaceAll('\\', '/').replace(/^\/+/, '').trim();
+    if (!normRel || normRel.includes('..') || normRel.includes(':') || !/^(?:assets|attachments)\//i.test(normRel)) {
+      throw new Error('本地资源路径必须位于 assets/ 或 attachments/ 目录下');
+    }
+    const extMatch = /(\.[a-z0-9]+)$/i.exec(normRel);
+    const ext = extMatch ? extMatch[1].toLowerCase() : '';
+    if (!/^\.(?:png|jpe?g|webp|gif|bmp|svg|pdf|zip|csv|tsv|xlsx|docx|pptx|mp3|wav|ogg|m4a|flac|opus|webm|mp4)$/.test(ext)) {
+      throw new Error('不支持的资源文件扩展名：' + ext);
+    }
+    const cleanB64 = String(args.base64Data || '').trim();
+    const bytes = Uint8Array.from(atob(cleanB64), ch => ch.charCodeAt(0));
+    if (!bytes.length || bytes.length > 25 * 1024 * 1024) {
+      throw new Error('单个资源文件大小必须在 1 B 至 25 MiB 之间');
+    }
+    const sha256 = computeSimpleSha256Hex(bytes);
+    const list = ensureBrowserVaultAssets();
+    const existing = list.find(item => item.relativePath.toLowerCase() === normRel.toLowerCase());
+    if (existing && existing.base64Data !== cleanB64) {
+      throw new Error('同名资源已存在且内容不同，未覆盖：' + normRel);
+    }
+    const defaultMime = ext === '.svg'
+      ? 'image/svg+xml'
+      : /^\.(?:mp3|wav|ogg|m4a|flac|opus|webm)$/.test(ext)
+        ? (ext === '.mp3' ? 'audio/mpeg' : ext === '.m4a' ? 'audio/mp4' : `audio/${ext.slice(1)}`)
+        : `image/${ext.slice(1)}`;
+    const next = existing
+      ? list
+      : [
+          ...list,
+          {
+            name: normRel.split('/').pop() || normRel,
+            relativePath: normRel,
+            sizeBytes: bytes.length,
+            ext,
+            mimeType: args.mimeType || defaultMime,
+            base64Data: cleanB64,
+          },
+        ];
+    saveBrowserVaultAssets(next);
+    return {
+      saved: true,
+      relativePath: normRel,
+      sizeBytes: bytes.length,
+      sha256,
+      assets: next.map(({ name, relativePath, sizeBytes, ext: e }) => ({ name, relativePath, sizeBytes, ext: e })),
+    };
+  }
+
+  if (command === 'deleteVaultAssets') {
+    const targets = new Set(
+      (Array.isArray(args.relativePaths) ? args.relativePaths : [])
+        .map(p => String(p || '').replaceAll('\\', '/').replace(/^\/+/, '').toLowerCase())
+        .filter(Boolean)
+    );
+    for (const rel of targets) {
+      if (rel.includes('..') || rel.includes(':') || rel.startsWith('raw/')) {
+        throw new Error('非法的附件清理路径：' + rel);
+      }
+    }
+    const list = ensureBrowserVaultAssets();
+    let deletedCount = 0;
+    let freedBytes = 0;
+    const remaining = list.filter(item => {
+      if (targets.has(item.relativePath.toLowerCase())) {
+        deletedCount++;
+        freedBytes += Number(item.sizeBytes) || 0;
+        return false;
+      }
+      return true;
+    });
+    saveBrowserVaultAssets(remaining);
+    return {
+      deletedCount,
+      freedBytes,
+      assets: remaining.map(({ name, relativePath, sizeBytes, ext }) => ({ name, relativePath, sizeBytes, ext })),
+    };
+  }
+
   if (command === 'listReadingDocuments') {
     return { rawFiles: ensureBrowserRawFiles().filter(item => /\.(pdf|epub)$/i.test(item.relativePath)).map(({ name, relativePath, sizeBytes }) => ({ name, relativePath, sizeBytes })) };
   }
@@ -525,6 +733,371 @@ async function browserCall(command, args) {
       importedPath: relativePath,
       rawFiles: next,
       vault: { vaultName: vault.vaultName, vaultPath: vault.vaultPath, folders: vault.folders || [], notes: vault.notes },
+    };
+  }
+
+  if (command === 'deleteRawFile') {
+    const cleanRel = String(args.relativePath || '').trim().replaceAll('\\', '/');
+    if (!cleanRel.startsWith('raw/') || cleanRel.includes('..')) {
+      throw new Error('仅允许删除 raw/ 目录下的原件。');
+    }
+    const list = ensureBrowserRawFiles();
+    const next = list.filter(item => item.relativePath.toLowerCase() !== cleanRel.toLowerCase());
+    const deleted = next.length !== list.length;
+    saveBrowserRawFiles(next);
+    return {
+      deleted,
+      relativePath: cleanRel,
+      rawFiles: next,
+      vault: { vaultName: vault.vaultName, vaultPath: vault.vaultPath, folders: vault.folders || [], notes: vault.notes },
+    };
+  }
+
+  if (command === 'clipperGatewayStatus') {
+    return describeBrowserClipperStatus();
+  }
+
+  if (command === 'clipperGatewayStart') {
+    if (args?.rotateToken) ensureBrowserClipperToken(true);
+    else ensureBrowserClipperToken(false);
+    const preferred = Number(args?.port);
+    if (preferred >= 1024 && preferred <= 65535) browserClipperGateway.port = preferred;
+    browserClipperGateway.running = true;
+    return describeBrowserClipperStatus();
+  }
+
+  if (command === 'clipperGatewayStop') {
+    browserClipperGateway.running = false;
+    return describeBrowserClipperStatus();
+  }
+
+  if (command === 'clipperGatewayRotateToken') {
+    ensureBrowserClipperToken(true);
+    return describeBrowserClipperStatus();
+  }
+
+  if (command === 'clipperGatewayDrainQueue') {
+    const items = browserClipperGateway.queue.splice(0, browserClipperGateway.queue.length);
+    return { items, remaining: 0 };
+  }
+
+  if (command === 'clipperGatewaySimulatePost') {
+    if (!browserClipperGateway.running) {
+      return { ok: false, status: 503, code: 'GATEWAY_STOPPED', error: '本地环回剪藏网关尚未启动' };
+    }
+    const expectedToken = ensureBrowserClipperToken(false);
+    const validation = validateLoopbackClipRequest({
+      method: args?.method || 'POST',
+      path: args?.path || '/api/v1/clip',
+      headers: args?.headers || {},
+      bodyText: typeof args?.bodyText === 'string' ? args.bodyText : JSON.stringify(args?.body || {}),
+      expectedToken,
+    });
+    if (!validation.ok) return validation;
+    if (validation.preflight || validation.health) return validation;
+    const clipId = crypto.randomUUID().replaceAll('-', '');
+    const queuedItem = {
+      clipId,
+      receivedAt: new Date().toISOString(),
+      ...validation.payload,
+    };
+    if (browserClipperGateway.queue.length >= 64) browserClipperGateway.queue.shift();
+    browserClipperGateway.queue.push(queuedItem);
+    browserClipperGateway.totalReceivedCount++;
+    setTimeout(() => {
+      window.dispatchEvent(new CustomEvent('inkloom:clipperQueueChanged', {
+        detail: { clipId, title: queuedItem.title },
+      }));
+    }, 0);
+    return {
+      ok: true,
+      status: 200,
+      clipId,
+      queuedCount: browserClipperGateway.queue.length,
+    };
+  }
+
+  if (command === 'e2eeSyncCasStatus') {
+    const channel = String(args?.channel || 'default').replace(/[^a-zA-Z0-9_-]/g, '') || 'default';
+    const protocol = String(args?.protocol || 'local-cas').trim();
+    const endpoint = String(args?.endpoint || '').trim();
+    const rawManifest = localStorage.getItem(`inkloom.e2ee-cas.${channel}.manifest`);
+    const rawChunks = localStorage.getItem(`inkloom.e2ee-cas.${channel}.chunks`);
+    let manifestObj = null;
+    let chunksObj = {};
+    try { manifestObj = rawManifest ? JSON.parse(rawManifest) : null; } catch {}
+    try { chunksObj = rawChunks ? JSON.parse(rawChunks) : {}; } catch {}
+    const chunkKeys = Object.keys(chunksObj || {});
+    let totalCipherBytes = 0;
+    for (const k of chunkKeys) {
+      totalCipherBytes += Number(chunksObj[k]?.cipherBytes || (chunksObj[k]?.ct ? chunksObj[k].ct.length : 0));
+    }
+    return {
+      ok: true,
+      channel,
+      protocol,
+      endpoint,
+      casPath: `browser-cas://${channel}`,
+      hasManifest: Boolean(manifestObj && manifestObj.encryptedManifest),
+      manifestSha256: manifestObj?.manifestSha256 || '',
+      storedChunkCount: chunkKeys.length,
+      totalCipherBytes,
+      updatedAt: manifestObj?.updatedAt || '',
+    };
+  }
+
+  if (command === 'e2eeSyncCasPush') {
+    const channel = String(args?.channel || 'default').replace(/[^a-zA-Z0-9_-]/g, '') || 'default';
+    const protocol = String(args?.protocol || 'local-cas').trim();
+    const rawBundle = args?.bundleJson
+      ? (typeof args.bundleJson === 'string' ? JSON.parse(args.bundleJson) : args.bundleJson)
+      : args?.bundle;
+    if (!rawBundle || !rawBundle.encryptedManifest || !rawBundle.salt) {
+      throw new Error('SYNC-E2EE 同步包缺少 encryptedManifest 或 salt 字段。');
+    }
+    if (rawBundle.notes || rawBundle.plainNotes || rawBundle.decryptedManifest) {
+      throw new Error('零知识边界阻断：禁止向 E2EE 远端密文仓上传任何明文笔记列表。');
+    }
+    let storedChunks = {};
+    try {
+      storedChunks = JSON.parse(localStorage.getItem(`inkloom.e2ee-cas.${channel}.chunks`) || '{}') || {};
+    } catch {}
+    let newlyWrittenChunks = 0;
+    let deduplicatedChunks = 0;
+    const incomingChunks = rawBundle.cdcChunks || {};
+    for (const [chunkId, chunkVal] of Object.entries(incomingChunks)) {
+      if (!chunkId.startsWith('cdc-') || chunkId.includes('..') || chunkId.includes('/')) {
+        throw new Error(`非法 FastCDC 盲化块标识：${chunkId}`);
+      }
+      if (!chunkVal?.ct || !chunkVal?.iv) {
+        throw new Error(`FastCDC 密文块缺少 ct 或 iv：${chunkId}`);
+      }
+      if (storedChunks[chunkId]) {
+        deduplicatedChunks++;
+      } else {
+        storedChunks[chunkId] = chunkVal;
+        newlyWrittenChunks++;
+      }
+    }
+    const updatedBundle = {
+      ...rawBundle,
+      updatedAt: new Date().toISOString(),
+    };
+    localStorage.setItem(`inkloom.e2ee-cas.${channel}.chunks`, JSON.stringify(storedChunks));
+    localStorage.setItem(`inkloom.e2ee-cas.${channel}.manifest`, JSON.stringify(updatedBundle));
+    return {
+      ok: true,
+      channel,
+      protocol,
+      casPath: `browser-cas://${channel}`,
+      newlyWrittenChunks,
+      deduplicatedChunks,
+      totalStoredChunks: Object.keys(storedChunks).length,
+      manifestSha256: updatedBundle.manifestSha256 || '',
+      remoteHttpDelivered: false,
+      remoteHttpStatus: 0,
+    };
+  }
+
+  if (command === 'e2eeSyncCasPull') {
+    const channel = String(args?.channel || 'default').replace(/[^a-zA-Z0-9_-]/g, '') || 'default';
+    const rawManifest = localStorage.getItem(`inkloom.e2ee-cas.${channel}.manifest`);
+    if (!rawManifest) {
+      return { ok: false, exists: false, channel, bundle: null };
+    }
+    const bundleObj = JSON.parse(rawManifest);
+    let storedChunks = {};
+    try {
+      storedChunks = JSON.parse(localStorage.getItem(`inkloom.e2ee-cas.${channel}.chunks`) || '{}') || {};
+    } catch {}
+    if (Object.keys(storedChunks).length > 0) {
+      bundleObj.cdcChunks = { ...storedChunks, ...(bundleObj.cdcChunks || {}) };
+    }
+    return {
+      ok: true,
+      exists: true,
+      channel,
+      storedChunkCount: Object.keys(bundleObj.cdcChunks || {}).length,
+      bundle: bundleObj,
+    };
+  }
+
+  if (command === 'companionPwaExportBundle') {
+    const filesMap = args?.files || {};
+    if (!filesMap['index.html'] || !filesMap['manifest.webmanifest'] || !filesMap['sw.js']) {
+      throw new Error('随行伴侣 PWA 导出包缺少核心文件（index.html / manifest.webmanifest / sw.js）。');
+    }
+    let writtenFiles = 0;
+    let totalBytes = 0;
+    for (const [relName, contentVal] of Object.entries(filesMap)) {
+      const content = String(contentVal ?? '');
+      if (/privacy:\s*(confidential|private)/i.test(content)) {
+        throw new Error('PRIV-001 隐私门禁阻断：禁止将 private / confidential 机密笔记导出至移动端随行伴侣 PWA。');
+      }
+      totalBytes += new TextEncoder().encode(content).byteLength;
+      writtenFiles++;
+    }
+    const meta = {
+      schema: 'inkloom.companion-pwa-bundle/v1',
+      exportedAt: new Date().toISOString(),
+      writtenFiles,
+      totalBytes,
+      stats: args?.stats || {},
+    };
+    localStorage.setItem('inkloom.companion-pwa.meta', JSON.stringify(meta));
+    localStorage.setItem('inkloom.companion-pwa.index', String(filesMap['index.html'] || ''));
+    return {
+      ok: true,
+      pwaDirectory: 'browser://companion-pwa',
+      indexHtmlPath: 'browser://companion-pwa/index.html',
+      writtenFiles,
+      totalBytes,
+      exportedAt: meta.exportedAt,
+    };
+  }
+
+  if (command === 'companionPwaStatus') {
+    let meta = null;
+    try {
+      meta = JSON.parse(localStorage.getItem('inkloom.companion-pwa.meta') || 'null');
+    } catch {}
+    return {
+      ok: true,
+      exists: Boolean(meta),
+      pwaDirectory: 'browser://companion-pwa',
+      indexHtmlPath: 'browser://companion-pwa/index.html',
+      meta,
+    };
+  }
+
+  if (command === 'publishGardenExportBundle') {
+    const filesMap = args?.files || {};
+    if (!filesMap['index.html'] || !filesMap['search-index.json'] || !filesMap['garden-manifest.json']) {
+      throw new Error('数字花园导出包缺少核心文件（index.html / search-index.json / garden-manifest.json）。');
+    }
+    let writtenFiles = 0;
+    let totalBytes = 0;
+    for (const [relName, contentVal] of Object.entries(filesMap)) {
+      const content = String(contentVal ?? '');
+      if (/privacy:\s*(confidential|private)/i.test(content)) {
+        throw new Error('PRIV-001 隐私门禁阻断：禁止将 private / confidential 机密笔记导出至公开静态数字花园。');
+      }
+      totalBytes += new TextEncoder().encode(content).byteLength;
+      writtenFiles++;
+    }
+    const meta = {
+      schema: 'inkloom.publish-garden-bundle/v1',
+      exportedAt: new Date().toISOString(),
+      writtenFiles,
+      totalBytes,
+      stats: args?.stats || {},
+    };
+    localStorage.setItem('inkloom.publish-garden.meta', JSON.stringify(meta));
+    localStorage.setItem('inkloom.publish-garden.manifest', String(filesMap['garden-manifest.json'] || ''));
+    localStorage.setItem('inkloom.publish-garden.index', String(filesMap['index.html'] || ''));
+    return {
+      ok: true,
+      gardenDirectory: 'browser://publish-garden',
+      indexHtmlPath: 'browser://publish-garden/index.html',
+      writtenFiles,
+      totalBytes,
+      exportedAt: meta.exportedAt,
+    };
+  }
+
+  if (command === 'publishGardenStatus') {
+    let meta = null;
+    let manifest = null;
+    try {
+      meta = JSON.parse(localStorage.getItem('inkloom.publish-garden.meta') || 'null');
+      manifest = JSON.parse(localStorage.getItem('inkloom.publish-garden.manifest') || 'null');
+    } catch {}
+    return {
+      ok: true,
+      exists: Boolean(meta && manifest),
+      gardenDirectory: 'browser://publish-garden',
+      indexHtmlPath: 'browser://publish-garden/index.html',
+      meta,
+      manifest,
+    };
+  }
+
+  if (command === 'publishGardenCleanBundle') {
+    const hadMeta = Boolean(localStorage.getItem('inkloom.publish-garden.meta'));
+    localStorage.removeItem('inkloom.publish-garden.meta');
+    localStorage.removeItem('inkloom.publish-garden.manifest');
+    localStorage.removeItem('inkloom.publish-garden.index');
+    return {
+      ok: true,
+      cleaned: true,
+      removedFiles: hadMeta ? 5 : 0,
+      gardenDirectory: 'browser://publish-garden',
+    };
+  }
+
+  if (command === 'teamCanonExportBundle') {
+    const bundleJson = String(args?.bundleJson || '');
+    if (!bundleJson.includes('"inkloom.team-canon/v1"')) {
+      throw new Error('非法的团队签名知识母库清单（必须包含 schema: inkloom.team-canon/v1）。');
+    }
+    if (!/"readOnly"\s*:\s*true/i.test(bundleJson)) {
+      throw new Error('团队签名知识母库必须强制声明 readOnly: true。');
+    }
+    if (/privacy:\s*(confidential|private)/i.test(bundleJson)) {
+      throw new Error('PRIV-001 隐私门禁阻断：禁止将 private / confidential 机密笔记打包进团队签名知识母库。');
+    }
+    const totalBytes = new TextEncoder().encode(bundleJson).byteLength;
+    const bundleSha256 = await digest(bundleJson);
+    const meta = {
+      schema: 'inkloom.team-canon/v1',
+      mounted: true,
+      readOnly: true,
+      bundleSha256,
+      totalBytes,
+      exportedAt: new Date().toISOString(),
+      stats: args?.stats || {},
+    };
+    localStorage.setItem('inkloom.team-canon.meta', JSON.stringify(meta));
+    localStorage.setItem('inkloom.team-canon.bundle', bundleJson);
+    return {
+      ok: true,
+      mounted: true,
+      readOnly: true,
+      canonDirectory: 'browser://team-canon',
+      bundlePath: 'browser://team-canon/canon-bundle.json',
+      bundleSha256,
+      totalBytes,
+      exportedAt: meta.exportedAt,
+    };
+  }
+
+  if (command === 'teamCanonStatus') {
+    let meta = null;
+    let bundle = null;
+    try {
+      meta = JSON.parse(localStorage.getItem('inkloom.team-canon.meta') || 'null');
+      bundle = JSON.parse(localStorage.getItem('inkloom.team-canon.bundle') || 'null');
+    } catch {}
+    return {
+      ok: true,
+      mounted: Boolean(meta && bundle),
+      readOnly: true,
+      canonDirectory: 'browser://team-canon',
+      bundlePath: 'browser://team-canon/canon-bundle.json',
+      meta,
+      bundle,
+    };
+  }
+
+  if (command === 'teamCanonUnmountBundle') {
+    const hadBundle = Boolean(localStorage.getItem('inkloom.team-canon.bundle'));
+    localStorage.removeItem('inkloom.team-canon.meta');
+    localStorage.removeItem('inkloom.team-canon.bundle');
+    return {
+      ok: true,
+      unmounted: true,
+      removedFiles: hadBundle ? 2 : 0,
+      canonDirectory: 'browser://team-canon',
     };
   }
 
@@ -870,13 +1443,68 @@ async function browserCall(command, args) {
     return { path: name, format: args.format };
   }
   if (command === 'state' || command === 'draft' || command === 'searchState') return true;
-  if (command === 'aiLocalLlmStatus' || command === 'aiStartLocalLlm' || command === 'aiStopLocalLlm') {
-    const action = command === 'aiStartLocalLlm' ? 'start' : command === 'aiStopLocalLlm' ? 'stop' : 'status';
+  if (command === 'mcpSyncPolicy') {
+    const clean = { ...args };
+    delete clean.documentId;
+    localStorage.setItem('inkloom.mcp.policy.v1', JSON.stringify({
+      version: '4.0.0',
+      updatedAt: new Date().toISOString(),
+      policy: clean,
+    }));
+    return { synced: true, policyPath: 'vault://.inkloom-backups/mcp-security-policy.json', vaultPath: vault.vaultPath };
+  }
+  if (command === 'mcpReadAudit') {
     try {
-      const resp = await fetch('/__local_llm/' + action, { method: action === 'status' ? 'GET' : 'POST' });
+      const raw = JSON.parse(localStorage.getItem('inkloom.mcp.audit.v1') || '[]');
+      return { entries: Array.isArray(raw) ? raw : [] };
+    } catch {
+      return { entries: [] };
+    }
+  }
+  if (
+    command === 'aiLocalLlmStatus'
+    || command === 'aiStartLocalLlm'
+    || command === 'aiSelectLocalLlm'
+    || command === 'aiDownloadLocalLlm'
+    || command === 'aiCancelLocalLlmDownload'
+    || command === 'aiStopLocalLlm'
+  ) {
+    const actionMap = {
+      aiLocalLlmStatus: 'status',
+      aiStartLocalLlm: 'start',
+      aiSelectLocalLlm: 'select',
+      aiDownloadLocalLlm: 'download',
+      aiCancelLocalLlmDownload: 'cancel-download',
+      aiStopLocalLlm: 'stop',
+    };
+    const action = actionMap[command] || 'status';
+    try {
+      const resp = await fetch('/__local_llm/' + action, {
+        method: action === 'status' ? 'GET' : 'POST',
+        headers: action === 'status' ? undefined : { 'Content-Type': 'application/json' },
+        body: action === 'status' ? undefined : JSON.stringify(args || {}),
+      });
       if (resp.ok) return await resp.json();
-    } catch {}
-    return { installed: false, running: false, modelName: 'smollm2:135m-instruct-q4_0', modelFile: 'smollm2-135m-instruct-q4_0.gguf', modelBytes: 0, endpoint: 'http://127.0.0.1:11435/v1/chat/completions' };
+      const errJson = await resp.json().catch(() => null);
+      if (errJson?.error) throw new Error(errJson.error);
+    } catch (err) {
+      if (command === 'aiSelectLocalLlm' || command === 'aiDownloadLocalLlm') throw err;
+    }
+    return {
+      installed: false,
+      serverInstalled: false,
+      running: false,
+      modelName: 'smollm2:135m-instruct-q4_0',
+      modelFile: 'smollm2-135m-instruct-q4_0.gguf',
+      modelBytes: 0,
+      endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+      catalog: [
+        { id: 'smollm2-135m', label: 'SmolLM2-135M · 超轻量极速兜底 (87.5 MB)', modelName: 'smollm2:135m-instruct-q4_0', fileName: 'smollm2-135m-instruct-q4_0.gguf', installed: false, fileExists: false, modelBytes: 0, approxBytes: 91726912, active: true },
+        { id: 'qwen2.5-0.5b', label: 'Qwen2.5-0.5B-Instruct · 免费中文双链主力 (~469 MB)', modelName: 'qwen2.5:0.5b-instruct-q4_k_m', fileName: 'qwen2.5-0.5b-instruct-q4_k_m.gguf', installed: false, fileExists: false, modelBytes: 0, approxBytes: 491400032, active: false },
+        { id: 'qwen2.5-1.5b', label: 'Qwen2.5-1.5B-Instruct · 深度中文百科自写 (~1.04 GB)', modelName: 'qwen2.5:1.5b-instruct-q4_k_m', fileName: 'qwen2.5-1.5b-instruct-q4_k_m.gguf', installed: false, fileExists: false, modelBytes: 0, approxBytes: 1117320704, active: false },
+      ],
+      download: { state: 'idle', modelId: '', receivedBytes: 0, totalBytes: 0, percent: 0, mirrorHost: '', error: '' },
+    };
   }
   if (command === 'aiSecretStatus') {
     const masked = !browserAiSecret ? '' : (browserAiSecret.length <= 8 ? '••••' : browserAiSecret.slice(0, 3) + '••••' + browserAiSecret.slice(-3));
@@ -894,29 +1522,241 @@ async function browserCall(command, args) {
     const localLlm = await browserCall('aiLocalLlmStatus', {});
     return { hasKey: Boolean(browserAiSecret), maskedKey: masked, storage: 'Isolated Session Memory', localLlm };
   }
+  if (command === 'cancelAiComplete') {
+    const sid = String(args?.streamId || '');
+    const ctrl = sid ? browserAiStreams.get(sid) : null;
+    if (ctrl) {
+      browserAiStreams.delete(sid);
+      try { ctrl.abort(); } catch {}
+    }
+    return { cancelled: Boolean(ctrl) };
+  }
   if (command === 'aiCompleteHttp') {
-    if (args.provider === 'local-gguf') {
-      const resp = await fetch('/__local_llm/chat', {
+    const wantStream = Boolean(args?.stream);
+    const streamId = String(args?.streamId || '');
+    const abortCtrl = new AbortController();
+    if (streamId) browserAiStreams.set(streamId, abortCtrl);
+    const emitChunk = deltaObj => {
+      if (!streamId) return;
+      window.dispatchEvent(new CustomEvent('inkloom:aiStreamChunk', {
+        detail: { streamId, ...deltaObj },
+      }));
+    };
+    try {
+      if (args.provider === 'local-gguf') {
+        const resp = await fetch('/__local_llm/chat', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(args),
+          signal: abortCtrl.signal,
+        });
+        if (!resp.ok) throw new Error('本地小模型推理响应失败：HTTP ' + resp.status);
+        if (wantStream) {
+          return await consumeAiStreamResponse(resp, {
+            provider: 'local-gguf',
+            fallbackModel: args.model || 'smollm2:135m-instruct-q4_0',
+            signal: abortCtrl.signal,
+            onDelta: emitChunk,
+          });
+        }
+        return await resp.json();
+      }
+      const url = new URL(args.endpoint);
+      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+        throw new Error('模型接口地址无效或包含内嵌凭据。');
+      }
+      const headers = { 'Content-Type': 'application/json' };
+      const effectiveKey = args.apiKey || browserAiSecret;
+      if (effectiveKey) headers.Authorization = 'Bearer ' + effectiveKey;
+      const t0 = performance.now();
+      const maxTokens = Math.max(16, Math.min(2048, Number(args.maxTokens) || 256));
+      const temperature = Number.isFinite(Number(args.temperature))
+        ? Math.max(0, Math.min(1.5, Number(args.temperature)))
+        : 0.2;
+      const isLocalLoopback = (url.hostname === '127.0.0.1' || url.hostname === 'localhost') && args.provider !== 'ollama' && !effectiveKey;
+      const body = args.provider === 'ollama'
+        ? {
+            model: args.model,
+            stream: wantStream,
+            messages: [
+              { role: 'system', content: args.systemPrompt || '' },
+              { role: 'user', content: args.userPrompt || '' },
+            ],
+          }
+        : {
+            model: args.model,
+            stream: wantStream,
+            temperature,
+            max_tokens: maxTokens,
+            ...(isLocalLoopback && args.grammar ? { grammar: String(args.grammar) } : {}),
+            ...(isLocalLoopback && Number(args.repeatPenalty) >= 1.01 ? { repeat_penalty: Number(args.repeatPenalty) } : {}),
+            messages: [
+              { role: 'system', content: args.systemPrompt || '' },
+              { role: 'user', content: args.userPrompt || '' },
+            ],
+          };
+      const resp = await fetch(url.href, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(body),
+        signal: abortCtrl.signal,
+      });
+      if (!resp.ok) throw new Error('模型服务响应失败：HTTP ' + resp.status);
+      if (wantStream) {
+        return await consumeAiStreamResponse(resp, {
+          provider: args.provider || 'openai-compatible',
+          fallbackModel: args.model || '',
+          signal: abortCtrl.signal,
+          onDelta: emitChunk,
+        });
+      }
+      const data = await resp.json();
+      const answer = data?.choices?.[0]?.message?.content || data?.message?.content || '';
+      const latencyMs = Math.round(performance.now() - t0);
+      return {
+        answer: String(answer),
+        model: args.model,
+        provider: args.provider,
+        streamed: false,
+        chunkCount: answer ? 1 : 0,
+        ttftMs: latencyMs,
+        latencyMs,
+      };
+    } finally {
+      if (streamId) browserAiStreams.delete(streamId);
+    }
+  }
+  if (command === 'ocrStatus') {
+    return { supported: false, engine: 'unavailable-in-browser', activeLanguage: '', languages: [] };
+  }
+  if (command === 'ocrRecognizeRaw') {
+    return {
+      supported: false,
+      engine: 'unavailable-in-browser',
+      reason: '纯浏览器预览环境无 Windows.Media.Ocr 原生宿主，位图与扫描版 PDF 光学识别请在桌面版运行。',
+      pageCount: 0,
+      boxes: [],
+    };
+  }
+  if (command === 'aiEmbedStatus') {
+    try {
+      const resp = await fetch('/__local_llm/embed-status');
+      if (resp.ok) return await resp.json();
+    } catch {}
+    return { installed: false, running: false, modelName: 'smollm2:135m-instruct-q4_0', dimensions: 576, endpoint: 'http://127.0.0.1:11436/v1/embeddings' };
+  }
+  if (command === 'aiEmbedHttp') {
+    const inputs = Array.isArray(args.inputs) ? args.inputs.map(s => String(s || ' ').slice(0, 1200)) : [];
+    if (!inputs.length) return { vectors: [], dimensions: 0, model: args.model || '', provider: args.provider || '' };
+    if (args.provider === 'local-gguf-embedding') {
+      const resp = await fetch('/__local_llm/embed', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(args),
-      });
-      if (!resp.ok) throw new Error('本地小模型推理响应失败：HTTP ' + resp.status);
-      return await resp.json();
+        body: JSON.stringify({ ...args, inputs }),
+      }).catch(() => null);
+      if (resp && resp.ok) return await resp.json();
+      throw new Error('未检测到本机 GGUF 神经网络 Embedding 服务（127.0.0.1:11436）。请在 Windows 桌面版运行，或切换至「零模型词法特征哈希」离线后备索引。');
     }
-    const url = new URL(args.endpoint);
-    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) throw new Error('模型接口地址无效或包含内嵌凭据。');
-    const headers = { 'Content-Type': 'application/json' };
-    if (browserAiSecret) headers.Authorization = 'Bearer ' + browserAiSecret;
+    const url = new URL(args.endpoint || 'http://127.0.0.1:11434/api/embed');
+    if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) {
+      throw new Error('Embedding 接口地址无效或包含内嵌凭据。');
+    }
+    if (!['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) {
+      throw new Error('本地语义向量索引仅允许连接 127.0.0.1 / localhost 本机推理端点。');
+    }
     const t0 = performance.now();
-    const body = args.provider === 'ollama'
-      ? { model: args.model, stream: false, messages: [{ role: 'system', content: args.systemPrompt || '' }, { role: 'user', content: args.userPrompt || '' }] }
-      : { model: args.model, temperature: 0.2, max_tokens: 160, messages: [{ role: 'system', content: args.systemPrompt || '' }, { role: 'user', content: args.userPrompt || '' }] };
-    const resp = await fetch(url.href, { method: 'POST', headers, body: JSON.stringify(body) });
-    if (!resp.ok) throw new Error('模型服务响应失败：HTTP ' + resp.status);
-    const data = await resp.json();
-    const answer = data?.choices?.[0]?.message?.content || data?.message?.content || '';
-    return { answer: String(answer), model: args.model, provider: args.provider, latencyMs: Math.round(performance.now() - t0) };
+    const isLegacySingle = /\/api\/embeddings\/?$/i.test(url.pathname);
+    const vectors = [];
+    if (isLegacySingle) {
+      for (const single of inputs) {
+        const resp = await fetch(url.href, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ model: args.model || 'nomic-embed-text', prompt: single }),
+        });
+        if (!resp.ok) throw new Error('本地 Ollama Embedding 响应失败：HTTP ' + resp.status);
+        const data = await resp.json();
+        vectors.push(data?.embedding || []);
+      }
+    } else {
+      const resp = await fetch(url.href, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ model: args.model || 'nomic-embed-text', input: inputs }),
+      });
+      if (!resp.ok) throw new Error('本地 Embedding 服务响应失败：HTTP ' + resp.status);
+      const data = await resp.json();
+      if (Array.isArray(data?.embeddings)) vectors.push(...data.embeddings);
+      else if (Array.isArray(data?.data)) vectors.push(...data.data.map(d => d.embedding));
+    }
+    return {
+      vectors,
+      dimensions: vectors[0]?.length || 0,
+      model: args.model || 'nomic-embed-text',
+      provider: args.provider || 'ollama-embedding',
+      latencyMs: Math.round(performance.now() - t0),
+    };
+  }
+  if (command === 'vectorSqliteStatus' || command === 'vectorSqliteRead' || command === 'vectorSqliteWrite') {
+    const vaultKey = String(vault?.vaultPath || vault?.vaultName || 'starter-vault');
+    const storageKey = 'inkloom.vectorSqlite.' + vaultKey;
+    const metaKey = 'inkloom.vectorSqliteMeta.' + vaultKey;
+    if (command === 'vectorSqliteStatus') {
+      const b64 = localStorage.getItem(storageKey) || '';
+      let meta = {};
+      try { meta = JSON.parse(localStorage.getItem(metaKey) || '{}') || {}; } catch { meta = {}; }
+      return {
+        exists: b64.length >= 120,
+        relativePath: '.inkloom/vector-index.sqlite',
+        fullPath: `${vaultKey}/.inkloom/vector-index.sqlite`,
+        byteLength: Number(meta.byteLength || 0),
+        sha256: String(meta.sha256 || ''),
+        updatedAt: String(meta.updatedAt || ''),
+      };
+    }
+    if (command === 'vectorSqliteRead') {
+      const b64 = localStorage.getItem(storageKey) || '';
+      let meta = {};
+      try { meta = JSON.parse(localStorage.getItem(metaKey) || '{}') || {}; } catch { meta = {}; }
+      if (!b64) {
+        return {
+          exists: false,
+          relativePath: '.inkloom/vector-index.sqlite',
+          fullPath: `${vaultKey}/.inkloom/vector-index.sqlite`,
+          byteLength: 0,
+          sha256: '',
+          base64Data: '',
+        };
+      }
+      return {
+        exists: true,
+        relativePath: '.inkloom/vector-index.sqlite',
+        fullPath: `${vaultKey}/.inkloom/vector-index.sqlite`,
+        byteLength: Number(meta.byteLength || 0),
+        sha256: String(meta.sha256 || ''),
+        updatedAt: String(meta.updatedAt || ''),
+        base64Data: b64,
+      };
+    }
+    if (command === 'vectorSqliteWrite') {
+      const b64 = String(args.base64Data || '').trim();
+      const bin = atob(b64);
+      if (bin.length < 100 || !bin.startsWith('SQLite format 3\0')) {
+        throw new Error('拒绝写入：字节头不是合法的 SQLite format 3 二进制文件。');
+      }
+      const updatedAt = new Date().toISOString();
+      localStorage.setItem(storageKey, b64);
+      localStorage.setItem(metaKey, JSON.stringify({ byteLength: bin.length, sha256: String(args.sha256 || ''), updatedAt }));
+      return {
+        saved: true,
+        exists: true,
+        relativePath: '.inkloom/vector-index.sqlite',
+        fullPath: `${vaultKey}/.inkloom/vector-index.sqlite`,
+        byteLength: bin.length,
+        sha256: String(args.sha256 || ''),
+        updatedAt,
+      };
+    }
   }
   if (command === 'oneNoteGetHierarchy') {
     return { liveComConnected: false, xml: '', provider: 'OneNote 2016/365 COM XML Schema Channel' };
@@ -1010,8 +1850,13 @@ export function call(command, args = {}) {
 
 export function assetUrl(source, documentId = activeDocumentId) {
   if (assets.has(documentId + ':' + source)) return assets.get(documentId + ':' + source);
-  if (/^data:image\/(png|jpeg|webp|gif|bmp);base64,/i.test(source)) return source;
+  if (/^data:image\/(png|jpeg|webp|gif|bmp|svg\+xml);base64,/i.test(source)) return source;
   if (/^(https?:|javascript:|data:|\/\/)/i.test(source)) return '';
   if (desktop) return 'https://inkloom-files.local/image?' + new URLSearchParams({ document: documentId || '', path: source.replaceAll('\\', '/') });
+  const cleanRel = String(source || '').replaceAll('\\', '/').replace(/^(?:\.\.\/)+|^\.\//, '');
+  const savedBrowserAsset = ensureBrowserVaultAssets().find(item => item.relativePath.toLowerCase() === cleanRel.toLowerCase());
+  if (savedBrowserAsset?.base64Data) {
+    return `data:${savedBrowserAsset.mimeType || 'image/png'};base64,${savedBrowserAsset.base64Data}`;
+  }
   return source.startsWith('/samples/') ? source : '';
 }

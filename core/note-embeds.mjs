@@ -15,18 +15,44 @@ function documentBlocks(source) {
 
 export function noteBlocks(source) {
   const { lines, offsets, tokens } = documentBlocks(source); const blocks = [];
+  const stack = [];
   for (const token of tokens) {
-    if (!['paragraph_open', 'heading_open'].includes(token.type) || !token.map) continue;
-    const endLine = token.map[1] - 1; const line = lines[endLine].replace(/\r$/, '');
-    const marker = /(?:^|[ \t])\^([A-Za-z0-9][A-Za-z0-9_-]{0,47})[ \t]*$/.exec(line); if (!marker) continue;
-    const inline = parser.parseInline(line, {})[0].children || [];
-    if (inline.at(-1)?.type !== 'text' || !inline.at(-1).content.trimEnd().endsWith('^' + marker[1])) continue;
-    let from = offsets[token.map[0]]; const markerFrom = offsets[endLine] + marker.index + (marker[0].startsWith('^') ? 0 : 1);
-    if (line.trim() === '^' + marker[1]) {
-      const previous = tokens.filter(candidate => candidate.level === 0 && candidate.map && candidate.map[1] <= token.map[0] && candidate.type !== 'inline').at(-1);
-      if (!previous) continue; from = offsets[previous.map[0]];
+    if (token.nesting === 1) stack.push(token);
+    if (['paragraph_open', 'heading_open', 'tr_open'].includes(token.type) && token.map) {
+      const endLine = token.map[1] - 1; const line = lines[endLine].replace(/\r$/, '');
+      const checkLine = token.type === 'tr_open'
+        ? line.replace(/\s*\|\s*$/, '')
+        : line;
+      const marker = /(?:^|[ \t])\^([A-Za-z0-9][A-Za-z0-9_-]{0,47})[ \t]*$/.exec(checkLine);
+      if (marker) {
+        const inline = parser.parseInline(checkLine, {})[0].children || [];
+        if (inline.at(-1)?.type === 'text' && inline.at(-1).content.trimEnd().endsWith('^' + marker[1])) {
+          let from = offsets[token.map[0]];
+          let markerFrom = offsets[endLine] + marker.index + (marker[0].startsWith('^') ? 0 : 1);
+          const enclosingListItem = [...stack].reverse().find(t => t.type === 'list_item_open' && t.map);
+          const enclosingBlockquote = [...stack].reverse().find(t => t.type === 'blockquote_open' && t.map);
+          const strippedQuote = line.replace(/^(?:\s*>\s*)+/, '').trim();
+          if (line.trim() === '^' + marker[1]) {
+            const previous = tokens.filter(candidate => candidate.level === 0 && candidate.map && candidate.map[1] <= token.map[0] && candidate.type !== 'inline').at(-1);
+            if (!previous) { if (token.nesting === -1) stack.pop(); continue; }
+            from = offsets[previous.map[0]];
+          } else if (enclosingBlockquote && strippedQuote === '^' + marker[1]) {
+            from = offsets[enclosingBlockquote.map[0]];
+            markerFrom = offsets[endLine];
+          } else if (enclosingListItem) {
+            from = offsets[enclosingListItem.map[0]];
+          } else if (enclosingBlockquote && token.map[1] === enclosingBlockquote.map[1]) {
+            from = offsets[enclosingBlockquote.map[0]];
+          }
+          let blockSource = source.slice(from, markerFrom).trimEnd();
+          if (enclosingBlockquote && strippedQuote === '^' + marker[1]) {
+            blockSource = blockSource.replace(/(?:\r?\n[ \t]*>[ \t]*)+$/, '');
+          }
+          blocks.push({ id: marker[1], from, to: markerFrom, markerFrom, markerTo: offsets[endLine] + checkLine.length, source: blockSource });
+        }
+      }
     }
-    blocks.push({ id: marker[1], from, to: markerFrom, markerFrom, markerTo: offsets[endLine] + line.length, source: source.slice(from, markerFrom).trimEnd() });
+    if (token.nesting === -1 && stack.length) stack.pop();
   }
   return blocks;
 }
@@ -68,8 +94,8 @@ export function ensureBlockReference(source, position, id) {
   if (existing) return { source: working, id: existing.id, changed: deduped.changed };
   if (blocks.some(block => block.id === id)) throw new Error('块标识已存在');
   const { offsets, tokens } = documentBlocks(working);
-  const token = tokens.find(candidate => candidate.type === 'paragraph_open' && candidate.map && position >= offsets[candidate.map[0]] && position <= (offsets[candidate.map[1]] ?? working.length));
-  if (!token) throw new Error('请将光标放在正文段落中，代码和属性不能添加块标识');
+  const token = tokens.find(candidate => ['paragraph_open', 'heading_open'].includes(candidate.type) && candidate.map && position >= offsets[candidate.map[0]] && position <= (offsets[candidate.map[1]] ?? working.length));
+  if (!token) throw new Error('请将光标放在正文段落、标题、列表或引用块中，代码和属性不能添加块标识');
   let end = offsets[token.map[1]] ?? working.length; while (end > offsets[token.map[0]] && /[\r\n]/.test(working[end - 1])) end--;
   return { source: working.slice(0, end) + ' ^' + id + working.slice(end), id, changed: true };
 }

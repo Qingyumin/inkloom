@@ -12,6 +12,21 @@ import {
   appendSelectedFlashcardsToNote,
   filterFlashcardsDeck,
   selectDueMicroFlashcards,
+  computeFsrsRetrievability,
+  computeFsrsIntervalDays,
+  computeFsrsNextSchedule,
+  previewFlashcardIntervals,
+  parseSrMetadata,
+  exportFlashcardsToAnkiDeckPackageBytes,
+  parseAnkiFlashcardsImport,
+  DEFAULT_FSRS5_WEIGHTS,
+  normalizeFsrsWeights,
+  isCustomFsrsWeights,
+  hashFsrsCardKey,
+  parseFsrsReviewLog,
+  appendFsrsReviewLogMarkdown,
+  evaluateFsrsReviewDataset,
+  optimizeFsrsWeights,
 } from './spaced-repetition.mjs';
 
 test('extractFlashcardsFromNotes parses inline :: and Q:/A: cards while applyFlashcardReviewToSource updates SM-2 schedule preserving BOM and CRLF', () => {
@@ -136,4 +151,210 @@ test('filterFlashcardsDeck and selectDueMicroFlashcards classify folders, tags, 
   assert.equal(microDue.length, 3);
   assert.equal(microDue[0].isHardCard, true);
   assert.equal(microDue[1].isHardCard, true);
+});
+
+test('KIWI-450: FSRS-5 power-law forgetting curve, 4-grade interval preview, SM-2 seamless migration, and Anki .apkg roundtrip', async () => {
+  // Power-law invariant: at t === S, R(S, S) === 0.900 exactly
+  assert.equal(computeFsrsRetrievability(10, 10), 0.9);
+  assert.ok(computeFsrsRetrievability(0, 10) === 1);
+  assert.ok(computeFsrsRetrievability(30, 10) < 0.9);
+
+  // Higher target retention shortens intervals; lower target retention lengthens intervals
+  const ivl95 = computeFsrsIntervalDays(10, 0.95);
+  const ivl90 = computeFsrsIntervalDays(10, 0.90);
+  const ivl85 = computeFsrsIntervalDays(10, 0.85);
+  assert.equal(ivl90, 10);
+  assert.ok(ivl95 < ivl90, `expected 95% retention interval (${ivl95}) < 90% (${ivl90})`);
+  assert.ok(ivl85 > ivl90, `expected 85% retention interval (${ivl85}) > 90% (${ivl90})`);
+
+  // Preview 4 grades on a brand-new card under FSRS-5
+  const previewNew = previewFlashcardIntervals(null, { algorithm: 'fsrs', requestRetention: 0.9, today: '2026-12-06' });
+  assert.equal(previewNew.again.interval, 1);
+  assert.ok(previewNew.hard.interval >= 1);
+  assert.ok(previewNew.good.interval >= previewNew.hard.interval);
+  assert.ok(previewNew.easy.interval > previewNew.good.interval);
+  assert.equal(previewNew.good.algorithm, 'fsrs');
+  assert.ok(previewNew.good.stability > 0 && previewNew.good.difficulty >= 1 && previewNew.good.difficulty <= 10);
+
+  // Seamless migration from an existing SM-2 card into FSRS-5 while preserving UTF-8 BOM + CRLF
+  const legacySource = '\uFEFF---\r\ntitle: FSRS 升级验证\r\n---\r\nQ: 什么是 FSRS 记忆稳定性 S？\r\nA: 遗忘曲线衰减至 90% 理论提取概率所需的天数 @sr(due=2026-12-06,interval=4,ease=2.50,reps=2)\r\n';
+  const reviewedFsrs = applyFlashcardReviewToSource(legacySource, 5, 'good', '2026-12-06', {
+    algorithm: 'fsrs',
+    requestRetention: 0.9,
+  });
+  assert.ok(reviewedFsrs.source.startsWith('\uFEFF'));
+  assert.ok(reviewedFsrs.source.includes('\r\n'));
+  assert.ok(reviewedFsrs.source.includes(',algo=fsrs)'));
+  assert.ok(reviewedFsrs.schedule.stability > 4);
+  assert.ok(reviewedFsrs.schedule.interval > 4);
+
+  // Once tagged algo=fsrs, subsequent applyFlashcardReviewToSource keeps FSRS even without explicit options
+  const parsedFsrs = parseSrMetadata(reviewedFsrs.source.trim());
+  assert.equal(parsedFsrs.algorithm, 'fsrs');
+  assert.equal(parsedFsrs.stability, reviewedFsrs.schedule.stability);
+
+  // Lapse ('again') increments lapses and flags hard card after 2 lapses
+  const lapse1 = computeFsrsNextSchedule(parsedFsrs, 'again', '2026-12-16');
+  assert.equal(lapse1.interval, 1);
+  assert.equal(lapse1.lapses, 1);
+  const lapse2 = computeFsrsNextSchedule(lapse1, 'again', '2026-12-17');
+  assert.equal(lapse2.lapses, 2);
+
+  // Anki .apkg export + re-import preserves FSRS stability, difficulty, lapses, and algo=fsrs
+  const extracted = extractFlashcardsFromNotes([
+    { id: 'fsrs-note', title: 'FSRS 升级验证', cleanTitle: 'FSRS 升级验证', source: reviewedFsrs.source },
+  ], { today: '2026-12-06' });
+  assert.equal(extracted.stats.fsrsCardCount, 1);
+  assert.ok(extracted.stats.averageStability > 4);
+  assert.ok(extracted.cards[0].retrievability !== null);
+
+  const apkg = exportFlashcardsToAnkiDeckPackageBytes(extracted.cards, { deckName: 'Inkloom::FSRS', today: '2026-12-06' });
+  const reimported = await parseAnkiFlashcardsImport(apkg.bytes, { today: '2026-12-06' });
+  assert.equal(reimported.cards.length, 1);
+  assert.equal(reimported.cards[0].schedule.algorithm, 'fsrs');
+  assert.equal(reimported.cards[0].schedule.stability, reviewedFsrs.schedule.stability);
+  assert.equal(reimported.cards[0].schedule.difficulty, reviewedFsrs.schedule.difficulty);
+});
+
+test('KIWI-470: local FSRS-5 weight optimizer reduces Log-Loss on high-retention & high-lapse trajectories while enforcing L2 small-sample safety and monotonicity', () => {
+  // 1. Bounds & monotonicity enforcement
+  const clamped = normalizeFsrsWeights([12, 0.5, 0.2, 0.1, NaN, -5, 99, 0.9, 99, -1, 0, -5, -1, 5, 99, 1.5, 0.4, 9, 9]);
+  assert.equal(clamped.length, 19);
+  assert.ok(clamped[0] <= 8.0 && clamped[0] >= 0.05);
+  assert.ok(clamped[0] < clamped[1] && clamped[1] < clamped[2] && clamped[2] < clamped[3], 'initial stabilities must stay strictly monotonic');
+  assert.ok(clamped[15] <= 0.95 && clamped[16] >= 1.05);
+
+  // 2. Small-sample guard (< 2 recall transitions) falls back cleanly to DEFAULT_FSRS5_WEIGHTS
+  const tiny = optimizeFsrsWeights([
+    { cardKey: 'c-00000001', date: '2026-12-01', rating: 3, elapsedDays: 0, prevReps: 0 },
+  ]);
+  assert.equal(tiny.usedDefaultFallback, true);
+  assert.equal(tiny.confidenceTier, 'insufficient-data');
+  assert.equal(isCustomFsrsWeights(tiny.weights), false);
+
+  // 3. High-retention learner (consistently recalls cards after 12-18 days) -> optimizer increases w[2] & lengthens Good interval
+  const strongEntries = [];
+  for (let i = 1; i <= 12; i++) {
+    const key = `c-strong-${String(i).padStart(2, '0')}`;
+    strongEntries.push(
+      { cardKey: key, date: '2026-11-01', rating: 3, elapsedDays: 0, prevReps: 0, prevLapses: 0 },
+      { cardKey: key, date: '2026-11-15', rating: 3, elapsedDays: 14, prevReps: 1, prevLapses: 0, prevStability: 3.17 },
+      { cardKey: key, date: '2026-12-25', rating: 4, elapsedDays: 40, prevReps: 2, prevLapses: 0, prevStability: 12.5 },
+    );
+  }
+  const strongOpt = optimizeFsrsWeights(strongEntries);
+  assert.equal(strongOpt.usedDefaultFallback, false);
+  assert.equal(strongOpt.transitionCount, 24);
+  assert.ok(strongOpt.optimizedLogLoss < strongOpt.baselineLogLoss, `expected optimizedLogLoss (${strongOpt.optimizedLogLoss}) < baseline (${strongOpt.baselineLogLoss})`);
+  assert.ok(strongOpt.improvementPct > 0);
+  assert.ok(strongOpt.weights[2] > DEFAULT_FSRS5_WEIGHTS[2], `expected w[2] (${strongOpt.weights[2]}) > default (${DEFAULT_FSRS5_WEIGHTS[2]})`);
+
+  const defaultNewPreview = previewFlashcardIntervals(null, { algorithm: 'fsrs', requestRetention: 0.9, today: '2026-12-06' });
+  const strongNewPreview = previewFlashcardIntervals(null, { algorithm: 'fsrs', requestRetention: 0.9, weights: strongOpt.weights, today: '2026-12-06' });
+  assert.ok(strongNewPreview.good.interval > defaultNewPreview.good.interval, `expected personalized Good interval (${strongNewPreview.good.interval}) > default (${defaultNewPreview.good.interval})`);
+
+  // 4. High-forgetting learner (frequently lapses at 3 days) -> optimizer lowers w[2] below default
+  const forgetEntries = [];
+  for (let i = 1; i <= 12; i++) {
+    const key = `c-forget-${String(i).padStart(2, '0')}`;
+    forgetEntries.push(
+      { cardKey: key, date: '2026-11-01', rating: 3, elapsedDays: 0, prevReps: 0, prevLapses: 0 },
+      { cardKey: key, date: '2026-11-04', rating: 1, elapsedDays: 3, prevReps: 1, prevLapses: 0, prevStability: 3.17 },
+      { cardKey: key, date: '2026-11-06', rating: 1, elapsedDays: 2, prevReps: 0, prevLapses: 1, prevStability: 1.2 },
+    );
+  }
+  const forgetOpt = optimizeFsrsWeights(forgetEntries);
+  assert.equal(forgetOpt.usedDefaultFallback, false);
+  assert.ok(forgetOpt.optimizedLogLoss < forgetOpt.baselineLogLoss);
+  assert.ok(forgetOpt.weights[2] < DEFAULT_FSRS5_WEIGHTS[2], `expected w[2] (${forgetOpt.weights[2]}) < default (${DEFAULT_FSRS5_WEIGHTS[2]})`);
+});
+
+test('KIWI-470: anonymized review-log ledger roundtrip, 4-arg applyFlashcardReviewToSource, and 100% private-note isolation', () => {
+  const pubNote = {
+    id: 'pub-sr',
+    title: '记忆巩固原理',
+    cleanTitle: '记忆巩固原理',
+    relativePath: '01-认知/记忆巩固原理.md',
+    source: '---\ntitle: 记忆巩固原理\n---\nQ: 海马体重放的作用是什么？\nA: 将海马体短期痕迹迁移至新皮层长期网络\n',
+  };
+  const privNote = {
+    id: 'priv-sr',
+    title: '核心机密参数',
+    cleanTitle: '核心机密参数',
+    relativePath: '99-私密/核心机密参数.md',
+    source: '---\ntitle: 核心机密参数\naiAccess: private\ntags: [confidential]\n---\nQ: 内部密钥轮换周期是多少？\nA: 每 72 小时自动轮换主密钥 X-SECRET-77\n',
+  };
+
+  // Support 4-argument call (source, lineNum, grade, optionsObject) with custom weights
+  const customW = normalizeFsrsWeights(DEFAULT_FSRS5_WEIGHTS.map((v, idx) => (idx === 2 ? 7.5 : v)));
+  const r1 = applyFlashcardReviewToSource(pubNote.source, 5, 'good', {
+    today: '2026-12-01',
+    algorithm: 'fsrs',
+    requestRetention: 0.9,
+    weights: customW,
+  });
+  assert.equal(r1.schedule.algorithm, 'fsrs');
+  assert.equal(r1.schedule.stability, 7.5);
+  assert.equal(r1.schedule.interval, 8);
+  assert.equal(r1.reviewEvent.cardKey, hashFsrsCardKey('海马体重放的作用是什么？'));
+  assert.ok(!r1.reviewEvent.cardKey.includes('海马体'));
+
+  const r2 = applyFlashcardReviewToSource(r1.source, 5, 'good', {
+    today: '2026-12-10',
+    algorithm: 'fsrs',
+    requestRetention: 0.9,
+    weights: customW,
+  });
+  assert.equal(r2.reviewEvent.elapsedDays, 9);
+  assert.equal(r2.reviewEvent.prevReps, 1);
+
+  // Private events must NEVER be written to wiki/fsrs-review-log.md even if accidentally passed
+  const ledgerMd = appendFsrsReviewLogMarkdown('', [
+    r1.reviewEvent,
+    r2.reviewEvent,
+    { cardKey: 'c-secret99', date: '2026-12-10', rating: 1, elapsedDays: 3, isPrivate: true },
+  ], {
+    today: '2026-12-10',
+    optimizationResult: {
+      weights: customW,
+      baselineLogLoss: 0.512,
+      optimizedLogLoss: 0.431,
+      improvementPct: 15.8,
+      confidenceTier: 'bayesian-warmup',
+      usedDefaultFallback: false,
+    },
+  });
+  assert.ok(!ledgerMd.includes('c-secret99'));
+  assert.ok(!ledgerMd.includes('海马体'));
+  assert.ok(!ledgerMd.includes('X-SECRET-77'));
+
+  const parsedLedger = parseFsrsReviewLog(ledgerMd);
+  assert.equal(parsedLedger.entries.length, 2);
+  assert.equal(isCustomFsrsWeights(parsedLedger.optimizedWeights), true);
+  assert.equal(parsedLedger.optimizedWeights[2], 7.5);
+
+  const extracted = extractFlashcardsFromNotes([
+    { ...pubNote, source: r2.source },
+    privNote,
+    {
+      id: 'fsrs-log',
+      title: 'FSRS-5 匿名复习日志与个性化权重账本',
+      folder: 'wiki',
+      relativePath: 'wiki/fsrs-review-log.md',
+      source: ledgerMd,
+    },
+  ], { today: '2026-12-10' });
+
+  const pubCard = extracted.cards.find(c => c.noteId === 'pub-sr');
+  const privCard = extracted.cards.find(c => c.noteId === 'priv-sr');
+  assert.equal(pubCard.isPrivate, false);
+  assert.equal(privCard.isPrivate, true);
+  assert.equal(extracted.reviewLog.count, 2);
+  assert.equal(extracted.reviewLog.hasCustomWeights, true);
+
+  // Dataset evaluation ignores any private bootstrap card
+  const ds = evaluateFsrsReviewDataset([], DEFAULT_FSRS5_WEIGHTS, {
+    bootstrapCards: [{ ...privCard, schedule: { reps: 3, interval: 10, lapses: 0 } }],
+  });
+  assert.equal(ds.transitionCount, 0);
 });

@@ -6,6 +6,8 @@ import {
   SMART_NOTE_TEMPLATES,
   renderSmartTemplate,
   transformSelectedTextWithAi,
+  buildInlineAiPrompt,
+  buildSlashAiPrompt,
   generateSlashAiDraft,
   inferNotePropertiesFromContent,
   computeLiveSmartConnections,
@@ -231,4 +233,27 @@ test('EFF-004 saved bookmarks and pomodoro clock formatting work deterministical
   assert.equal(bookmarks.length, 1);
   assert.equal(formatPomodoroClock(1500), '25:00');
   assert.equal(formatPomodoroClock(65), '01:05');
+});
+
+test('REMED-430-A offline inline AI labels local-rule mode honestly and builds real LLM prompts', () => {
+  const unmapped = transformSelectedTextWithAi('translate', '今天下午在窗边整理春季园艺播种记录。', { noteTitle: '园艺手记' });
+  assert.equal(unmapped.mode, 'local-rule');
+  assert.match(unmapped.engineLabel, /本地规则整理/);
+  assert.doesNotMatch(unmapped.output, /学术英译对照/);
+  assert.match(unmapped.output, /连接本地或在线模型获取全文翻译/);
+
+  const expanded = transformSelectedTextWithAi('expand', '卡片盒只记录单一原子概念。', { noteTitle: '卡片盒' });
+  assert.doesNotMatch(expanded.output, /降低信息熵/);
+
+  const inlinePrompt = buildInlineAiPrompt('polish', '测试段落 [[双链]]', { noteTitle: '01-测试' });
+  assert.match(inlinePrompt.systemPrompt, /测试/);
+  assert.match(inlinePrompt.userPrompt, /\[\[双链\]\]/);
+
+  const slashPrompt = buildSlashAiPrompt('ai-continue', {
+    source: '# 标题\n\n上文分析内容。',
+    cursorOffset: 15,
+    noteTitle: '01-测试',
+    relatedSnippets: [{ citation: '[[02-关联]]' }],
+  });
+  assert.match(slashPrompt.userPrompt, /\[\[02-关联\]\]/);
 });

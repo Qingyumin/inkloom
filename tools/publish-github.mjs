@@ -124,7 +124,7 @@ const allowedDlls = new Set(
 const releaseReport = JSON.parse((await fs.readFile(releaseReportPath, 'utf8')).replace(/^\ufeff/, ''));
 if (
   releaseReport.version !== version ||
-  releaseReport.coreTests < 164 ||
+  releaseReport.coreTests < 172 ||
   releaseReport.nativeChecks < 19 ||
   !releaseReport.documentation?.passed
 ) {
@@ -156,15 +156,15 @@ const releaseNotes = `# Inkloom 墨图 ${tag}（Windows x64 便携发行版）
 - **表层极简 · 菜单收纳 UI**：坚守安静克制的书写视觉场，高阶工具统一收纳于 \`.ux-popover-menu\` 按需呼出弹出菜单，零工具栏平铺堆砌。
 - **万象知识星图与空间白板**：力导向星图 + **双向 BFS 最短路径寻路** + **PageRank 枢纽与社区聚类**；内置 **Excalidraw 手绘白板**，原生兼容 **Obsidian JSON Canvas 1.0（\`.canvas\`）**。
 - **多维属性数据库与周期规划**：同一批笔记切换「表格 / 看板 / 画廊 / 清单」，支持计算公式列、CSV 批处理、**Dataview DQL（\`TABLE / LIST / TASK\`）**、**日/周/月/季周期手记**、写作字数冲刺里程碑与 **RFC 5545 \`.ics\` 日历双向同步**。
-- **学术研读与长稿出版闭环**：内置 **PDF 原版面与 EPUB 电子书阅读器**（页码穿透溯源）、**SM-2 间隔重复闪卡与 Anki \`.apkg / TSV\` 双向互通**、多级目录长稿汇编、跨章人物/时间线矩阵，一键导出 **\`.docx\` / \`.epub\`（EPUB 3.0）/ 单文件离线微站 \`.html\` / 全屏幻灯片**。
-- **本机受控 AI 与安全底座**：**Karpathy 风格 \`raw/ → wiki/\` 知识编译器**（\`Ingest / Query / Lint\`）、三态隐私护栏（\`🟢 公开\` / \`🟡 仅限本机AI\` / \`🔴 机密隔绝AI\` + AES-256-GCM 加密）、全库受控正则查找替换（一键无损回滚）、零知识 E2EE 同步仓与 **FIPS 180-4 SHA-256 全库便携归档验签（\`.inkloom-vault.zip\`）**。
+- **学术研读与长稿出版闭环**：内置 **PDF 原版面与 EPUB 电子书阅读器**（页码穿透溯源）、**Zotero / CSL-JSON 与 BibTeX 题录双向互通及文内 \`[@citekey]\` 引文键巡检**、**SM-2 间隔重复闪卡与 Anki \`.apkg / TSV\` 双向互通**、多级目录长稿汇编、跨章人物/时间线矩阵，一键导出 **\`.docx\` / \`.epub\`（EPUB 3.0）/ 单文件离线微站 \`.html\` / 全屏幻灯片**。
+- **网页剪藏、本机受控 AI 与安全底座**：**离线网页剪藏与 127.0.0.1 净室剪藏网关**、**Karpathy 风格 \`raw/ → wiki/\` 知识编译器与 KIWI 自写自检引擎**（GBNF 形式文法约束、FSRS-5 记忆规律、跨篇矛盾仲裁、方法卡提炼）、三态隐私护栏（\`🟢 公开\` / \`🟡 仅限本机AI\` / \`🔴 机密隔绝AI\` + AES-256-GCM 加密）、**零知识 E2EE 内容定界切片同步仓（SYNC-E2EE）**、**离线移动端随身灵感与通勤闪卡 PWA（COMPANION-PWA）**、**增量多页数字花园静态站编译器（PUBLISH-GARDEN）** 以及 **Ed25519 签名只读团队公共规范库与个人库双链联邦（TEAM-CANON · \`[[@canon/...]]\`）**。
 
 ---
 
 ## 🧪 本版本实测门禁数据
 
-- **核心纯函数测试**：\`164 / 164\` 全部通过（Node TAP）
-- **Windows 原生原子存储与崩溃恢复校验**：\`19 / 19\` 全部通过
+- **核心纯函数测试**：\`${releaseReport.coreTests} / ${releaseReport.coreTests}\` 全部通过（Node TAP）
+- **Windows 原生原子存储与崩溃恢复校验**：\`${releaseReport.nativeChecks} / ${releaseReport.nativeChecks}\` 全部通过
 - **浏览器 + Windows WebView2 真机桌面 EXE 端到端回归**：\`14\` 份报告全部 \`PASS\`（覆盖清透/暗色主题与 \`1440 / 1280 / 960 / 390\` 视口矩阵）
 - **100 / 1,000 / 10,000 篇笔记增量索引与渲染基准**：3 档性能门禁全部达标
 

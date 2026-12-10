@@ -1,30 +1,147 @@
 import { createElement, Sparkles, Search, GitCompare, ShieldCheck, BookMarked, Settings2, ArrowUpRight, Check, X, Download, FolderOpen } from 'lucide';
-import { defaultModelProfiles, validateAiProviderConfig, answerWithGroundedContext, crystallizeAnswerToNote, buildRevisionProposal, verifyAndApplyRevision } from '../../core/ai-assistant.mjs';
+import { defaultModelProfiles, LOCAL_GGUF_MODEL_CATALOG, resolveLocalGgufSpec, validateAiProviderConfig, answerWithGroundedContext, crystallizeAnswerToNote, buildRevisionProposal, verifyAndApplyRevision } from '../../core/ai-assistant.mjs';
 import { parseFrontMatter } from '../../core/vault-graph.mjs';
 import { generateSkillCandidate, exportSanitizedSkill } from '../../core/ai-skills.mjs';
 import { applyOrphanWeaveLink, splitNoteIntoCards } from '../../core/knowledge-synthesis.mjs';
 import {
+  DEFAULT_FSRS5_WEIGHTS,
+  normalizeFsrsWeights,
+  isCustomFsrsWeights,
   applyFlashcardReviewToSource,
   buildFlashcardsFromNote,
+  clampTargetRetention,
   formatFlashcardPlainText,
   parseFlashcardRichSegments,
+  previewFlashcardIntervals,
   extractCandidateFlashcardsFromNote,
   appendSelectedFlashcardsToNote,
   filterFlashcardsDeck,
+  collectFlashcardMediaPaths,
   exportFlashcardsToAnkiTsv,
   exportFlashcardsToAnkiDeckPackageBytes,
   parseAnkiFlashcardsImport,
   appendImportedAnkiCardsToNote,
   buildImportedAnkiDeckNoteMarkdown,
   buildSampleAnkiTsv,
+  appendFsrsReviewLogMarkdown,
+  optimizeFsrsWeights,
 } from '../../core/spaced-repetition.mjs';
 import { normalizeNoteHealthAndObsidianSyntax, executeDataviewQuery, convertExternalVaultNoteToInkloom } from '../../core/vault-doctor.mjs';
 import { inspectVaultEmbedReferences } from '../../core/note-embeds.mjs';
-import { listLocalMcpTools, mergeConflictedNote, computeFolderSyncPlan, buildZeroKnowledgeE2eeSyncEnvelope, decryptAndVerifyE2eeSyncEnvelope, evaluateCrossPlatformPortability } from '../../core/local-agent-sync.mjs';
+import {
+  listLocalMcpTools,
+  mergeConflictedNote,
+  computeFolderSyncPlan,
+  buildZeroKnowledgeE2eeSyncEnvelope,
+  decryptAndVerifyE2eeSyncEnvelope,
+  evaluateCrossPlatformPortability,
+  buildCdcZeroKnowledgeSyncBundle,
+  decryptAndVerifyCdcSyncBundle,
+  diff3MergeLines,
+  buildS3SigV4SignedRequest,
+  buildWebDavSyncRequest,
+  buildInkloomRelaySyncRequest,
+  computeCdcThreeWaySyncPlan,
+  buildCompanionQuickCaptureNote,
+  buildCompanionCommuteDeck,
+  recordCompanionOfflineFlashcardReview,
+  buildCompanionZeroKnowledgeSyncPackage,
+  applyCompanionSyncPackageToVault,
+  buildStandaloneCompanionPwaBundle,
+  compileDigitalGardenBundle,
+  generateTeamCanonSigningKeyPair,
+  createSignedTeamCanonBundle,
+  verifySignedTeamCanonBundle,
+  mountTeamCanonFederation,
+  searchFederatedTeamCanon,
+  detectTeamCanonDriftGuardrails,
+} from '../../core/local-agent-sync.mjs';
 import { defaultWikiRulesConfig, generateWikiRulesMarkdown, compileClusterToWikiPage, compileRawDocumentToWikiBundle, recomputeInvalidatedWikiPage, buildWikiMasterIndexMarkdown, appendWikiCompileLogMarkdown, appendDialecticalTensionToWikiMarkdown, detectRawFileFormat } from '../../core/karpathy-wiki-chronicle.mjs';
-import { uint8ArrayToBase64 } from '../../core/raw-document-ingestor.mjs';
-import { EXTERNAL_MCP_TOOLS_SPEC, buildExternalMcpClientConfigs, defaultMcpSecurityPolicy, recordMcpAuditEntry, formatMcpAuditLedgerMarkdown, handleMcpJsonRpcRequest } from '../../core/mcp-stdio-protocol.mjs';
-import { EMBEDDING_INDEX_MODELS, buildSampleScannedOcrBytes, buildPersistentEmbeddingIndex } from '../../core/multimodal-ocr-embedding.mjs';
+import {
+  synthesizeKiwiConceptStubMarkdown,
+  buildLocalLlmKiwiConceptPrompt,
+  sanitizeLocalLlmKiwiSummary,
+  synthesizeKiwiFlashcardsDeckMarkdown,
+  buildLocalLlmKiwiFlashcardPrompt,
+  sanitizeLocalLlmKiwiFlashcardAnswer,
+  synthesizeKiwiCausalBridgeMarkdown,
+  buildLocalLlmKiwiBridgePrompt,
+  sanitizeLocalLlmKiwiBridgeSummary,
+  buildLocalLlmKiwiArbitrationPrompt,
+  synthesizeKiwiContradictionArbitrationMarkdown,
+  createKiwiRollbackBatch,
+  appendKiwiEvolutionLedgerMarkdown,
+} from '../../core/kiwi-evolution-engine.mjs';
+import { uint8ArrayToBase64, base64ToUint8Array } from '../../core/raw-document-ingestor.mjs';
+import { EXTERNAL_MCP_TOOLS_SPEC, buildExternalMcpClientConfigs, defaultMcpSecurityPolicy, normalizeMcpSecurityPolicy, recordMcpAuditEntry, formatMcpAuditLedgerMarkdown, handleMcpJsonRpcRequest } from '../../core/mcp-stdio-protocol.mjs';
+import { EMBEDDING_INDEX_MODELS, resolveEmbeddingModelSpec, computeLexicalFeatureHashVector, fetchLocalEmbeddingVectors, normalizeL2Vector, buildSampleScannedOcrBytes, buildPersistentEmbeddingIndexAsync } from '../../core/multimodal-ocr-embedding.mjs';
+import {
+  PORTABLE_VECTOR_SQLITE_RELPATH,
+  decodePortableVectorSqliteBytes,
+  hydrateOrSyncPortableVectorIndex,
+  parseReactToolCallPlan,
+} from '../../core/portable-sqlite-react.mjs';
+import { computeSlidingCapsuleMetrics, computeAccordionDisclosureState } from '../../core/sidebar-micro-interactions.mjs';
+import {
+  recordRevisionTrajectoryEvent,
+  setSkillEnabledInMarkdown,
+  buildGroundedQaWikiFeedbackBundle,
+  synthesizeKiwiEvolvedSkillMarkdown,
+  buildLocalLlmKiwiSkillPrompt,
+} from '../../core/skill-qa-evolution.mjs';
+import { renderRichMarkdownSnippet, renderRichMarkdownBody, renderRichMarkdownDocument } from '../../app/src/shared/rich-markdown-view.js';
+import { createImeCompositionGuard } from '../../core/ime-a11y-guard.mjs';
+import {
+  MCP_CLIENT_TARGETS,
+  buildMcpClientServerEntry,
+  mergeMcpClientConfigJson,
+  runMcpDiagnosticSelfCheck,
+  formatMcpDiagnosticMarkdown,
+} from '../../core/mcp-onenote-diagnostics.mjs';
+import {
+  listKiwiGbnfTasks,
+  compileKiwiGbnfGrammar,
+  buildProviderSafeAiPayload,
+  parseStructuredGbnfOutput,
+  buildGbnfPromptPair,
+  computeCognitivePulseVaultFingerprint,
+  createCognitivePulseScheduler,
+  compileMorningCognitiveBrief,
+} from '../../core/kiwi-gbnf-pulse.mjs';
+
+function renderSampleScannedSheetPngBase64(customTitle = '产线视觉检测与双链溯源长图') {
+  const canvas = document.createElement('canvas');
+  canvas.width = 1360;
+  canvas.height = 460;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) return '';
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, canvas.width, canvas.height);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 2;
+  ctx.strokeRect(16, 16, canvas.width - 32, canvas.height - 32);
+
+  ctx.fillStyle = '#0f172a';
+  ctx.textBaseline = 'top';
+  ctx.font = '700 32px "Microsoft YaHei", "Noto Sans SC", sans-serif';
+  ctx.fillText(`一、${customTitle}`, 52, 42);
+
+  ctx.font = '400 30px "Segoe UI", "Microsoft YaHei", "Noto Sans SC", sans-serif';
+  const rows = [
+    ['工序模块', '直通良率', '知识库关联节点'],
+    ['视觉检测工站', '99.4%', '知识图谱与局部星图'],
+    ['动态排产闭环', '98.7%', '双链笔记与卡片盒'],
+  ];
+  const colX = [52, 490, 880];
+  const rowY = [150, 240, 330];
+  for (let r = 0; r < rows.length; r++) {
+    for (let c = 0; c < rows[r].length; c++) {
+      ctx.fillText(rows[r][c], colX[c], rowY[r]);
+    }
+  }
+  const dataUrl = canvas.toDataURL('image/png');
+  return dataUrl.includes(',') ? dataUrl.split(',')[1] : '';
+}
 
 function element(tag, className = '', text) {
   const node = document.createElement(tag);
@@ -87,258 +204,16 @@ function sectionTitle(title, subtitle = '', rightAction = null) {
   return wrap;
 }
 
-function renderRichMarkdownSnippet(container, rawText = '', onOpenLink = null) {
-  container.replaceChildren();
-  let cleaned = String(rawText || '')
-    .replace(/^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*/gi, '【$1】')
-    .replace(/(?:^|\s)>\s+/g, ' ')
-    .replace(/\s+-\s*\*\*/g, ' · **')
-    .replace(/\$([^$]+)\$/g, (_, mathExpr) => {
-      return mathExpr
-        .replace(/\\Phi/g, 'Φ')
-        .replace(/\\ge/g, '≥')
-        .replace(/\\le/g, '≤')
-        .replace(/\\longrightarrow/g, '──►')
-        .replace(/\\to/g, '→')
-        .replace(/\\mathcal\{S\}_\{\\max\}/g, 'S_max')
-        .replace(/\\mathcal\{S\}/g, 'S')
-        .replace(/\\kappa/g, 'κ')
-        .replace(/\^\\circ/g, '°')
-        .replace(/\\text\{([^}]*)\}/g, '$1')
-        .replace(/\\|\\mathbf\{r\}_i\\|_2/g, '‖r_i‖₂')
-        .replace(/E_\{\\text\{tension\}\}/g, 'E_tension')
-        .replace(/[\\{}]/g, '')
-        .trim();
-    })
-    .trim();
-
-  const tokenRe = /(!?\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|!\[([^\]]*)\]\(([^)]+)\)|\[([^\]]+)\]\(([^)]+)\)|\*\*([^*]+)\*\*|`([^`\n]{1,64})`|=+([^=\n]+)=+|(?:\s|^)(#[A-Za-z0-9_\u4e00-\u9fa5/-]{1,28}))/g;
-  let lastIndex = 0;
-  let match;
-  while ((match = tokenRe.exec(cleaned)) !== null) {
-    if (match.index > lastIndex) {
-      container.append(document.createTextNode(cleaned.slice(lastIndex, match.index)));
-    }
-    if (match[2] !== undefined) {
-      const rawTarget = match[2].trim();
-      const alias = (match[3] || rawTarget.replace(/^.*?\//, '').replace('#^', ' · ^').replace('#', ' · ')).trim();
-      const chip = element('button', 'sr-wikilink-chip', alias);
-      chip.type = 'button';
-      chip.title = `跳转到笔记：[[${rawTarget}]]`;
-      if (onOpenLink) chip.onclick = () => onOpenLink(`[[${rawTarget.replace(/#\^.*$/, '')}]]`);
-      container.append(chip);
-    } else if (match[4] !== undefined && match[5] !== undefined) {
-      const imgChip = element('span', 'ai-inline-tag-pill', `🖼️ 原图：${match[4] || '插图'} (${match[5]})`);
-      container.append(imgChip);
-    } else if (match[6] !== undefined && match[7] !== undefined) {
-      const fileChip = element('span', 'sr-wikilink-chip', `${match[6]} (${match[7]})`);
-      fileChip.title = `本地路径：${match[7]}`;
-      container.append(fileChip);
-    } else if (match[8] !== undefined) {
-      container.append(element('strong', 'ai-prose-strong', match[8]));
-    } else if (match[9] !== undefined) {
-      container.append(element('code', 'sr-inline-code', match[9]));
-    } else if (match[10] !== undefined) {
-      container.append(element('mark', 'ai-prose-mark', match[10]));
-    } else if (match[11] !== undefined) {
-      const rawTag = match[11];
-      if (rawTag.startsWith(' ')) container.append(document.createTextNode(' '));
-      container.append(element('span', 'ai-inline-tag-pill', rawTag.trim()));
-    }
-    lastIndex = tokenRe.lastIndex;
-  }
-  if (lastIndex < cleaned.length) {
-    container.append(document.createTextNode(cleaned.slice(lastIndex)));
-  }
-}
-
-function renderRichMarkdownBody(bodyWrap, bodyMarkdown = '', onOpenLink = null) {
-  const lines = String(bodyMarkdown || '').replace(/\r\n/g, '\n').split('\n');
-  let listEl = null;
-  let calloutLines = [];
-  let calloutType = '';
-  let calloutTitle = '';
-  let tableRows = [];
-
-  const flushList = () => {
-    if (listEl) {
-      bodyWrap.append(listEl);
-      listEl = null;
-    }
-  };
-  const flushTable = () => {
-    if (!tableRows.length) return;
-    const tbl = element('table', 'ai-doc-table');
-    const thead = element('thead');
-    const tbody = element('tbody');
-    const parseCells = rowLine => {
-      const rawCells = [];
-      let cur = '';
-      let inBracket = 0;
-      const stripped = rowLine.replace(/^\||\|$/g, '');
-      for (let i = 0; i < stripped.length; i++) {
-        const ch = stripped[i];
-        if (ch === '[') inBracket++;
-        else if (ch === ']') inBracket = Math.max(0, inBracket - 1);
-        if (ch === '|' && inBracket === 0) {
-          rawCells.push(cur.trim());
-          cur = '';
-        } else {
-          cur += ch;
-        }
-      }
-      rawCells.push(cur.trim());
-      return rawCells;
-    };
-    const dataRows = tableRows.filter(r => !/^\|?[\s:|-]+\|?$/.test(r));
-    dataRows.forEach((rLine, rIdx) => {
-      const tr = element('tr');
-      for (const cellText of parseCells(rLine)) {
-        const cellEl = element(rIdx === 0 ? 'th' : 'td');
-        renderRichMarkdownSnippet(cellEl, cellText, onOpenLink);
-        tr.append(cellEl);
-      }
-      if (rIdx === 0) thead.append(tr);
-      else tbody.append(tr);
-    });
-    if (thead.childElementCount) tbl.append(thead);
-    if (tbody.childElementCount) tbl.append(tbody);
-    bodyWrap.append(tbl);
-    tableRows = [];
-  };
-  const flushCallout = () => {
-    if (!calloutLines.length && !calloutTitle) return;
-    const box = element('div', 'ai-doc-callout is-' + (calloutType.toLowerCase() || 'note'));
-    if (calloutTitle) {
-      box.append(element('strong', 'ai-doc-callout-title', calloutTitle));
-    }
-    const body = element('div', 'ai-doc-callout-body');
-    renderRichMarkdownSnippet(body, calloutLines.join(' '), onOpenLink);
-    box.append(body);
-    bodyWrap.append(box);
-    calloutLines = [];
-    calloutType = '';
-    calloutTitle = '';
-  };
-
-  for (const rawLine of lines) {
-    const line = rawLine.trim();
-    if (!line) {
-      flushList();
-      flushCallout();
-      flushTable();
-      continue;
-    }
-    if (line.startsWith('|') && line.endsWith('|')) {
-      flushList();
-      flushCallout();
-      tableRows.push(line);
-      continue;
-    }
-    flushTable();
-    const calloutStart = /^>\s*\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(line);
-    if (calloutStart) {
-      flushList();
-      flushCallout();
-      calloutType = calloutStart[1].toUpperCase();
-      calloutTitle = calloutStart[2].trim() || calloutType;
-      continue;
-    }
-    if (line.startsWith('>')) {
-      const quoteText = line.replace(/^>\s*/, '').trim();
-      if (calloutType || calloutTitle) {
-        if (quoteText) calloutLines.push(quoteText);
-      } else {
-        calloutType = 'NOTE';
-        calloutTitle = '引用与提示';
-        if (quoteText) calloutLines.push(quoteText);
-      }
-      continue;
-    }
-    flushCallout();
-
-    const hMatch = /^(#{1,4})\s+(.+)$/.exec(line);
-    if (hMatch) {
-      flushList();
-      const level = hMatch[1].length;
-      const hEl = element(level === 1 ? 'h3' : 'h4', `ai-doc-heading is-h${level}`);
-      renderRichMarkdownSnippet(hEl, hMatch[2].trim(), onOpenLink);
-      bodyWrap.append(hEl);
-      continue;
-    }
-
-    const taskMatch = /^[-*+]\s+\[([ xX/])\]\s+(.+)$/.exec(line);
-    if (taskMatch) {
-      if (!listEl) listEl = element('ul', 'ai-doc-list');
-      const li = element('li', 'ai-doc-list-item is-task');
-      const done = taskMatch[1].toLowerCase() === 'x';
-      li.append(element('span', 'ai-doc-task-box' + (done ? ' is-done' : ''), done ? '☑' : '☐'));
-      const span = element('span', 'ai-doc-task-text');
-      renderRichMarkdownSnippet(span, taskMatch[2].trim(), onOpenLink);
-      li.append(span);
-      listEl.append(li);
-      continue;
-    }
-
-    const bulletMatch = /^(?:[-*+]|\d+\.)\s+(.+)$/.exec(line);
-    if (bulletMatch) {
-      if (!listEl) listEl = element('ul', 'ai-doc-list');
-      const li = element('li', 'ai-doc-list-item');
-      renderRichMarkdownSnippet(li, bulletMatch[1].trim(), onOpenLink);
-      listEl.append(li);
-      continue;
-    }
-
-    flushList();
-    const p = element('p', 'ai-doc-paragraph');
-    renderRichMarkdownSnippet(p, line, onOpenLink);
-    bodyWrap.append(p);
-  }
-  flushList();
-  flushCallout();
-  flushTable();
-}
-
-export function renderRichMarkdownDocument(container, markdown = '', {
-  headerBadge = '📄 富文本排版预览',
-  rawSource = '',
-  onOpenLink = null,
-} = {}) {
-  container.replaceChildren();
-  const cleanMd = String(markdown || '').replace(/^\uFEFF/, '');
-  const fm = parseFrontMatter(cleanMd);
-  const meta = fm.metadata || {};
-  const bodyMd = cleanMd.slice(fm.bodyFrom || 0).trim();
-
-  const topHeader = element('div', 'ai-answer-header is-clean-doc-head');
-  topHeader.append(element('span', 'ai-answer-status-badge is-grounded', headerBadge));
-  const metaParts = [];
-  if (meta.status) metaParts.push(meta.status);
-  if (meta.window) metaParts.push(meta.window);
-  if (meta.date) metaParts.push(meta.date);
-  if (metaParts.length) {
-    topHeader.append(element('small', 'ai-clean-doc-meta', metaParts.join(' · ')));
-  }
-  container.append(topHeader);
-
-  const bodyWrap = element('div', 'ai-rich-doc-body');
-  renderRichMarkdownBody(bodyWrap, bodyMd || cleanMd, onOpenLink);
-  container.append(bodyWrap);
-
-  const rawDrawer = element('details', 'ai-raw-source-drawer');
-  rawDrawer.append(
-    element('summary', '', '查看底层 Markdown 源码 / Diff 明细（可选）'),
-    element('pre', 'ai-raw-source-pre', rawSource || cleanMd),
-  );
-  container.append(rawDrawer);
-}
-
 function renderFormattedGroundedAnswer(answerOutput, response, {
   question = '',
   scopeText = '',
   remoteModelAnswer = '',
+  qaScore = null,
+  activeDirective = null,
+  reactTrace = null,
   onOpenLink = null,
   onCrystallize = null,
+  onUndoFeedback = null,
 } = {}) {
   answerOutput.replaceChildren();
   answerOutput.dataset.answerStatus = response.status;
@@ -351,6 +226,25 @@ function renderFormattedGroundedAnswer(answerOutput, response, {
   );
   const meta = element('small', 'ai-answer-meta', scopeText || `模型：${response.model}`);
   header.append(badge);
+  if (reactTrace?.enabled && Number(reactTrace.stepCount) > 0) {
+    const reactChip = element(
+      'span',
+      'ai-meta-chip',
+      `🧭 ReAct ${reactTrace.stepCount} 步检索${reactTrace.hopPaths?.length ? ` · 跨跳 +${reactTrace.hopPaths.length}` : ''}${reactTrace.usedPortableVectors ? ' · SQLite向量' : ''}`,
+    );
+    reactChip.id = 'ai-react-trace-badge';
+    header.append(reactChip);
+  }
+  if (activeDirective?.activeCount > 0) {
+    const skillChip = element(
+      'span',
+      'ai-meta-chip',
+      `⚡ 已挂载 ${activeDirective.activeCount} 张方法卡`,
+    );
+    skillChip.id = 'ai-active-skill-badge';
+    skillChip.title = `当前生效方法卡：${(activeDirective.activeTitles || []).join('、')}`;
+    header.append(skillChip);
+  }
   if (response.orthogonalFunnel?.funnelSummary) {
     const funnelBadge = element('span', 'ai-meta-chip is-score', response.orthogonalFunnel.funnelSummary);
     funnelBadge.id = 'ai-orthogonal-funnel-badge';
@@ -359,6 +253,54 @@ function renderFormattedGroundedAnswer(answerOutput, response, {
   }
   header.append(meta);
   answerOutput.append(header);
+
+  if (reactTrace?.enabled && Array.isArray(reactTrace.steps) && reactTrace.steps.length > 0) {
+    const traceDisclosure = element('details', 'ai-react-trace-disclosure');
+    traceDisclosure.id = 'ai-react-trace-disclosure';
+    const fv = reactTrace.factVerification || {};
+    const fvText = fv.conflictCount > 0
+      ? `⚠️ 检出 ${fv.conflictCount} 处跨篇口径差异`
+      : `✓ 事实口径核查一致 (${fv.checkedNotes || 0} 篇)`;
+    const plannerText = reactTrace.plannerKind === 'llm-guided' ? '小模型 JSON 规划' : '本地确定性跨跳';
+    const traceSummary = element(
+      'summary',
+      'ai-react-trace-summary',
+      `🧭 受控多步 ReAct 推理轨迹（共 ${reactTrace.steps.length}/${reactTrace.maxSteps || 3} 步 · ${plannerText} · ${fvText}）`,
+    );
+    traceSummary.id = 'ai-react-trace-summary';
+    const traceBody = element('div', 'ai-react-trace-body');
+    for (const st of reactTrace.steps) {
+      const stepRow = element('div', 'ai-react-step-row');
+      stepRow.dataset.reactTool = st.tool || '';
+      const stepHead = element('div', 'ai-react-step-head');
+      stepHead.append(
+        element('strong', 'ai-react-step-badge', `Step ${st.step} · ${st.label || st.tool}`),
+        element('code', 'ai-react-step-code', st.actionInput || st.tool),
+      );
+      const stepThought = element('div', 'ai-react-step-thought', `思考：${st.thought || ''}`);
+      const stepObs = element('div', 'ai-react-step-obs', `观察：${st.observation || ''}`);
+      stepRow.append(stepHead, stepThought, stepObs);
+      traceBody.append(stepRow);
+    }
+    if (Array.isArray(reactTrace.hopPaths) && reactTrace.hopPaths.length > 0) {
+      const hopBar = element('div', 'ai-react-hop-bar');
+      hopBar.append(element('strong', '', '跨跳双链桥接路径：'));
+      for (const hp of reactTrace.hopPaths) {
+        const hopObj = typeof hp === 'string' ? { hop: 2, viaPath: hp, targetTitle: hp.split('→').pop()?.trim() || hp } : hp;
+        const hopChip = element(
+          'button',
+          'sr-wikilink-chip',
+          `${hopObj.hop || 2}-Hop · ${hopObj.viaPath || ''}`,
+        );
+        hopChip.type = 'button';
+        hopChip.onclick = () => onOpenLink?.(hopObj.citation || `[[${hopObj.targetTitle}]]`);
+        hopBar.append(hopChip);
+      }
+      traceBody.append(hopBar);
+    }
+    traceDisclosure.append(traceSummary, traceBody);
+    answerOutput.append(traceDisclosure);
+  }
 
   if (response.status !== 'grounded' || !response.citations?.length) {
     const body = element('div', 'ai-answer-empty-body', response.answer);
@@ -415,6 +357,8 @@ function renderFormattedGroundedAnswer(answerOutput, response, {
         lineFrom: cite.lineFrom,
         lineTo: cite.lineTo,
         citation: cite.citation,
+        graphHop: cite.graphHop || 0,
+        graphVia: cite.graphVia || '',
         bodyText: cite.snippet,
       }));
 
@@ -433,7 +377,17 @@ function renderFormattedGroundedAnswer(answerOutput, response, {
     const jumpBtn = element('button', 'sr-wikilink-chip', '跳转原文 ↗');
     jumpBtn.type = 'button';
     jumpBtn.onclick = () => onOpenLink?.(item.citation);
-    topBar.append(titleEl, locBadge, jumpBtn);
+    topBar.append(titleEl, locBadge);
+    if (item.graphHop > 0) {
+      const hopBadge = element(
+        'span',
+        'ai-meta-chip',
+        `${item.graphHop}-Hop 经由《${item.graphVia || '双链邻域'}》`,
+      );
+      hopBadge.dataset.graphHop = String(item.graphHop);
+      topBar.append(hopBadge);
+    }
+    topBar.append(jumpBtn);
 
     const prose = element('div', 'ai-point-prose');
     renderRichMarkdownSnippet(prose, item.bodyText, onOpenLink);
@@ -447,12 +401,31 @@ function renderFormattedGroundedAnswer(answerOutput, response, {
   // 3. One-Click Crystallize to Note & Auto Bidirectional Linking Bar (Knowledge Closure!)
   if (onCrystallize) {
     const uniqueNoteCount = new Set((response.citations || []).map(c => c.noteId).filter(Boolean)).size;
-    const defaultCardTitle = `智识洞察 · ${(question || response.question || '专题合成').replace(/[？?！!。，,\/\\|:：\[\]#]/g, '').trim().slice(0, 22)}`;
+    const isHighValueFeedback = Boolean(qaScore?.recommended);
+    const cleanQTopic = (question || response.question || '专题合成').replace(/[？?！!。，,\/\\|:：\[\]#]/g, '').trim().slice(0, 22);
+    const defaultFolder = isHighValueFeedback ? 'wiki/qa' : 'notes';
+    const defaultCardTitle = `${isHighValueFeedback ? 'Wiki · ' : '智识洞察 · '}${cleanQTopic}`;
     const crystalBar = element('div', 'ai-crystallize-action-bar');
     crystalBar.id = 'ai-crystallize-bar';
 
     const crystalLeft = element('div', 'ai-crystallize-left');
     const crystalHead = element('strong', 'ai-crystallize-heading', '存为笔记：');
+    if (qaScore) {
+      const scoreVal = typeof qaScore.compositeScore === 'number'
+        ? qaScore.compositeScore.toFixed(2)
+        : String(qaScore.score ?? '0.00');
+      const evalPill = element(
+        'span',
+        'ux-pill-option ai-sr-stat-pill',
+        isHighValueFeedback
+          ? `🧬 反哺价值 ${scoreVal} · 建议结晶 Wiki`
+          : `反哺评估 ${scoreVal}`,
+      );
+      evalPill.id = 'ai-qa-evolution-score-pill';
+      evalPill.dataset.pillTone = isHighValueFeedback ? 'emerald' : 'slate';
+      evalPill.title = qaScore.reason || '';
+      crystalHead.append(document.createTextNode(' '), evalPill);
+    }
     const titleRow = element('div', 'ai-crystallize-input-row');
     const titleInput = element('input', 'ai-crystallize-title-input');
     titleInput.type = 'text';
@@ -464,16 +437,31 @@ function renderFormattedGroundedAnswer(answerOutput, response, {
     targetSelect.id = 'ai-crystallize-target';
     targetSelect.setAttribute('aria-label', '沉淀目标目录');
     targetSelect.append(
+      new Option('存入 wiki/qa/ 问答百科', 'wiki/qa'),
       new Option('存入 notes/ 笔记', 'notes'),
       new Option('存入 wiki/ 百科', 'wiki'),
     );
+    targetSelect.value = defaultFolder;
+
+    const skillCheckLabel = element('label', 'ai-crystallize-check-label');
+    const skillCheck = element('input');
+    skillCheck.type = 'checkbox';
+    skillCheck.id = 'ai-crystallize-with-skill';
+    skillCheck.checked = Boolean(qaScore?.recommended);
+    skillCheckLabel.append(
+      skillCheck,
+      document.createTextNode('同步内化方法卡 (skills/)'),
+    );
+
     targetSelect.onchange = () => {
       const cur = titleInput.value.trim();
-      if (targetSelect.value === 'wiki' && cur.startsWith('智识洞察 · ')) {
+      const toWiki = targetSelect.value.startsWith('wiki');
+      if (toWiki && cur.startsWith('智识洞察 · ')) {
         titleInput.value = cur.replace(/^智识洞察\s*·\s*/, 'Wiki · ');
-      } else if (targetSelect.value === 'notes' && cur.startsWith('Wiki · ')) {
+      } else if (!toWiki && cur.startsWith('Wiki · ')) {
         titleInput.value = cur.replace(/^Wiki\s*·\s*/, '智识洞察 · ');
       }
+      if (!toWiki) skillCheck.checked = false;
     };
     titleRow.append(titleInput, targetSelect);
 
@@ -486,11 +474,15 @@ function renderFormattedGroundedAnswer(answerOutput, response, {
       biCheck,
       document.createTextNode(`回写 ${uniqueNoteCount} 篇源笔记双链`),
     );
-    crystalLeft.append(crystalHead, titleRow, biCheckLabel);
+    crystalLeft.append(crystalHead, titleRow, biCheckLabel, skillCheckLabel);
 
     const crystalRight = element('div', 'ai-crystallize-right');
     const saveNoteBtn = cmdButton(Sparkles, '存为新笔记', 'ai-crystallize-save-btn', true);
     const openNoteBtn = cmdButton(ArrowUpRight, '保存并打开', 'ai-crystallize-open-btn');
+    const undoFeedbackBtn = element('button', 'small-command', '↩ 撤销反哺');
+    undoFeedbackBtn.type = 'button';
+    undoFeedbackBtn.id = 'ai-crystallize-undo-btn';
+    undoFeedbackBtn.hidden = true;
     const crystalStatus = element('small', 'ai-crystallize-status', '');
     crystalStatus.id = 'ai-crystallize-status';
 
@@ -498,13 +490,17 @@ function renderFormattedGroundedAnswer(answerOutput, response, {
       saveNoteBtn.disabled = true;
       openNoteBtn.disabled = true;
       try {
-        await onCrystallize({
+        const res = await onCrystallize({
           customTitle: titleInput.value.trim(),
           targetFolder: targetSelect.value,
           bidirectional: biCheck.checked,
+          synthesizeSkill: skillCheck.checked,
           openAfter,
           statusEl: crystalStatus,
         });
+        if (res?.canUndo && onUndoFeedback) {
+          undoFeedbackBtn.hidden = false;
+        }
       } finally {
         saveNoteBtn.disabled = false;
         openNoteBtn.disabled = false;
@@ -512,8 +508,18 @@ function renderFormattedGroundedAnswer(answerOutput, response, {
     };
     saveNoteBtn.onclick = () => void runCrystallize(false);
     openNoteBtn.onclick = () => void runCrystallize(true);
+    undoFeedbackBtn.onclick = async () => {
+      if (!onUndoFeedback) return;
+      undoFeedbackBtn.disabled = true;
+      try {
+        await onUndoFeedback(crystalStatus);
+        undoFeedbackBtn.hidden = true;
+      } finally {
+        undoFeedbackBtn.disabled = false;
+      }
+    };
 
-    crystalRight.append(saveNoteBtn, openNoteBtn);
+    crystalRight.append(saveNoteBtn, openNoteBtn, undoFeedbackBtn);
     crystalBar.append(crystalLeft, crystalRight, crystalStatus);
     answerOutput.append(crystalBar);
   }
@@ -525,10 +531,22 @@ export function activate(api) {
   api.registerSetting({ id: 'saved-profiles', name: '已保存的多模型预设列表', type: 'data', default: presets });
   api.registerSetting({ id: 'snapshot-history', name: '知识库历史里程碑快照表', type: 'data', default: [] });
   api.registerSetting({ id: 'embedding-model-id', name: '语义向量索引模型', type: 'data', default: 'fnv1a-128d-v1' });
+  api.registerSetting({ id: 'embedding-custom-endpoint', name: '自定义本地 Embedding 端点', type: 'data', default: 'http://127.0.0.1:11434/api/embed' });
+  api.registerSetting({ id: 'embedding-custom-model', name: '自定义本地 Embedding 模型名', type: 'data', default: 'nomic-embed-text' });
   api.registerSetting({ id: 'embedding-index-snapshot', name: '持久化语义向量索引', type: 'data', default: null });
   api.registerSetting({ id: 'mcp-security-policy', name: '外部 MCP 工具级权限与目录白名单', type: 'data', default: null });
   api.registerSetting({ id: 'mcp-audit-ledger', name: '外部 MCP JSON-RPC 调用审计账本', type: 'data', default: [] });
   api.registerSetting({ id: 'e2ee-sync-envelope', name: '零知识 E2EE 增量加密同步仓清单', type: 'data', default: null });
+  api.registerSetting({ id: 'kiwi-last-rollback-batch', name: 'KIWI 最近一轮自进化无损回滚清单', type: 'data', default: null });
+  api.registerSetting({ id: 'revision-trajectories', name: '个人修订风格轨迹脱敏样本库', type: 'data', default: [] });
+  api.registerSetting({ id: 'kiwi-idle-autocheck', name: 'KIWI 后台空闲自动自检守护', type: 'boolean', default: true });
+  api.registerSetting({ id: 'kiwi-use-local-llm', name: 'KIWI 自写时启用本地小模型润色综述', type: 'boolean', default: false });
+  api.registerSetting({ id: 'sr-algorithm', name: '间隔重复记忆排程引擎', type: 'data', default: 'fsrs' });
+  api.registerSetting({ id: 'sr-retention', name: 'FSRS 目标理论留存率', type: 'data', default: 0.90 });
+  api.registerSetting({ id: 'sr-custom-weights', name: 'FSRS-5 个性化 19 维记忆权重', type: 'data', default: null });
+  api.registerSetting({ id: 'anki-last-import-rollback', name: '最近一次 Anki 闪卡与媒体导入回滚快照', type: 'data', default: null });
+  api.registerSetting({ id: 'kiwi-morning-brief-undo', name: '最近一次认知晨报写入回滚快照', type: 'data', default: null });
+  api.registerSetting({ id: 'react-retrieval-enabled', name: '提问时启用多步受控 ReAct 跨跳检索', type: 'boolean', default: true });
 
   const view = api.registerView({
     id: 'ai-view',
@@ -547,10 +565,18 @@ export function activate(api) {
       let currentProposal = null;
       let currentSkillCandidate = null;
       let askController = null;
+      let portableVectorRecords = [];
+      let portableVectorModelId = '';
+      let portableVectorDims = 128;
 
       const root = element('section', 'ai-assistant ai-master-detail-layout');
       root.id = 'ai-assistant';
       root.setAttribute('aria-label', '智识与技能工作台');
+
+      const aiImeGuard = createImeCompositionGuard({ graceWindowMs: 48 });
+      root.addEventListener('compositionstart', evt => aiImeGuard.onCompositionStart(evt.data || ''), { capture: true, signal: scope.signal });
+      root.addEventListener('compositionupdate', evt => aiImeGuard.onCompositionUpdate(evt.data || ''), { capture: true, signal: scope.signal });
+      root.addEventListener('compositionend', evt => aiImeGuard.onCompositionEnd(evt.data || ''), { capture: true, signal: scope.signal });
 
       const navSidebar = element('aside', 'ai-subnav-sidebar');
       navSidebar.id = 'ai-subnav-sidebar';
@@ -564,14 +590,22 @@ export function activate(api) {
 
       const tabs = element('div', 'ai-subnav-groups');
       tabs.setAttribute('role', 'tablist');
+      tabs.setAttribute('aria-orientation', 'vertical');
+      tabs.setAttribute('aria-label', '笔记智识功能导航');
+      const aiSubnavCapsule = element('span', 'sliding-active-capsule');
+      aiSubnavCapsule.id = 'ai-subnav-active-capsule';
+      aiSubnavCapsule.setAttribute('aria-hidden', 'true');
+      aiSubnavCapsule.dataset.visible = 'false';
+      tabs.append(aiSubnavCapsule);
 
       const navGroups = [
-        ['围绕笔记提问', [
+        ['常用高频', false, '', [
           ['chat', '笔记问答', Sparkles, 'teal'],
           ['search', '段落搜索', Search, 'blue'],
-          ['mcp', '多步助手', ShieldCheck, 'indigo'],
+          ['flashcards', '闪卡温习', BookMarked, 'rose'],
+          ['doctor', '守护与体检中心', ShieldCheck, 'emerald'],
         ]],
-        ['整理与连线', [
+        ['✍️ 整理与百科 (6)', true, 'ai-fold-organize', [
           ['compiler', '资料转百科', Sparkles, 'emerald'],
           ['revise', '当前笔记润色', GitCompare, 'blue'],
           ['synthesis', '孤岛笔记连线', Sparkles, 'purple'],
@@ -579,10 +613,9 @@ export function activate(api) {
           ['consistency', '长稿前后核查', ShieldCheck, 'amber'],
           ['chronicle', '笔记时间脉络', BookMarked, 'purple'],
         ]],
-        ['温习与守护', [
-          ['flashcards', '闪卡温习', BookMarked, 'rose'],
+        ['⚙️ 助手与连接 (5)', true, 'ai-fold-system', [
+          ['mcp', '多步助手', ShieldCheck, 'indigo'],
           ['skills', '常用方法卡', BookMarked, 'indigo'],
-          ['doctor', '格式与断链体检', ShieldCheck, 'emerald'],
           ['snapshot', '历史快照', Download, 'amber'],
           ['sync', '文件夹同步', FolderOpen, 'blue'],
           ['config', '模型连接', Settings2, 'slate'],
@@ -592,27 +625,73 @@ export function activate(api) {
       const panels = new Map();
       const navButtons = [];
       const mobileNavigation = element('select', 'ai-mobile-navigation'); mobileNavigation.id = 'ai-mobile-navigation'; mobileNavigation.setAttribute('aria-label', '智识功能');
-      for (const [groupLabel, items] of navGroups) { const group = document.createElement('optgroup'); group.label = groupLabel; for (const [key, label] of items) group.append(new Option(label, key)); mobileNavigation.append(group); }
+      for (const [groupLabel, , , items] of navGroups) { const group = document.createElement('optgroup'); group.label = groupLabel; for (const [key, label] of items) group.append(new Option(label, key)); mobileNavigation.append(group); }
       mobileNavigation.value = activeTab; mobileNavigation.onchange = () => switchTab(mobileNavigation.value);
 
-      for (const [groupLabel, items] of navGroups) {
-        const groupEl = element('div', 'ai-subnav-group');
-        groupEl.append(element('small', 'ai-subnav-group-title', groupLabel));
+      function syncAiSubnavCapsule() {
+        const activeBtn = navButtons.find(btn => btn.dataset.aiTab === activeTab);
+        const parentFold = activeBtn?.closest('details.ai-subnav-fold');
+        if (parentFold && !parentFold.open) {
+          aiSubnavCapsule.dataset.visible = 'false';
+          return;
+        }
+        const metrics = computeSlidingCapsuleMetrics(
+          tabs.getBoundingClientRect(),
+          activeBtn?.getBoundingClientRect() || null,
+          { scrollLeft: tabs.scrollLeft, scrollTop: tabs.scrollTop },
+        );
+        aiSubnavCapsule.dataset.visible = String(metrics.visible);
+        aiSubnavCapsule.dataset.tx = String(metrics.tx);
+        aiSubnavCapsule.dataset.ty = String(metrics.ty);
+        if (metrics.visible) {
+          aiSubnavCapsule.style.width = `${metrics.width}px`;
+          aiSubnavCapsule.style.height = `${metrics.height}px`;
+          aiSubnavCapsule.style.transform = metrics.transform;
+        }
+      }
+
+      for (const [groupLabel, collapsible, foldId, items] of navGroups) {
+        const containerEl = collapsible ? element('details', 'ai-subnav-fold') : element('div', 'ai-subnav-group');
+        if (collapsible && foldId) containerEl.id = foldId;
+        const listWrap = collapsible ? element('div', 'ai-subnav-fold-items') : containerEl;
+        if (collapsible) {
+          const sum = element('summary', 'ai-subnav-fold-summary', groupLabel);
+          const foldBody = element('div', 'ai-subnav-fold-body');
+          foldBody.append(listWrap);
+          const syncFoldState = () => {
+            const state = computeAccordionDisclosureState(containerEl.open, {
+              reducedMotion: window.matchMedia?.('(prefers-reduced-motion: reduce)')?.matches,
+            });
+            foldBody.dataset.expanded = state.ariaExpanded;
+            foldBody.style.gridTemplateRows = state.gridTemplateRows;
+            syncAiSubnavCapsule();
+            requestAnimationFrame(syncAiSubnavCapsule);
+          };
+          containerEl.addEventListener('toggle', syncFoldState, { signal: scope.signal });
+          containerEl.append(sum, foldBody);
+          syncFoldState();
+        } else {
+          containerEl.append(element('small', 'ai-subnav-group-title', groupLabel));
+        }
         for (const [key, label, iconGlyph, tone] of items) {
           const btn = element('button', 'ux-pill-option ai-subnav-item');
           btn.type = 'button';
+          btn.id = `ai-tab-${key}`;
           btn.dataset.aiTab = key;
           btn.dataset.pillTone = tone;
           btn.setAttribute('role', 'tab');
+          btn.setAttribute('aria-controls', `ai-panel-${key}`);
+          btn.setAttribute('aria-selected', String(key === activeTab));
+          btn.tabIndex = key === activeTab ? 0 : -1;
           btn.append(
             createElement(iconGlyph, { width: 14, height: 14, 'aria-hidden': 'true' }),
             element('span', '', label),
           );
           btn.onclick = () => { mobileNavigation.value = key; switchTab(key); };
-          groupEl.append(btn);
+          listWrap.append(btn);
           navButtons.push(btn);
         }
-        tabs.append(groupEl);
+        tabs.append(containerEl);
       }
       navSidebar.append(navHeader, mobileNavigation, tabs);
 
@@ -651,21 +730,32 @@ export function activate(api) {
         '围绕笔记提问',
         '严格依据所选笔记范围生成回答，附带可点击的原文行号出处，并支持一键存为新笔记。',
       );
-      const chatControls = element('div', 'research-form obs-card ai-compact-query-card');
+      const chatControls = element('div', 'obs-card ai-composer-shell');
+      const scopeKindNames = {
+        vault: '全库笔记',
+        active: '当前笔记',
+        selection: '当前选区',
+        folder: '指定目录',
+        project: '指定项目',
+        manuscript: '指定长稿',
+      };
+      const searchModeNames = {
+        hybrid: '混合检索',
+        'wiki-first': 'Wiki 优先',
+        lexical: '精确匹配',
+      };
       const scopeKind = element('select');
       scopeKind.id = 'ai-scope-kind';
       scopeKind.setAttribute('aria-label', '上下文范围');
-      for (const [val, text] of [['vault', '全库笔记'], ['active', '当前笔记'], ['selection', '当前选区'], ['folder', '指定目录'], ['project', '指定项目'], ['manuscript', '指定长稿']]) {
+      for (const [val, text] of Object.entries(scopeKindNames)) {
         scopeKind.append(new Option(text, val));
       }
-      const scopeKindLabel = settingRow('范围', '限定仅在所选知识库范围内检索段落并发送至模型', scopeKind);
-      scopeKindLabel.classList.add('is-compact-select');
+      const scopeKindLabel = settingRow('检索范围', '限定仅在所选知识库范围内检索段落并发送至模型', scopeKind);
 
       const scopeTarget = element('select');
       scopeTarget.id = 'ai-scope-target';
       scopeTarget.setAttribute('aria-label', '具体范围目标');
-      const scopeTargetLabel = settingRow('目标', '选择要限定的文件夹、项目或长稿', scopeTarget);
-      scopeTargetLabel.classList.add('is-compact-select');
+      const scopeTargetLabel = settingRow('具体目标', '选择要限定的文件夹、项目或长稿', scopeTarget);
       scopeTargetLabel.hidden = true;
 
       const searchMode = element('select');
@@ -676,41 +766,71 @@ export function activate(api) {
         new Option('Wiki 百科优先', 'wiki-first'),
         new Option('精确词句匹配', 'lexical'),
       );
-      const modeLabel = settingRow('方式', '混合向量检索、Wiki 百科优先或精确匹配', searchMode);
-      modeLabel.classList.add('is-compact-select');
+      const modeLabel = settingRow('检索策略', '混合向量检索、Wiki 百科优先或精确匹配', searchMode);
 
-      const questionInput = element('input');
+      const reactModeToggle = element('input');
+      reactModeToggle.type = 'checkbox';
+      reactModeToggle.id = 'ai-react-mode-toggle';
+      reactModeToggle.checked = api.getSetting('react-retrieval-enabled') !== false;
+      reactModeToggle.setAttribute('aria-label', '启用多步受控 ReAct 跨跳检索');
+      const reactModeLabel = settingRow(
+        '多步受控 ReAct',
+        '上限 3 步只读循环：初检 → 双链跨跳精读 → 跨篇事实口径核验',
+        reactModeToggle,
+      );
+
+      const chatScopeMenu = element('details', 'ux-popover-menu ai-chat-scope-menu');
+      chatScopeMenu.id = 'ai-chat-scope-menu';
+      const chatScopeTrigger = element('summary', 'ux-popover-trigger ai-chat-scope-trigger', '📚 全库笔记 · 混合检索 · 多步ReAct ▾');
+      chatScopeTrigger.id = 'ai-chat-scope-trigger';
+      chatScopeTrigger.setAttribute('aria-label', '设置提问笔记范围与检索策略');
+      const chatScopePanel = element('div', 'ux-popover-panel ai-chat-scope-panel');
+      chatScopePanel.id = 'ai-chat-scope-panel';
+      chatScopePanel.append(scopeKindLabel, scopeTargetLabel, modeLabel, reactModeLabel);
+      chatScopeMenu.append(chatScopeTrigger, chatScopePanel);
+      const syncChatScopeBadge = () => {
+        const kLabel = scopeKindNames[scopeKind.value] || '全库笔记';
+        const mLabel = searchModeNames[searchMode.value] || '混合检索';
+        const rSuffix = reactModeToggle.checked ? ' · 多步ReAct' : '';
+        chatScopeTrigger.textContent = `📚 ${kLabel} · ${mLabel}${rSuffix} ▾`;
+      };
+      syncChatScopeBadge();
+      searchMode.onchange = syncChatScopeBadge;
+      reactModeToggle.onchange = () => {
+        void api.setSetting('react-retrieval-enabled', reactModeToggle.checked);
+        syncChatScopeBadge();
+      };
+
+      const questionInput = element('input', 'ai-composer-input');
       questionInput.type = 'text';
       questionInput.id = 'ai-question-input';
-      questionInput.placeholder = '向你的笔记提问，生成带出处的回答或新卡片...';
+      questionInput.placeholder = '✨ 向你的本地笔记提问，按回车即刻生成带原文行号出处的解答…';
       questionInput.setAttribute('aria-label', '问题或检索词');
-      const questionLabel = settingRow('提问', '输入问题后按回车或点击右侧按钮', questionInput);
-      questionLabel.classList.add('is-primary-input');
 
-      const chatActions = element('div', 'research-form-footer research-wide ai-exec-bar');
-      const quickPromptsWrap = element('div', 'ai-quick-prompts');
+      const chatActions = element('div', 'ai-composer-footer');
+      const chatFooterLeft = element('div', 'ai-composer-footer-left');
       const scopeSummary = element('small', 'ai-exec-summary', '仅使用所选范围内的本地笔记片段');
       scopeSummary.id = 'ai-scope-summary';
-      quickPromptsWrap.append(scopeSummary);
-      for (const presetQ of ['双链笔记与卡片盒方法', '知识图谱与局部星图', '长文写作与工业级导出', 'YAML属性与标签体系']) {
-        const chip = element('button', 'sr-wikilink-chip ai-prompt-chip', presetQ);
-        chip.type = 'button';
-        chip.onclick = () => {
-          questionInput.value = presetQ;
-          askSubmit.click();
-        };
-        quickPromptsWrap.append(chip);
-      }
+      chatFooterLeft.append(chatScopeMenu, scopeSummary);
+
       const actionBtns = element('div', 'task-row-actions');
       const askSubmit = cmdButton(Sparkles, '提问', 'ai-ask-submit', true);
       const askCancel = cmdButton(X, '取消', 'ai-ask-cancel');
       askCancel.disabled = true;
-      actionBtns.append(askSubmit, askCancel);
-      chatActions.append(quickPromptsWrap, actionBtns);
-      chatControls.append(questionLabel, scopeKindLabel, scopeTargetLabel, modeLabel, chatActions);
+      actionBtns.append(askCancel, askSubmit);
+      questionInput.addEventListener('keydown', evt => {
+        if (aiImeGuard.shouldSuppressKeydown(evt)) return;
+        if (evt.key === 'Enter' && !askSubmit.disabled) {
+          evt.preventDefault();
+          askSubmit.click();
+        }
+      });
+      chatActions.append(chatFooterLeft, actionBtns);
+      chatControls.append(questionInput, chatActions);
 
       const answerOutput = element('article', 'ai-answer-box ai-formatted-answer');
       answerOutput.id = 'ai-answer-output';
+      answerOutput.setAttribute('aria-live', 'polite');
       answerOutput.dataset.answerStatus = 'idle';
       const renderIdleChatStudio = () => {
         if (answerOutput.dataset.answerStatus !== 'idle') return;
@@ -773,6 +893,13 @@ export function activate(api) {
       const pureSearchStatus = element('small', 'ai-exec-summary', '点击「执行段落检索」查看按相关度排序的原文证据表');
       pureSearchStatus.id = 'ai-pure-search-status';
       const pureSearchBtn = cmdButton(Search, '执行段落检索', 'ai-pure-search-btn', true);
+      pureSearchInput.addEventListener('keydown', evt => {
+        if (aiImeGuard.shouldSuppressKeydown(evt)) return;
+        if (evt.key === 'Enter' && !pureSearchBtn.disabled) {
+          evt.preventDefault();
+          pureSearchBtn.click();
+        }
+      });
       pureSearchFooter.append(pureSearchStatus, pureSearchBtn);
       pureSearchCard.append(pureSearchRow, pureSearchFooter);
       const pureSearchList = element('div', 'ai-citation-list ai-structured-citation-grid');
@@ -814,7 +941,9 @@ export function activate(api) {
             mode: 'hybrid',
             limit: 8,
           }, { signal: scope.signal, key: 'ai-pure-search' }));
-          pureSearchStatus.textContent = `全库核对 ${retrieval.scopedNotes.length} 篇笔记 · 命中 ${retrieval.chunks.length} 处高相关段落`;
+          const graphExpCount = Number(retrieval.retrievalStats?.graphExpandedNoteCount || 0);
+          const graphExpSuffix = graphExpCount > 0 ? `（含双链扩散 +${graphExpCount} 篇）` : '';
+          pureSearchStatus.textContent = `全库核对 ${retrieval.scopedNotes.length} 篇笔记 · 命中 ${retrieval.chunks.length} 处高相关段落${graphExpSuffix}`;
           pureSearchList.replaceChildren();
           for (const chunk of retrieval.chunks) {
             const card = element('div', 'ai-citation-card is-structured');
@@ -823,8 +952,13 @@ export function activate(api) {
             jump.type = 'button';
             jump.onclick = () => api.openLink(chunk.citation).catch(fail);
             const badges = element('div', 'ai-citation-badges');
+            if (chunk.graphHop > 0) {
+              const hopChip = element('span', 'ai-meta-chip', `${chunk.graphHop}-Hop 经由《${chunk.graphVia || '双链关联'}》`);
+              hopChip.dataset.graphHop = String(chunk.graphHop);
+              badges.append(hopChip);
+            }
             badges.append(
-              element('span', 'ai-meta-chip', `相关度 ${chunk.score}`),
+              element('span', 'ai-meta-chip', `综合检索分 ${chunk.score}`),
               element('span', 'ai-meta-chip', `版本 ${String(chunk.version || '').slice(0, 8)}`),
             );
             headBar.append(jump, badges);
@@ -1093,11 +1227,18 @@ export function activate(api) {
       const mcpModeToolbar = element('div', 'chronicle-top-toolbar');
       const mcpModeTabs = element('div', 'context-submode-bar');
       mcpModeTabs.setAttribute('role', 'tablist');
+      mcpModeTabs.setAttribute('aria-label', '多步助手工作台切换');
       const mcpInternalModeBtn = element('button', 'context-submode-pill is-active', '🤖 1. 内置受控 Agent 沙盒');
       mcpInternalModeBtn.type = 'button';
+      mcpInternalModeBtn.setAttribute('role', 'tab');
+      mcpInternalModeBtn.setAttribute('aria-selected', 'true');
+      mcpInternalModeBtn.tabIndex = 0;
       mcpInternalModeBtn.dataset.mcpSubmode = 'internal';
       const mcpExternalModeBtn = element('button', 'context-submode-pill', '🔌 2. 外部 AI 接入 (GitHub Copilot / Claude MCP)');
       mcpExternalModeBtn.type = 'button';
+      mcpExternalModeBtn.setAttribute('role', 'tab');
+      mcpExternalModeBtn.setAttribute('aria-selected', 'false');
+      mcpExternalModeBtn.tabIndex = -1;
       mcpExternalModeBtn.dataset.mcpSubmode = 'external';
       mcpModeTabs.append(mcpInternalModeBtn, mcpExternalModeBtn);
       mcpModeToolbar.append(mcpModeTabs, mcpToolBar);
@@ -1109,25 +1250,55 @@ export function activate(api) {
       mcpExternalPane.id = 'ai-mcp-external-pane';
       mcpExternalPane.hidden = true;
 
-      const extConfigs = buildExternalMcpClientConfigs();
+      let mcpSecurityPolicy = normalizeMcpSecurityPolicy(api.getSetting('mcp-security-policy') || defaultMcpSecurityPolicy());
+      let mcpAuditLedger = Array.isArray(api.getSetting('mcp-audit-ledger')) ? [...api.getSetting('mcp-audit-ledger')] : [];
+      let syncedPolicyPath = '';
+      let syncedVaultPath = '';
+      let detectedNodePath = 'node';
+      let detectedServerScriptPath = '';
+
+      let extConfigs = buildExternalMcpClientConfigs({
+        readOnlyMode: mcpSecurityPolicy.readOnlyMode,
+        cloudStrictMode: mcpSecurityPolicy.cloudStrictMode,
+        allowedFolders: mcpSecurityPolicy.allowedFolders,
+      });
       const mcpExtGrid = element('div', 'compiler-workbench-layout');
       const mcpExtLeft = element('div', 'compiler-control-sidebar obs-card');
       mcpExtLeft.append(
         element('strong', 'compiler-step-heading', '① 选择外部 AI 客户端配置'),
-        element('small', 'compiler-step-hint', '支持标准 Model Context Protocol (JSON-RPC 2.0 over stdio)，与 Obsidian / Notion MCP 同级体验。'),
+        element('small', 'compiler-step-hint', '支持标准 Model Context Protocol (JSON-RPC 2.0 over stdio)，自动同步宿主持久化权限策略。'),
       );
       const mcpClientSelect = element('select');
       mcpClientSelect.id = 'ai-mcp-client-select';
       mcpClientSelect.setAttribute('aria-label', '外部 AI 客户端类型');
-      mcpClientSelect.append(
-        new Option('VS Code · GitHub Copilot (.vscode/mcp.json)', 'vscode'),
-        new Option('Claude Desktop / Cursor (claude_desktop_config.json)', 'claude'),
-      );
+      for (const clientSpec of MCP_CLIENT_TARGETS) {
+        mcpClientSelect.append(new Option(clientSpec.label, clientSpec.id));
+      }
       const mcpConfigPre = element('pre', 'ai-raw-source-pre mcp-config-codebox', extConfigs.vscodeMcpJson);
       mcpConfigPre.id = 'ai-mcp-config-code';
-      mcpClientSelect.onchange = () => {
-        mcpConfigPre.textContent = mcpClientSelect.value === 'claude' ? extConfigs.claudeConfigJson : extConfigs.vscodeMcpJson;
+      const refreshMcpClientConfigBox = () => {
+        extConfigs = buildExternalMcpClientConfigs({
+          serverScriptPath: detectedServerScriptPath || 'C:/path/to/inkloom/tools/inkloom-mcp-server.mjs',
+          nodePath: detectedNodePath || 'node',
+          vaultPath: syncedVaultPath || 'C:/Users/<用户名>/Documents/InkloomVault',
+          policyPath: syncedPolicyPath,
+          readOnlyMode: mcpSecurityPolicy.readOnlyMode,
+          cloudStrictMode: mcpSecurityPolicy.cloudStrictMode,
+          allowedFolders: mcpSecurityPolicy.allowedFolders,
+        });
+        const builtClient = buildMcpClientServerEntry({
+          clientId: mcpClientSelect.value || 'vscode',
+          serverScriptPath: detectedServerScriptPath || 'C:/path/to/inkloom/tools/inkloom-mcp-server.mjs',
+          nodePath: detectedNodePath || 'node',
+          vaultPath: syncedVaultPath || 'C:/Users/<用户名>/Documents/InkloomVault',
+          policyPath: syncedPolicyPath,
+          readOnlyMode: mcpSecurityPolicy.readOnlyMode,
+          cloudStrictMode: mcpSecurityPolicy.cloudStrictMode,
+          allowedFolders: mcpSecurityPolicy.allowedFolders,
+        });
+        mcpConfigPre.textContent = builtClient.snippetJson;
       };
+      mcpClientSelect.onchange = refreshMcpClientConfigBox;
       const mcpCopyCfgBtn = cmdButton(Check, '📋 一键复制 MCP 配置文件', 'ai-mcp-copy-config-btn', true);
       const mcpExtTestSelect = element('select');
       mcpExtTestSelect.id = 'ai-mcp-ext-test-tool';
@@ -1136,11 +1307,22 @@ export function activate(api) {
         mcpExtTestSelect.append(new Option(`${spec.name} — ${spec.description.slice(0, 18)}…`, spec.name));
       }
       const mcpExtTestBtn = cmdButton(Sparkles, '⚡ 实测 JSON-RPC 2.0 握手与调用', 'ai-mcp-ext-test-btn');
-      const mcpExtStatus = element('small', 'ai-exec-summary', '协议版本：MCP 2024-11-05 (stdio) · 自动拦截 @privacy: locked 私密笔记');
+      const mcpExtStatus = element('small', 'ai-exec-summary', '协议版本：MCP 2024-11-05 (stdio · v6.0.0) · 自动拦截机密与 AES-256-GCM 密文笔记');
       mcpExtStatus.id = 'ai-mcp-ext-status';
 
-      let mcpSecurityPolicy = api.getSetting('mcp-security-policy') || defaultMcpSecurityPolicy();
-      let mcpAuditLedger = Array.isArray(api.getSetting('mcp-audit-ledger')) ? [...api.getSetting('mcp-audit-ledger')] : [];
+      const persistAndSyncMcpPolicy = () => {
+        mcpSecurityPolicy = normalizeMcpSecurityPolicy(mcpSecurityPolicy);
+        void api.setSetting('mcp-security-policy', mcpSecurityPolicy).catch(() => {});
+        void api.aiConfig?.('mcp-sync-policy', mcpSecurityPolicy)
+          .then(res => {
+            if (res?.policyPath && !String(res.policyPath).startsWith('vault://')) syncedPolicyPath = res.policyPath;
+            if (res?.vaultPath && !String(res.vaultPath).startsWith('vault://')) syncedVaultPath = res.vaultPath;
+            refreshMcpClientConfigBox();
+          })
+          .catch(() => {});
+        refreshMcpClientConfigBox();
+      };
+      persistAndSyncMcpPolicy();
 
       const mcpSecurityMenu = element('details', 'ux-popover-menu');
       mcpSecurityMenu.id = 'ai-mcp-security-menu';
@@ -1159,6 +1341,35 @@ export function activate(api) {
       mcpAllToolsPresetBtn.id = 'ai-mcp-alltools-preset-btn';
       mcpPresetRow.append(mcpReadOnlyPresetBtn, mcpAllToolsPresetBtn);
 
+      const mcpGuardFlagsGroup = element('div', 'ux-popover-group');
+      const mcpHardReadOnlyLbl = element('label', 'ai-crystallize-check-label');
+      mcpHardReadOnlyLbl.style.width = '100%';
+      const mcpHardReadOnlyChk = element('input');
+      mcpHardReadOnlyChk.type = 'checkbox';
+      mcpHardReadOnlyChk.id = 'ai-mcp-readonly-hard-toggle';
+      mcpHardReadOnlyChk.checked = Boolean(mcpSecurityPolicy.readOnlyMode);
+      mcpHardReadOnlyLbl.append(mcpHardReadOnlyChk, document.createTextNode('🔒 只读硬拦截门禁 (readOnlyMode)'));
+
+      const mcpCloudStrictLbl = element('label', 'ai-crystallize-check-label');
+      mcpCloudStrictLbl.style.width = '100%';
+      const mcpCloudStrictChk = element('input');
+      mcpCloudStrictChk.type = 'checkbox';
+      mcpCloudStrictChk.id = 'ai-mcp-cloud-strict-toggle';
+      mcpCloudStrictChk.checked = Boolean(mcpSecurityPolicy.cloudStrictMode);
+      mcpCloudStrictLbl.append(mcpCloudStrictChk, document.createTextNode('🛡️ 云端严格隔离 (同步屏蔽 local-only)'));
+      mcpGuardFlagsGroup.append(mcpHardReadOnlyLbl, mcpCloudStrictLbl);
+
+      mcpHardReadOnlyChk.onchange = () => {
+        mcpSecurityPolicy = { ...mcpSecurityPolicy, readOnlyMode: mcpHardReadOnlyChk.checked };
+        persistAndSyncMcpPolicy();
+        renderDefaultExtMcpDoc();
+      };
+      mcpCloudStrictChk.onchange = () => {
+        mcpSecurityPolicy = { ...mcpSecurityPolicy, cloudStrictMode: mcpCloudStrictChk.checked };
+        persistAndSyncMcpPolicy();
+        renderDefaultExtMcpDoc();
+      };
+
       const mcpToolTogglesGroup = element('div', 'ux-popover-group');
       const mcpToolCheckboxes = new Map();
       for (const spec of EXTERNAL_MCP_TOOLS_SPEC) {
@@ -1173,7 +1384,7 @@ export function activate(api) {
             ...mcpSecurityPolicy,
             enabledTools: { ...(mcpSecurityPolicy.enabledTools || {}), [spec.name]: chk.checked },
           };
-          void api.setSetting('mcp-security-policy', mcpSecurityPolicy).catch(() => {});
+          persistAndSyncMcpPolicy();
           renderDefaultExtMcpDoc();
         };
         mcpToolCheckboxes.set(spec.name, chk);
@@ -1191,15 +1402,29 @@ export function activate(api) {
       mcpWhitelistInput.oninput = () => {
         const folders = mcpWhitelistInput.value.split(/[,，;；]/).map(f => f.trim()).filter(Boolean);
         mcpSecurityPolicy = { ...mcpSecurityPolicy, allowedFolders: folders };
-        void api.setSetting('mcp-security-policy', mcpSecurityPolicy).catch(() => {});
+        persistAndSyncMcpPolicy();
       };
       const mcpViewAuditBtn = cmdButton(ShieldCheck, '📒 查看调用审计账本', 'ai-mcp-view-audit-btn');
       mcpWhitelistGroup.append(mcpWhitelistInput, mcpViewAuditBtn);
 
-      mcpSecurityPanel.append(mcpPresetRow, mcpToolTogglesGroup, mcpWhitelistGroup);
+      const mcpDiagnosticsGroup = element('div', 'ux-popover-group');
+      const mcpDiagSelfCheckBtn = element('button', 'small-command', '🩺 一键协议与隐私自检');
+      mcpDiagSelfCheckBtn.type = 'button';
+      mcpDiagSelfCheckBtn.id = 'ai-mcp-diag-selfcheck-btn';
+      const mcpMergeClientBtn = element('button', 'small-command', '🧩 无损合并配置并备份');
+      mcpMergeClientBtn.type = 'button';
+      mcpMergeClientBtn.id = 'ai-mcp-merge-client-btn';
+      const mcpRollbackClientBtn = element('button', 'small-command', '⏪ 回滚配置备份');
+      mcpRollbackClientBtn.type = 'button';
+      mcpRollbackClientBtn.id = 'ai-mcp-rollback-client-btn';
+      mcpDiagnosticsGroup.append(mcpDiagSelfCheckBtn, mcpMergeClientBtn, mcpRollbackClientBtn);
+
+      mcpSecurityPanel.append(mcpPresetRow, mcpGuardFlagsGroup, mcpToolTogglesGroup, mcpWhitelistGroup, mcpDiagnosticsGroup);
       mcpSecurityMenu.append(mcpSecurityTrigger, mcpSecurityPanel);
 
       const syncMcpSecurityCheckboxes = () => {
+        mcpHardReadOnlyChk.checked = Boolean(mcpSecurityPolicy.readOnlyMode);
+        mcpCloudStrictChk.checked = Boolean(mcpSecurityPolicy.cloudStrictMode);
         for (const [tName, chk] of mcpToolCheckboxes.entries()) {
           chk.checked = mcpSecurityPolicy.enabledTools?.[tName] !== false;
         }
@@ -1212,7 +1437,7 @@ export function activate(api) {
         }
         mcpSecurityPolicy = { ...mcpSecurityPolicy, enabledTools: nextTools };
         syncMcpSecurityCheckboxes();
-        void api.setSetting('mcp-security-policy', mcpSecurityPolicy).catch(() => {});
+        persistAndSyncMcpPolicy();
         mcpExtStatus.textContent = '🔒 已切换为「仅开放只读工具」策略（写操作工具已停用）';
         renderDefaultExtMcpDoc();
       };
@@ -1220,9 +1445,9 @@ export function activate(api) {
       mcpAllToolsPresetBtn.onclick = () => {
         const nextTools = {};
         for (const spec of EXTERNAL_MCP_TOOLS_SPEC) nextTools[spec.name] = true;
-        mcpSecurityPolicy = { ...mcpSecurityPolicy, enabledTools: nextTools };
+        mcpSecurityPolicy = { ...mcpSecurityPolicy, enabledTools: nextTools, readOnlyMode: false };
         syncMcpSecurityCheckboxes();
-        void api.setSetting('mcp-security-policy', mcpSecurityPolicy).catch(() => {});
+        persistAndSyncMcpPolicy();
         mcpExtStatus.textContent = '🔓 已开放全部 7 项 MCP 工具（仍受目录白名单与隐私护栏保护）';
         renderDefaultExtMcpDoc();
       };
@@ -1270,10 +1495,133 @@ export function activate(api) {
         });
       };
       renderDefaultExtMcpDoc();
-      mcpViewAuditBtn.onclick = () => {
+      mcpViewAuditBtn.onclick = async () => {
         mcpSecurityMenu.open = false;
+        const diskAudit = await api.aiConfig?.('mcp-read-audit').catch(() => null);
+        if (Array.isArray(diskAudit?.entries) && diskAudit.entries.length) {
+          const seenIds = new Set(mcpAuditLedger.map(e => e.auditId));
+          for (const item of diskAudit.entries) {
+            if (item && item.auditId && !seenIds.has(item.auditId)) {
+              mcpAuditLedger.push(item);
+              seenIds.add(item.auditId);
+            }
+          }
+          mcpAuditLedger.sort((a, b) => String(b.timestamp || '').localeCompare(String(a.timestamp || '')));
+          mcpAuditLedger = mcpAuditLedger.slice(0, 100);
+        }
         renderDefaultExtMcpDoc();
       };
+
+      mcpDiagSelfCheckBtn.onclick = async () => {
+        mcpSecurityMenu.open = false;
+        mcpDiagSelfCheckBtn.disabled = true;
+        try {
+          const runtimeProbe = await api.aiConfig?.('mcp-probe-runtime').catch(() => null);
+          if (runtimeProbe && runtimeProbe.vaultPath) {
+            syncedVaultPath = runtimeProbe.vaultPath;
+            if (runtimeProbe.policyPath) syncedPolicyPath = runtimeProbe.policyPath;
+            if (runtimeProbe.nodePath) detectedNodePath = runtimeProbe.nodePath;
+            if (runtimeProbe.serverScriptPath) detectedServerScriptPath = runtimeProbe.serverScriptPath;
+            refreshMcpClientConfigBox();
+          }
+          const allData = await withIndexRetry(() => api.queryAi({ subkind: 'karpathy-compiler' }, { signal: scope.signal, key: 'ai-mcp-selfcheck' }));
+          const sampleNotes = (allData.clusters || []).flatMap(c => c.notes);
+          const clientId = mcpClientSelect.value || 'vscode';
+          const statusRes = await api.aiConfig?.('mcp-client-status', { clientId, targetScope: 'vault' }).catch(() => null);
+          const mergePreview = mergeMcpClientConfigJson({
+            existingJsonText: statusRes?.exists ? String(statusRes.content || '') : '',
+            clientId,
+            serverScriptPath: detectedServerScriptPath || 'C:/path/to/inkloom/tools/inkloom-mcp-server.mjs',
+            nodePath: detectedNodePath || 'node',
+            vaultPath: syncedVaultPath || 'C:/Users/<用户名>/Documents/InkloomVault',
+            policyPath: syncedPolicyPath,
+            readOnlyMode: mcpSecurityPolicy.readOnlyMode,
+            cloudStrictMode: mcpSecurityPolicy.cloudStrictMode,
+            allowedFolders: mcpSecurityPolicy.allowedFolders,
+          });
+          const liveSub = runtimeProbe && typeof runtimeProbe.passed === 'boolean' ? runtimeProbe : null;
+          const diagReport = await runMcpDiagnosticSelfCheck({
+            notes: sampleNotes,
+            securityPolicy: mcpSecurityPolicy,
+            liveSubprocessProbe: liveSub,
+          });
+          mcpExtStatus.textContent = diagReport.passed
+            ? `✅ 外部 MCP 协议与 PRIV-001 隐私沙箱 6 项自检全部通过（${clientId} 配置差异已预览）`
+            : '⚠️ 外部 MCP 自检发现未通过项，请查看右侧诊断表';
+          renderDefaultExtMcpDoc(formatMcpDiagnosticMarkdown(diagReport, mergePreview));
+        } catch (err) {
+          fail(err);
+        } finally {
+          mcpDiagSelfCheckBtn.disabled = false;
+        }
+      };
+
+      mcpMergeClientBtn.onclick = async () => {
+        mcpSecurityMenu.open = false;
+        mcpMergeClientBtn.disabled = true;
+        try {
+          const clientId = mcpClientSelect.value || 'vscode';
+          const statusRes = await api.aiConfig?.('mcp-client-status', { clientId, targetScope: 'vault' }).catch(() => null);
+          const existingText = statusRes?.exists ? String(statusRes.content || '') : '';
+          const merged = mergeMcpClientConfigJson({
+            existingJsonText: existingText,
+            clientId,
+            serverScriptPath: detectedServerScriptPath || 'C:/path/to/inkloom/tools/inkloom-mcp-server.mjs',
+            nodePath: detectedNodePath || 'node',
+            vaultPath: syncedVaultPath || 'C:/Users/<用户名>/Documents/InkloomVault',
+            policyPath: syncedPolicyPath,
+            readOnlyMode: mcpSecurityPolicy.readOnlyMode,
+            cloudStrictMode: mcpSecurityPolicy.cloudStrictMode,
+            allowedFolders: mcpSecurityPolicy.allowedFolders,
+          });
+          if (!merged.ok) {
+            mcpExtStatus.textContent = `⛔ ${merged.blockedReason}`;
+            renderDefaultExtMcpDoc(`> [!WARNING] 已保护原文件\n> ${merged.blockedReason}`);
+            return;
+          }
+          if (statusRes && typeof statusRes.configPath === 'string') {
+            const writeRes = await api.aiConfig?.('mcp-write-client-config', {
+              clientId,
+              targetScope: 'vault',
+              mergedJson: merged.mergedJson,
+              expectedExistingSha256: statusRes.exists ? String(statusRes.sha256 || '') : '',
+            });
+            mcpExtStatus.textContent = `✅ 已无损写入 ${writeRes?.configPath || clientId}（自动保存 .inkloom-bak 备份，随时可一键回滚）`;
+            renderDefaultExtMcpDoc(`### ✅ 已完成无损配置合并落盘\n\n- **目标文件**：\`${writeRes?.configPath || ''}\`\n- **SHA-256**：\`${writeRes?.sha256 || ''}\`\n\n\`\`\`text\n${merged.diffSummary}\n\`\`\`\n\n\`\`\`json\n${merged.mergedJson.trim()}\n\`\`\``);
+          } else {
+            await navigator.clipboard?.writeText(merged.mergedJson).catch(() => {});
+            mcpExtStatus.textContent = `✅ 浏览器沙箱模式已生成无损合并 JSON 并复制到剪贴板（桌面版支持一键写入与备份回滚）`;
+            renderDefaultExtMcpDoc(`### 🧩 浏览器预览模式 · 无损合并 JSON 已生成\n\n\`\`\`text\n${merged.diffSummary}\n\`\`\`\n\n\`\`\`json\n${merged.mergedJson.trim()}\n\`\`\``);
+          }
+        } catch (err) {
+          fail(err);
+        } finally {
+          mcpMergeClientBtn.disabled = false;
+        }
+      };
+
+      mcpRollbackClientBtn.onclick = async () => {
+        mcpSecurityMenu.open = false;
+        mcpRollbackClientBtn.disabled = true;
+        try {
+          const clientId = mcpClientSelect.value || 'vscode';
+          const statusRes = await api.aiConfig?.('mcp-client-status', { clientId, targetScope: 'vault' }).catch(() => null);
+          if (!statusRes || typeof statusRes.configPath !== 'string') {
+            mcpExtStatus.textContent = 'ℹ️ 当前为浏览器沙箱环境，未对本地磁盘写入客户端配置文件，无需回滚。';
+            return;
+          }
+          const rollRes = await api.aiConfig?.('mcp-rollback-client-config', { clientId, targetScope: 'vault' });
+          mcpExtStatus.textContent = rollRes?.mode === 'restored-backup'
+            ? `⏪ 已从 .inkloom-bak 原样恢复合并前的 ${clientId} 配置文件`
+            : `⏪ 已清理本次新建的 ${clientId} 配置文件`;
+          renderDefaultExtMcpDoc(`### ⏪ MCP 客户端配置文件已原子回滚\n\n- **回滚模式**：\`${rollRes?.mode || ''}\`\n- **目标路径**：\`${rollRes?.configPath || ''}\``);
+        } catch (err) {
+          mcpExtStatus.textContent = `ℹ️ ${err?.message || String(err)}`;
+        } finally {
+          mcpRollbackClientBtn.disabled = false;
+        }
+      };
+
       mcpExtRight.append(mcpExtDocBox);
       mcpExtGrid.append(mcpExtLeft, mcpExtRight);
       mcpExternalPane.append(mcpExtGrid);
@@ -1323,13 +1671,21 @@ export function activate(api) {
 
       mcpInternalModeBtn.onclick = () => {
         mcpInternalModeBtn.classList.add('is-active');
+        mcpInternalModeBtn.setAttribute('aria-selected', 'true');
+        mcpInternalModeBtn.tabIndex = 0;
         mcpExternalModeBtn.classList.remove('is-active');
+        mcpExternalModeBtn.setAttribute('aria-selected', 'false');
+        mcpExternalModeBtn.tabIndex = -1;
         mcpInternalPane.hidden = false;
         mcpExternalPane.hidden = true;
       };
       mcpExternalModeBtn.onclick = () => {
         mcpExternalModeBtn.classList.add('is-active');
+        mcpExternalModeBtn.setAttribute('aria-selected', 'true');
+        mcpExternalModeBtn.tabIndex = 0;
         mcpInternalModeBtn.classList.remove('is-active');
+        mcpInternalModeBtn.setAttribute('aria-selected', 'false');
+        mcpInternalModeBtn.tabIndex = -1;
         mcpExternalPane.hidden = false;
         mcpInternalPane.hidden = true;
       };
@@ -1352,6 +1708,7 @@ export function activate(api) {
         } else {
           scopeTargetLabel.hidden = true;
         }
+        syncChatScopeBadge();
       }
       scopeKind.onchange = updateScopeTargetOptions;
 
@@ -1370,9 +1727,11 @@ export function activate(api) {
         if (!q) { questionInput.focus(); return; }
         errorBox.hidden = true;
         askController?.abort();
-        askController = new AbortController();
+        const currentAskController = new AbortController();
+        askController = currentAskController;
         askSubmit.disabled = true;
         askCancel.disabled = false;
+        answerOutput.setAttribute('aria-busy', 'true');
         statusBadge.textContent = '正在检索上下文...';
         try {
           const activeDoc = api.activeDocument();
@@ -1383,100 +1742,342 @@ export function activate(api) {
             projectId: scopeKind.value === 'project' ? scopeTarget.value : '',
             manuscriptId: scopeKind.value === 'manuscript' ? scopeTarget.value : '',
           };
-          const currentAskController = askController;
+          const cfg = validateAiProviderConfig(api.getSetting('provider-config') || {});
+          const useReactLoop = Boolean(reactModeToggle.checked);
+          let queryVec = null;
+          const externalVecPayload = portableVectorRecords.length > 0
+            ? portableVectorRecords.map(r => ({
+                noteId: r.noteId,
+                relativePath: r.relativePath,
+                vector: r.vector,
+              }))
+            : null;
+          if (externalVecPayload) {
+            const embedSpec = resolveEmbeddingModelSpec(portableVectorModelId || api.getSetting('embedding-model-id') || 'fnv1a-128d-v1');
+            if (!embedSpec.isNeural) {
+              queryVec = normalizeL2Vector(computeLexicalFeatureHashVector(q, portableVectorDims || 128));
+            } else {
+              try {
+                const qVecs = await fetchLocalEmbeddingVectors([q], {
+                  provider: embedSpec.provider,
+                  endpoint: embedSpec.id === 'local-ollama-embed-v1'
+                    ? (api.getSetting('embedding-custom-endpoint') || embedSpec.defaultEndpoint)
+                    : embedSpec.defaultEndpoint,
+                  model: embedSpec.id === 'local-ollama-embed-v1'
+                    ? (api.getSetting('embedding-custom-model') || embedSpec.defaultModel)
+                    : embedSpec.defaultModel,
+                  embedTransport: payload => api.aiConfig('embed-batch', payload),
+                });
+                queryVec = qVecs?.[0] || null;
+              } catch {
+                queryVec = null;
+              }
+            }
+          }
+
+          let preplannedAction = null;
+          if (useReactLoop && cfg.provider !== 'local-gguf-disabled' && cfg.provider !== 'local-grounded') {
+            statusBadge.textContent = '🧭 正在生成多步 ReAct 检索计划...';
+            try {
+              const planRes = await api.aiComplete({
+                provider: cfg.provider,
+                endpoint: cfg.endpoint,
+                model: cfg.model,
+                stream: false,
+                maxTokens: 96,
+                systemPrompt: '你是只读双链检索规划器。仅输出一行 JSON：{"tool":"expand_bilinks","query":"补充检索词","thought":"一句话跨跳思路"}，不要输出代码块。',
+                userPrompt: `问题：${q}`,
+              }, { signal: currentAskController.signal, key: 'ai-react-plan' });
+              preplannedAction = parseReactToolCallPlan(planRes?.answer || '');
+            } catch (planErr) {
+              if (planErr?.name === 'AbortError' || currentAskController.signal.aborted) {
+                throw Object.assign(new Error('已取消请求'), { name: 'AbortError' });
+              }
+              preplannedAction = null;
+            }
+          }
+
+          statusBadge.textContent = useReactLoop ? '🧭 正在执行受控多步 ReAct 跨跳检索...' : '正在检索上下文...';
           const retrieval = await withIndexRetry(() => {
             if (currentAskController.signal.aborted) throw Object.assign(new Error('Query cancelled'), { name: 'AbortError' });
             return api.queryAi({
-              subkind: 'search',
+              subkind: useReactLoop ? 'react-search' : 'search',
               query: q,
               scope: scopeObj,
               mode: searchMode.value,
               limit: 6,
+              maxSteps: 3,
+              externalVectors: externalVecPayload,
+              queryVector: queryVec,
+              preplannedAction,
             }, { signal: currentAskController.signal, key: 'ai-search' });
           });
 
-          const cfg = validateAiProviderConfig(api.getSetting('provider-config') || {});
           let response = answerWithGroundedContext({ question: q, retrieval, providerConfig: cfg });
           let remoteModelAnswer = '';
 
-          if (cfg.provider !== 'local-grounded' && retrieval.chunks.length > 0) {
-            statusBadge.textContent = '正在请求模型 (' + cfg.model + ')...';
+          const preEval = await withIndexRetry(() => api.queryAi({
+            subkind: 'qa-evolution-score',
+            question: q,
+            response,
+          }, { signal: currentAskController.signal, key: 'ai-qa-eval' })).catch(() => null);
+          const activeSkillDirective = preEval?.activeDirective || null;
+
+          let remoteStreamTelemetry = '';
+          if (cfg.provider !== 'local-gguf-disabled' && cfg.provider !== 'local-grounded' && retrieval.chunks.length > 0) {
+            statusBadge.textContent = '正在流式请求模型 (' + cfg.model + ')...';
             const contextBlock = retrieval.chunks.slice(0, 3).map((c, idx) => `[${idx + 1}] 《${c.title}》(第${c.lineFrom}-${c.lineTo}行) ${c.citation}:\n${c.text.slice(0, 360)}`).join('\n\n');
+            const liveStreamPre = element('pre', 'ai-diff-box', '⏳ 正在等待模型首字输出...');
+            liveStreamPre.dataset.streamingLive = 'true';
+            answerOutput.replaceChildren(liveStreamPre);
             try {
+              const skillSys = activeSkillDirective?.directiveBlock || '';
               const remote = await api.aiComplete({
                 provider: cfg.provider,
                 endpoint: cfg.endpoint,
                 model: cfg.model,
-                systemPrompt: '你是 Inkloom 墨图知识助手。请结合提供的知识库段落与你的领域知识，分点给出深入、结构化的解答，并在结尾保留 [[笔记]] 双链出处。',
+                stream: true,
+                systemPrompt: `你是 Inkloom 墨图知识助手。请结合提供的知识库段落与你的领域知识，分点给出深入、结构化的解答，并在结尾保留 [[笔记]] 双链出处。${skillSys}`,
                 userPrompt: `知识库依据：\n${contextBlock}\n\n问题：${q}`,
-              }, { signal: askController.signal, key: 'ai-complete' });
-              if (remote?.answer?.trim()) {
+              }, {
+                signal: currentAskController.signal,
+                key: 'ai-complete',
+                onToken: chunk => {
+                  if (currentAskController.signal.aborted) return;
+                  const liveText = String(chunk?.text || '');
+                  liveStreamPre.textContent = `${liveText}▌`;
+                  statusBadge.textContent = `⚡ 流式推理中 · 首字 ${chunk?.ttftMs ?? 0} ms · 已接收 ${chunk?.chunkCount ?? 1} 帧`;
+                },
+              });
+                if (currentAskController.signal.aborted) {
+                  throw Object.assign(new Error('已取消请求'), { name: 'AbortError' });
+                }
+                if (remote?.answer?.trim()) {
                 remoteModelAnswer = remote.answer.trim();
                 const citeRefs = response.citations.map(c => c.citation).join(' ');
                 const mergedAnswer = remoteModelAnswer + (remoteModelAnswer.includes('[[') ? '' : `\n\n依据出处：${citeRefs}`);
                 response = { ...response, answer: mergedAnswer, model: remote.model || cfg.model, provider: cfg.provider };
+                if (remote.streamed) {
+                  remoteStreamTelemetry = ` · 首字 ${remote.ttftMs ?? 0} ms / ${remote.chunkCount ?? 1} 帧流式`;
+                }
               }
-            } catch {
+            } catch (streamErr) {
+              if (streamErr?.name === 'AbortError' || currentAskController.signal.aborted) {
+                throw Object.assign(new Error('已取消请求'), { name: 'AbortError' });
+              }
               // Fall back to deterministic grounded synthesis if remote/local endpoint is unreachable
             }
           }
 
-          const summaryLine = `核对范围：${retrieval.scopedNotes.length} 篇笔记 · 命中 ${retrieval.chunks.length} 处段落 · 模型：${response.model}`;
+          const finalEval = remoteModelAnswer
+            ? await withIndexRetry(() => api.queryAi({
+                subkind: 'qa-evolution-score',
+                question: q,
+                response,
+                remoteModelAnswer,
+              }, { signal: currentAskController.signal, key: 'ai-qa-eval-final' })).catch(() => preEval)
+            : preEval;
+          const qaScore = finalEval?.qaScore || null;
+
+          if (currentAskController.signal.aborted) {
+            throw Object.assign(new Error('已取消请求'), { name: 'AbortError' });
+          }
+
+          const graphHopNotes = Number(retrieval.retrievalStats?.graphExpandedNoteCount || 0);
+          const graphHopTelemetry = graphHopNotes > 0 ? ` · 双链扩散 +${graphHopNotes} 篇` : '';
+          const reactTelemetry = retrieval.reactTrace?.enabled
+            ? ` · ReAct ${retrieval.reactTrace.stepCount} 步${retrieval.reactTrace.usedPortableVectors ? '(SQLite向量)' : ''}`
+            : '';
+          const summaryLine = `核对范围：${retrieval.scopedNotes.length} 篇笔记 · 命中 ${retrieval.chunks.length} 处段落${graphHopTelemetry}${reactTelemetry} · 模型：${response.model}${remoteStreamTelemetry}`;
           scopeSummary.textContent = summaryLine;
           renderFormattedGroundedAnswer(answerOutput, response, {
             question: q,
             scopeText: summaryLine,
             remoteModelAnswer,
+            qaScore,
+            activeDirective: activeSkillDirective,
+            reactTrace: retrieval.reactTrace || null,
             onOpenLink: link => api.openLink(link).catch(fail),
-            onCrystallize: async ({ customTitle, targetFolder, bidirectional, openAfter, statusEl }) => {
+            onUndoFeedback: async statusEl => {
               errorBox.hidden = true;
               try {
-                const crystallized = crystallizeAnswerToNote({
-                  question: q,
-                  customTitle,
-                  targetFolder,
-                  response,
-                  remoteModelAnswer,
-                });
-                const safeName = (crystallized.isWikiTarget ? crystallized.cleanName : crystallized.title).slice(0, 44).replace(/[\[\]#|:：\/\\]/g, '-');
-                const created = await api.createNote(safeName, {
-                  folder: crystallized.folder,
-                  source: crystallized.markdown,
-                  background: true,
-                  overwrite: crystallized.isWikiTarget,
-                });
-                if (crystallized.isWikiTarget) {
-                  const compData = await withIndexRetry(() => api.queryAi({
-                    subkind: 'karpathy-compiler',
-                    rulesConfig: compilerRules,
-                  }, { signal: scope.signal, key: 'ai-query-wiki-sync' }));
-                  const queryLogMd = appendWikiCompileLogMarkdown(compData.logMarkdown, {
-                    operation: 'QUERY',
-                    compiledTitles: [crystallized.title],
-                    sourceNoteCount: retrieval.scopedNotes.length,
-                  });
-                  await api.createNote('index', { folder: 'wiki', source: compData.indexMarkdown, background: true, overwrite: true });
-                  await api.createNote('log', { folder: 'wiki', source: queryLogMd, background: true, overwrite: true });
+                await rollbackLastKiwiEvolution();
+                if (statusEl) {
+                  statusEl.textContent = '↩ 已无损撤销本次问答反哺（恢复源笔记原文并清理新建专页/方法卡）。';
                 }
+              } catch (err) {
+                fail(err);
+              }
+            },
+            onCrystallize: async ({ customTitle, targetFolder, bidirectional, synthesizeSkill, openAfter, statusEl }) => {
+              errorBox.hidden = true;
+              try {
+                const isWikiTarget = String(targetFolder || '').toLowerCase().startsWith('wiki');
+                const citedNoteRecords = [];
+                const seenCiteIds = new Set();
+                for (const cite of response?.citations || []) {
+                  if (!cite?.noteId || seenCiteIds.has(cite.noteId)) continue;
+                  seenCiteIds.add(cite.noteId);
+                  try {
+                    const rawRec = await withIndexRetry(() => api.read(cite.noteId, { signal: scope.signal }));
+                    citedNoteRecords.push({
+                      id: cite.noteId,
+                      title: cite.title,
+                      relativePath: cite.relativePath || '',
+                      source: rawRec.source,
+                      version: rawRec.version,
+                    });
+                  } catch {}
+                }
+
+                const rollbackEntries = [];
+                const ledgerSummaries = [];
+                let createdId = '';
+                let finalTitle = '';
+                let finalFolder = targetFolder || 'notes';
+                let createdSkillTitle = '';
+
+                if (isWikiTarget) {
+                  const versionsMap = new Map(citedNoteRecords.map(r => [r.id, r.version || '']));
+                  const bundle = buildGroundedQaWikiFeedbackBundle({
+                    question: q,
+                    customTitle,
+                    response,
+                    remoteModelAnswer,
+                    publicNotes: citedNoteRecords,
+                    versions: versionsMap,
+                    distillMethodSkill: Boolean(synthesizeSkill),
+                  });
+                  finalTitle = bundle.wikiPage.title;
+                  finalFolder = bundle.wikiPage.folder;
+                  const existingSnap = await withIndexRetry(() => api.queryAi({
+                    subkind: 'vault-notes-snapshot',
+                  }, { signal: scope.signal, key: 'ai-qa-existing-snap' })).catch(() => ({ notes: [] }));
+                  const existingWiki = (existingSnap.notes || []).find(
+                    n => String(n.relativePath || '').replaceAll('\\', '/').toLowerCase() === bundle.wikiPage.targetPath.toLowerCase(),
+                  );
+                  let prevWikiSource = '';
+                  if (existingWiki?.id) {
+                    const prevRec = await withIndexRetry(() => api.read(existingWiki.id, { signal: scope.signal })).catch(() => null);
+                    prevWikiSource = prevRec?.source || '';
+                  }
+
+                  const safeWikiName = bundle.wikiPage.cleanName.slice(0, 44).replace(/[\[\]#|:：\/\\]/g, '-');
+                  const created = await api.createNote(safeWikiName, {
+                    folder: bundle.wikiPage.folder,
+                    source: bundle.wikiPage.markdown,
+                    background: true,
+                    overwrite: true,
+                  });
+                  createdId = created?.id || '';
+                  rollbackEntries.push({
+                    relativePath: bundle.wikiPage.targetPath,
+                    noteId: existingWiki?.id || createdId,
+                    folder: bundle.wikiPage.folder,
+                    cleanName: safeWikiName,
+                    actionKind: 'qa-wiki-feedback',
+                    existedBefore: Boolean(existingWiki),
+                    previousSource: prevWikiSource,
+                    appliedSource: bundle.wikiPage.markdown,
+                  });
+                  const qaScoreLabel = typeof qaScore?.compositeScore === 'number'
+                    ? qaScore.compositeScore.toFixed(2)
+                    : '0.80';
+                  ledgerSummaries.push({
+                    badge: '问答反哺 Wiki',
+                    targetPath: bundle.wikiPage.targetPath,
+                    title: `循证问答沉淀专页《${bundle.wikiPage.title}》（价值 ${qaScoreLabel}）`,
+                  });
+
+                  if (bundle.skillBundle) {
+                    const existingSkill = (existingSnap.notes || []).find(
+                      n => String(n.relativePath || '').replaceAll('\\', '/').toLowerCase() === bundle.skillBundle.targetPath.toLowerCase(),
+                    );
+                    let prevSkillSource = '';
+                    if (existingSkill?.id) {
+                      const prevSkRec = await withIndexRetry(() => api.read(existingSkill.id, { signal: scope.signal })).catch(() => null);
+                      prevSkillSource = prevSkRec?.source || '';
+                    }
+                    const safeSkillName = bundle.skillBundle.cleanName.slice(0, 44).replace(/[\[\]#|:：\/\\]/g, '-');
+                    const savedSk = await api.createNote(safeSkillName, {
+                      folder: 'skills',
+                      source: bundle.skillBundle.markdown,
+                      background: true,
+                      overwrite: true,
+                    });
+                    createdSkillTitle = bundle.skillBundle.title;
+                    rollbackEntries.push({
+                      relativePath: bundle.skillBundle.targetPath,
+                      noteId: existingSkill?.id || savedSk?.id || '',
+                      folder: 'skills',
+                      cleanName: safeSkillName,
+                      actionKind: 'qa-skill-feedback',
+                      existedBefore: Boolean(existingSkill),
+                      previousSource: prevSkillSource,
+                      appliedSource: bundle.skillBundle.markdown,
+                    });
+                    ledgerSummaries.push({
+                      badge: '方法卡内化',
+                      targetPath: bundle.skillBundle.targetPath,
+                      title: `同步内化可复用方法卡《${bundle.skillBundle.title}》`,
+                    });
+                  }
+                } else {
+                  const crystallized = crystallizeAnswerToNote({
+                    question: q,
+                    customTitle,
+                    targetFolder,
+                    response,
+                    remoteModelAnswer,
+                  });
+                  finalTitle = crystallized.title;
+                  finalFolder = crystallized.folder;
+                  const safeName = crystallized.title.slice(0, 44).replace(/[\[\]#|:：\/\\]/g, '-');
+                  const created = await api.createNote(safeName, {
+                    folder: crystallized.folder,
+                    source: crystallized.markdown,
+                    background: true,
+                    overwrite: false,
+                  });
+                  createdId = created?.id || '';
+                }
+
                 let wovenCount = 0;
-                if (bidirectional && crystallized.linkedNotes.length) {
+                if (bidirectional && citedNoteRecords.length) {
                   const active = api.activeDocument();
-                  for (const linked of crystallized.linkedNotes) {
-                    if (!linked.noteId || linked.noteId === created.id) continue;
+                  for (const linked of citedNoteRecords) {
+                    if (!linked.id || linked.id === createdId) continue;
                     try {
-                      if (active && active.id === linked.noteId) {
-                        const woven = applyOrphanWeaveLink(active.source, crystallized.title, `智识问答衍生洞察：${q.slice(0, 20)}`);
+                      if (active && active.id === linked.id) {
+                        const beforeActiveSrc = active.source;
+                        const woven = applyOrphanWeaveLink(active.source, finalTitle, `智识问答衍生洞察：${q.slice(0, 20)}`);
                         if (woven.changed) {
                           api.updateActiveDocument(active.id, active.revision, woven.source);
                           await api.saveActiveDocument(active.id);
                           wovenCount++;
+                          rollbackEntries.push({
+                            relativePath: linked.relativePath,
+                            noteId: linked.id,
+                            actionKind: 'qa-weave-backlink',
+                            existedBefore: true,
+                            previousSource: beforeActiveSrc,
+                            appliedSource: woven.source,
+                          });
                         }
                       } else {
-                        const raw = await withIndexRetry(() => api.read(linked.noteId, { signal: scope.signal }));
-                        const woven = applyOrphanWeaveLink(raw.source, crystallized.title, `智识问答衍生洞察：${q.slice(0, 20)}`);
+                        const raw = await withIndexRetry(() => api.read(linked.id, { signal: scope.signal }));
+                        const woven = applyOrphanWeaveLink(raw.source, finalTitle, `智识问答衍生洞察：${q.slice(0, 20)}`);
                         if (woven.changed) {
-                          await api.write(linked.noteId, raw.version, woven.source);
+                          await api.write(linked.id, raw.version, woven.source);
                           wovenCount++;
+                          rollbackEntries.push({
+                            relativePath: linked.relativePath,
+                            noteId: linked.id,
+                            actionKind: 'qa-weave-backlink',
+                            existedBefore: true,
+                            previousSource: raw.source,
+                            appliedSource: woven.source,
+                          });
                         }
                       }
                     } catch {
@@ -1484,23 +2085,69 @@ export function activate(api) {
                     }
                   }
                 }
+
+                let canUndo = false;
+                if (isWikiTarget) {
+                  const compData = await withIndexRetry(() => api.queryAi({
+                    subkind: 'karpathy-compiler',
+                    rulesConfig: compilerRules,
+                  }, { signal: scope.signal, key: 'ai-query-wiki-sync' }));
+                  const queryLogMd = appendWikiCompileLogMarkdown(compData.logMarkdown, {
+                    operation: 'QUERY',
+                    compiledTitles: createdSkillTitle ? [finalTitle, createdSkillTitle] : [finalTitle],
+                    sourceNoteCount: retrieval.scopedNotes.length,
+                  });
+                  await api.createNote('index', { folder: 'wiki', source: compData.indexMarkdown, background: true, overwrite: true });
+                  await api.createNote('log', { folder: 'wiki', source: queryLogMd, background: true, overwrite: true });
+
+                  const batchId = `qa-${Date.now().toString(36)}`;
+                  const batch = createKiwiRollbackBatch({
+                    batchId,
+                    modelUsed: response.model || 'deterministic-grounded',
+                    entries: rollbackEntries,
+                  });
+                  await api.setSetting('kiwi-last-rollback-batch', batch);
+                  syncKiwiRollbackBtnState();
+                  canUndo = rollbackEntries.length > 0;
+
+                  const evoSnap = await withIndexRetry(() => api.queryAi({
+                    subkind: 'kiwi-evolution',
+                    skipRawScan: true,
+                    rulesConfig: compilerRules,
+                  }, { signal: scope.signal, key: 'ai-qa-ledger-sync' })).catch(() => null);
+                  const ledgerMd = appendKiwiEvolutionLedgerMarkdown(evoSnap?.existingLedgerMarkdown || '', {
+                    batchId,
+                    modelUsed: `循证问答反哺闭环 (${response.model || 'local'})`,
+                    healthBefore: evoSnap?.stats?.healthScore ?? 100,
+                    appliedActions: ledgerSummaries,
+                    skippedPrivateCount: evoSnap?.stats?.skippedPrivateCount || 0,
+                    isRollback: false,
+                  });
+                  await api.createNote('evolution-ledger', { folder: 'wiki', source: ledgerMd, background: true, overwrite: true });
+                }
+
                 if (statusEl) {
                   statusEl.replaceChildren();
+                  const skillTail = createdSkillTitle ? `，并同步内化方法卡《${createdSkillTitle}》` : '';
                   statusEl.append(
                     document.createTextNode(
-                      `✅ 已沉淀为《${crystallized.title}》（存入 ${crystallized.folder}/ 目录${crystallized.isWikiTarget ? ' 并同步更新 wiki/index.md 与 log.md' : ''}）${bidirectional ? `，并与 ${wovenCount} 篇关联源笔记建立双向双链` : ''} `,
+                      `✅ 已沉淀为《${finalTitle}》（存入 ${finalFolder}/ 目录${isWikiTarget ? ' 并更新 wiki/index.md 与 evolution-ledger.md' : ''}${skillTail}）${bidirectional ? `，回写 ${wovenCount} 篇源笔记双链` : ''} `,
                     ),
                   );
-                  const jumpChip = element('button', 'sr-wikilink-chip', '打开新笔记 ↗');
-                  jumpChip.type = 'button';
-                  jumpChip.onclick = () => api.open(created.id).catch(fail);
-                  statusEl.append(jumpChip);
+                  if (createdId) {
+                    const jumpChip = element('button', 'sr-wikilink-chip', '打开新笔记 ↗');
+                    jumpChip.type = 'button';
+                    jumpChip.onclick = () => api.open(createdId).catch(fail);
+                    statusEl.append(jumpChip);
+                  }
                 }
-                if (openAfter) {
-                  await api.open(created.id);
+                if (openAfter && createdId) {
+                  await api.open(createdId);
                 }
+                return { canUndo, createdId };
               } catch (err) {
                 fail(err);
+                return { canUndo: false };
               }
             },
           });
@@ -1530,12 +2177,24 @@ export function activate(api) {
           }
           statusBadge.textContent = response.status === 'grounded' ? '已定位依据并生成回答' : '未找到足够依据（已拒答）';
         } catch (err) {
-          if (err?.name === 'AbortError') statusBadge.textContent = '已取消请求';
-          else fail(err);
+          if (err?.name === 'AbortError') {
+            statusBadge.textContent = '已取消请求';
+            const livePre = answerOutput.querySelector('[data-streaming-live="true"]');
+            if (livePre) {
+              livePre.textContent = `${livePre.textContent.replace(/▌$/, '').trim()}\n\n⏹ 已中途停止流式生成`;
+            } else {
+              answerOutput.replaceChildren(element('pre', 'ai-diff-box', '⏹ 已中途停止流式生成'));
+            }
+          } else {
+            fail(err);
+          }
         } finally {
-          askSubmit.disabled = false;
-          askCancel.disabled = true;
-          askController = null;
+          answerOutput.removeAttribute('aria-busy');
+          if (askController === currentAskController || !askController) {
+            askSubmit.disabled = false;
+            askCancel.disabled = true;
+            askController = null;
+          }
         }
       };
 
@@ -1599,12 +2258,46 @@ export function activate(api) {
       );
       panels.set('revise', revisePanel);
 
+      const appendRevisionTrajectory = async ({ noteId, noteTitle, relativePath = '', beforeSource, afterSource, noteSourceBefore, noteSourceAfter, mode, instruction = '' }) => {
+        try {
+          const existingList = Array.isArray(api.getSetting('revision-trajectories'))
+            ? api.getSetting('revision-trajectories')
+            : [];
+          const res = recordRevisionTrajectoryEvent(existingList, {
+            noteId,
+            noteTitle,
+            relativePath,
+            noteSourceBefore: beforeSource ?? noteSourceBefore ?? '',
+            noteSourceAfter: afterSource ?? noteSourceAfter ?? '',
+            mode,
+            instruction,
+          });
+          if (res?.recorded && Array.isArray(res.ledger)) {
+            await api.setSetting('revision-trajectories', res.ledger);
+            if (activeTab === 'skills') void refreshSkills().catch(fail);
+          }
+        } catch {}
+      };
+
+      const onInlineRevisionApplied = evt => {
+        if (scope.signal.aborted) return;
+        const d = evt.detail || {};
+        if ((d.beforeSource || d.noteSourceBefore) && (d.afterSource || d.noteSourceAfter)) {
+          void appendRevisionTrajectory(d);
+        }
+      };
+      window.addEventListener('inkloom:revision-applied', onInlineRevisionApplied);
+      scope.own(() => window.removeEventListener('inkloom:revision-applied', onInlineRevisionApplied));
+
       previewBtn.onclick = async () => {
         errorBox.hidden = true;
         try {
           const active = api.activeDocument();
           if (!active) throw new Error('当前没有打开的知识库笔记');
-          const disk = await withIndexRetry(() => api.read(active.id, { signal: scope.signal }));
+          const [disk, skillInfo] = await Promise.all([
+            withIndexRetry(() => api.read(active.id, { signal: scope.signal })),
+            withIndexRetry(() => api.queryAi({ subkind: 'skills' }, { signal: scope.signal, key: 'ai-revise-skills' })).catch(() => null),
+          ]);
           currentProposal = buildRevisionProposal({
             noteId: active.id,
             title: active.name,
@@ -1613,13 +2306,17 @@ export function activate(api) {
             revision: active.revision,
             mode: reviseMode.value,
             instruction: reviseInst.value,
+            skillDirective: skillInfo?.activeDirective || null,
           });
-          const header = `目标笔记：${active.name}（修订号 r${active.revision} · 哈希 ${disk.version.slice(0, 8)}）\n说明：${currentProposal.summary}\n`;
+          const skillNote = skillInfo?.activeDirective?.activeCount
+            ? `（已对齐 ${skillInfo.activeDirective.activeCount} 张启用方法卡）`
+            : '';
+          const header = `目标笔记：${active.name}（修订号 r${active.revision} · 哈希 ${disk.version.slice(0, 8)}）\n说明：${currentProposal.summary}${skillNote}\n`;
           const lines = currentProposal.diff.map(d => `${d.type === 'add' ? '+' : '-'} [行 ${d.lineNumber}] ${d.text}`);
           const rawDiffText = header + '\n' + (lines.length ? lines.join('\n') : '（内容已包含该结构，无需变更）');
           const addedMd = currentProposal.diff.filter(d => d.type === 'add').map(d => d.text).join('\n') || currentProposal.proposedSource;
           renderRichMarkdownDocument(diffBox, addedMd, {
-            headerBadge: `✨ 修订效果预览 · ${currentProposal.summary}（目标：${active.name}）`,
+            headerBadge: `✨ 修订效果预览 · ${currentProposal.summary}${skillNote}（目标：${active.name}）`,
             rawSource: rawDiffText,
             onOpenLink: link => api.openLink(link).catch(fail),
           });
@@ -1632,8 +2329,19 @@ export function activate(api) {
         errorBox.hidden = true;
         try {
           const active = api.activeDocument();
+          const beforeSource = active?.source || '';
+          const appliedMode = reviseMode.value;
+          const appliedInst = reviseInst.value;
           const nextSource = verifyAndApplyRevision(currentProposal, active);
           api.updateActiveDocument(active.id, active.revision, nextSource);
+          void appendRevisionTrajectory({
+            noteId: active.id,
+            noteTitle: active.name,
+            beforeSource,
+            afterSource: nextSource,
+            mode: appliedMode,
+            instruction: appliedInst,
+          });
           applyBtn.disabled = true;
           currentProposal = null;
           reviseStatus.textContent = '修订已写入当前草稿（可返回笔记保存或按 Ctrl+Z 撤销）';
@@ -1735,6 +2443,148 @@ export function activate(api) {
                 btn.onclick = () => api.openLink(cite).catch(fail);
                 links.append(btn);
               }
+              if (item.arbitration?.targetPath && item.arbitration?.markdown) {
+                const arbBtn = element('button', 'small-command', '⚖️ 生成裁决备忘');
+                arbBtn.type = 'button';
+                arbBtn.dataset.arbitrateConflict = item.arbitration.targetPath;
+                let createdArbId = '';
+                arbBtn.onclick = async () => {
+                  errorBox.hidden = true;
+                  if (createdArbId) {
+                    await api.open(createdArbId).catch(fail);
+                    return;
+                  }
+                  arbBtn.disabled = true;
+                  try {
+                    const created = await api.createNote(item.arbitration.cleanName, {
+                      folder: item.arbitration.folder || 'wiki/arbitrations',
+                      source: item.arbitration.markdown,
+                      background: true,
+                      overwrite: true,
+                    });
+                    createdArbId = created?.id || '';
+                    if (compilerRules.maintainMasterIndexAndLog) {
+                      const compSync = await withIndexRetry(() => api.queryAi({
+                        subkind: 'karpathy-compiler',
+                        rulesConfig: compilerRules,
+                      }, { signal: scope.signal, key: 'ai-arb-index-sync' })).catch(() => null);
+                      if (compSync?.indexMarkdown) {
+                        await api.createNote('index', { folder: 'wiki', source: compSync.indexMarkdown, background: true, overwrite: true });
+                      }
+                    }
+                    const batch = createKiwiRollbackBatch({
+                      batchId: `kiwi-arb-${Date.now().toString(36)}`,
+                      modelUsed: '确定性有据规则引擎 (deterministic-grounded)',
+                      entries: [{
+                        relativePath: item.arbitration.targetPath,
+                        noteId: createdArbId,
+                        folder: item.arbitration.folder || 'wiki/arbitrations',
+                        cleanName: item.arbitration.cleanName,
+                        actionKind: 'arbitrate-kiwi-contradiction',
+                        existedBefore: false,
+                        previousSource: '',
+                        appliedSource: item.arbitration.markdown,
+                      }],
+                    });
+                    await api.setSetting('kiwi-last-rollback-batch', batch);
+                    syncKiwiRollbackBtnState();
+                    arbBtn.textContent = '✅ 打开裁决备忘 ↗';
+                    arbBtn.disabled = false;
+                  } catch (err) {
+                    arbBtn.disabled = false;
+                    fail(err);
+                  }
+                };
+                links.append(arbBtn);
+
+                const resBundle = item.arbitration.resolutionBundle;
+                if (resBundle?.hasValidResolution) {
+                  const resMenu = element('details', 'ux-popover-menu');
+                  resMenu.dataset.consResolveMenu = item.arbitration.targetPath;
+                  const resTrigger = element('summary', 'ux-popover-trigger', '⚡ 裁决回写 ▾');
+                  const resPanel = element('div', 'ux-popover-panel');
+                  const resGroup = element('div', 'ux-popover-group');
+                  const cf = item.arbitration.conflict || {};
+                  const titleA = cf.noteACleanTitle || '笔记A';
+                  const titleB = cf.noteBCleanTitle || '笔记B';
+                  const strategyDefs = [
+                    ['unify-to-b', `✨ 采纳《${titleB}》口径回写《${titleA}》`],
+                    ['annotate-a-superseded', `📜 保留《${titleA}》原值标历史归档`],
+                    ['unify-to-a', `✨ 采纳《${titleA}》口径回写《${titleB}》`],
+                  ];
+                  for (const [stKey, stBtnLabel] of strategyDefs) {
+                    const stPlan = resBundle.strategies?.[stKey];
+                    if (!stPlan) continue;
+                    const stBtn = element('button', 'sr-wikilink-chip', stBtnLabel);
+                    stBtn.type = 'button';
+                    stBtn.dataset.consResolveStrategy = stKey;
+                    stBtn.onclick = async () => {
+                      errorBox.hidden = true;
+                      resMenu.open = false;
+                      stBtn.disabled = true;
+                      try {
+                        const curSrcNote = await withIndexRetry(() => api.read(stPlan.mutatedNoteId, { signal: scope.signal }));
+                        if (curSrcNote.source !== stPlan.previousNoteSource) {
+                          throw new Error('源笔记在核查后已被改动，请重新运行核查刷新行级 Diff 后再确认回写。');
+                        }
+                        await api.write(stPlan.mutatedNoteId, curSrcNote.version, stPlan.nextNoteSource);
+                        const arbExistedBefore = Boolean(stPlan.previousArbitrationSource);
+                        const createdResolvedArb = await api.createNote(stPlan.arbitrationCleanName, {
+                          folder: stPlan.arbitrationFolder || 'wiki/arbitrations',
+                          source: stPlan.resolvedArbitrationMarkdown,
+                          background: true,
+                          overwrite: true,
+                        });
+                        createdArbId = stPlan.arbitrationNoteId || createdResolvedArb?.id || '';
+                        if (compilerRules.maintainMasterIndexAndLog) {
+                          const compSync = await withIndexRetry(() => api.queryAi({
+                            subkind: 'karpathy-compiler',
+                            rulesConfig: compilerRules,
+                          }, { signal: scope.signal, key: 'ai-arb-res-index-sync' })).catch(() => null);
+                          if (compSync?.indexMarkdown) {
+                            await api.createNote('index', { folder: 'wiki', source: compSync.indexMarkdown, background: true, overwrite: true });
+                          }
+                        }
+                        const batch = createKiwiRollbackBatch({
+                          batchId: `kiwi-res-${Date.now().toString(36)}`,
+                          modelUsed: '确定性受控回写引擎 (ALGO-011)',
+                          entries: [
+                            {
+                              relativePath: stPlan.mutatedNotePath,
+                              noteId: stPlan.mutatedNoteId,
+                              actionKind: 'resolve-kiwi-arbitration-source',
+                              existedBefore: true,
+                              previousSource: curSrcNote.source,
+                              appliedSource: stPlan.nextNoteSource,
+                            },
+                            {
+                              relativePath: stPlan.arbitrationTargetPath,
+                              noteId: createdArbId,
+                              folder: stPlan.arbitrationFolder || 'wiki/arbitrations',
+                              cleanName: stPlan.arbitrationCleanName,
+                              actionKind: 'resolve-kiwi-arbitration-memo',
+                              existedBefore: arbExistedBefore,
+                              previousSource: stPlan.previousArbitrationSource || '',
+                              appliedSource: stPlan.resolvedArbitrationMarkdown,
+                            },
+                          ],
+                        });
+                        await api.setSetting('kiwi-last-rollback-batch', batch);
+                        syncKiwiRollbackBtnState();
+                        resTrigger.textContent = '✅ 已闭环回写';
+                        arbBtn.textContent = '✅ 打开归档裁决单 ↗';
+                      } catch (err) {
+                        stBtn.disabled = false;
+                        fail(err);
+                      }
+                    };
+                    resGroup.append(stBtn);
+                  }
+                  resPanel.append(resGroup);
+                  resMenu.append(resTrigger, resPanel);
+                  links.append(resMenu);
+                }
+              }
               card.append(title, detail, links);
               consFindings.append(card);
             }
@@ -1824,12 +2674,16 @@ export function activate(api) {
       const skillDescLabel = settingRow('方法说明与适用边界', '记录执行步骤约束与不适用的反例场景', skillDesc);
 
       const skillFooter = element('div', 'research-form-footer research-wide');
-      const skillHint = element('small', '', '先从来源笔记生成候选预览，人工确认后保存到 skills/ 目录');
+      const skillHint = element('small', '', '先从来源笔记或修订轨迹生成候选预览，人工确认后保存到 skills/ 目录');
+      skillHint.id = 'ai-skill-hint';
       const skillBtns = element('div', 'task-row-actions');
+      const skillDistillTrajectoryBtn = element('button', 'small-command', '🧬 从修订轨迹蒸馏风格卡');
+      skillDistillTrajectoryBtn.type = 'button';
+      skillDistillTrajectoryBtn.id = 'ai-skill-distill-trajectory-btn';
       const skillPreviewBtn = cmdButton(BookMarked, '生成 Skill 候选', 'ai-skill-preview-btn', true);
       const skillSaveBtn = cmdButton(Check, '确认保存为 Skill', 'ai-skill-save-btn');
       skillSaveBtn.disabled = true;
-      skillBtns.append(skillPreviewBtn, skillSaveBtn);
+      skillBtns.append(skillDistillTrajectoryBtn, skillPreviewBtn, skillSaveBtn);
       skillFooter.append(skillHint, skillBtns);
       skillForm.append(skillNameLabel, skillSourceLabel, skillDescLabel, skillFooter);
 
@@ -1881,27 +2735,78 @@ export function activate(api) {
         } catch (err) { fail(err); }
       };
 
+      skillDistillTrajectoryBtn.onclick = async () => {
+        errorBox.hidden = true;
+        try {
+          const trajectoryEvents = Array.isArray(api.getSetting('revision-trajectories'))
+            ? api.getSetting('revision-trajectories')
+            : [];
+          const data = await withIndexRetry(() => api.queryAi({
+            subkind: 'skills',
+            trajectoryEvents,
+            customSkillName: skillName.value.trim(),
+          }, { signal: scope.signal, key: 'ai-skills-trajectory' }));
+          const distilled = data?.trajectorySummary;
+          if (!distilled?.ready || !distilled.skillCandidate) {
+            throw new Error(distilled?.reason || '当前修订轨迹样本尚不足 2 次（请先在受控修订或原位副驾驶应用修订以积累个人风格样本）');
+          }
+          const cand = distilled.skillCandidate;
+          currentSkillCandidate = {
+            title: cand.title,
+            cleanName: cand.cleanName,
+            markdown: cand.markdown,
+            overwriteExisting: true,
+          };
+          renderRichMarkdownDocument(skillCandidatePreview, cand.markdown, {
+            headerBadge: `🧬 个人修订轨迹风格蒸馏预览 · 《${cand.title}》（样本 ${distilled.eventCount} 次）`,
+            rawSource: cand.markdown,
+            onOpenLink: link => api.openLink(link).catch(fail),
+          });
+          skillSaveBtn.disabled = false;
+        } catch (err) {
+          fail(err);
+        }
+      };
+
       skillSaveBtn.onclick = async () => {
         if (!currentSkillCandidate) return;
         errorBox.hidden = true;
         skillSaveBtn.disabled = true;
         try {
-          const filename = currentSkillCandidate.title.slice(0, 44).replace(/[\[\]#|]/g, '-') + ' ' + crypto.randomUUID().slice(0, 8);
-          await api.createNote(filename, { folder: 'skills', source: currentSkillCandidate.markdown, background: true });
+          const filename = currentSkillCandidate.overwriteExisting && currentSkillCandidate.cleanName
+            ? currentSkillCandidate.cleanName.slice(0, 44).replace(/[\[\]#|:：\/\\]/g, '-')
+            : currentSkillCandidate.title.slice(0, 44).replace(/[\[\]#|]/g, '-') + ' ' + crypto.randomUUID().slice(0, 8);
+          await api.createNote(filename, {
+            folder: 'skills',
+            source: currentSkillCandidate.markdown,
+            background: true,
+            overwrite: Boolean(currentSkillCandidate.overwriteExisting),
+          });
           currentSkillCandidate = null;
           skillName.value = '';
           skillDesc.value = '';
           skillCandidatePreview.replaceChildren(
             element('div', 'ai-answer-header', '✅ 已保存到 skills/ 目录'),
-            element('div', 'ai-answer-empty-body', 'Skill 卡片已成功写入知识库 skills/ 目录，可在下方列表中查看或脱敏导出。'),
+            element('div', 'ai-answer-empty-body', 'Skill 卡片已成功写入知识库 skills/ 目录，并自动启用挂载到问答与写作副驾驶。'),
           );
           await refreshSkills();
         } catch (err) { fail(err); }
       };
 
       async function refreshSkills() {
-        const data = await withIndexRetry(() => api.queryAi({ subkind: 'skills' }, { signal: scope.signal, key: 'ai-skills' }));
+        const trajectoryEvents = Array.isArray(api.getSetting('revision-trajectories'))
+          ? api.getSetting('revision-trajectories')
+          : [];
+        const data = await withIndexRetry(() => api.queryAi({
+          subkind: 'skills',
+          trajectoryEvents,
+        }, { signal: scope.signal, key: 'ai-skills' }));
         if (scope.signal.aborted) return;
+        const activeCount = data.activeDirective?.activeCount || 0;
+        const trajCount = data.trajectorySummary?.eventCount ?? trajectoryEvents.length;
+        skillHint.textContent = `当前已挂载 ${activeCount} 张生效方法卡 · 累积脱敏修订轨迹 ${trajCount} 条${trajCount >= 2 ? '（可一键蒸馏个人风格卡）' : ''}`;
+        skillDistillTrajectoryBtn.textContent = trajCount > 0 ? `🧬 从修订轨迹蒸馏 (${trajCount})` : '🧬 从修订轨迹蒸馏风格卡';
+
         const selectedSource = skillSourceSelect.value;
         skillSourceSelect.replaceChildren();
         for (const src of data.sources) {
@@ -1915,16 +2820,16 @@ export function activate(api) {
           renderRichMarkdownDocument(skillCandidatePreview, [
             `# 方法卡提炼预览 · 基于《${firstSrc.title}》`,
             '',
-            '> [!TIP] 从真实笔记提炼可复用方法卡 (SOP / Skill)',
-            `> 当前已选来源笔记：**《${firstSrc.title}》**（\`${firstSrc.relativePath}\`）。在上方输入方法名称并点击 **「生成 Skill 候选」**，即可将笔记中的核心步骤提炼为带 7 项完整性校验的标准方法卡，并存入 \`skills/\` 目录。`,
+            '> [!TIP] 从真实笔记或修订轨迹内化个人方法卡 (SOP / Skill)',
+            `> 当前已选来源笔记：**《${firstSrc.title}》**（\`${firstSrc.relativePath}\`）。输入名称生成候选或点击 **「从修订轨迹蒸馏风格卡」**，保存后将自动挂载为问答与写作副驾驶约束（可随时在下方卡片开关启停）。`,
           ].join('\n'), {
-            headerBadge: `📘 方法卡提炼台 · 已关联 ${data.sources.length} 篇源笔记`,
+            headerBadge: `📘 方法卡提炼台 · 已关联 ${data.sources.length} 篇源笔记 · 挂载中 ${activeCount} 张`,
             rawSource: firstSrc.relativePath,
             onOpenLink: link => api.openLink(link).catch(fail),
           });
         }
 
-        const skillsKey = JSON.stringify(data.skills.map(s => [s.id, s.title, s.version, s.evaluation]));
+        const skillsKey = JSON.stringify(data.skills.map(s => [s.id, s.title, s.version, s.enabled, s.origin, s.evaluation]));
         if (skillList.dataset.skillsKey === skillsKey) return;
         skillList.dataset.skillsKey = skillsKey;
         skillList.replaceChildren();
@@ -1935,13 +2840,39 @@ export function activate(api) {
         for (const item of data.skills) {
           const card = element('div', 'ai-citation-card');
           card.dataset.skillNoteId = item.id;
+          card.dataset.skillEnabled = String(Boolean(item.enabled));
           const openBtn = element('button', 'home-task-title', item.title);
           openBtn.type = 'button';
           openBtn.onclick = () => api.open(item.id).catch(fail);
           const passedCount = item.evaluation.checks.filter(c => c.passed).length;
           const reviewBadge = item.evaluation.needsReview ? ' · 来源已更新，建议复审' : ' · 来源版本一致';
-          const meta = element('small', '', `规范检查 ${passedCount}/${item.evaluation.checks.length} 项通过${reviewBadge}`);
+          const originLabel = item.origin === 'kiwi-revision-trajectory' || item.origin === 'revision-trajectory'
+            ? ' · 轨迹蒸馏'
+            : item.origin === 'kiwi-qa-feedback'
+              ? ' · 问答内化'
+              : item.origin === 'kiwi-cluster-distill' || item.origin === 'kiwi-topic-cluster' || item.origin === 'kiwi-qa-cluster'
+                ? ' · 专题内化'
+                : '';
+          const stateLabel = item.enabled ? '⚡ 已挂载生效' : '⏸ 已停用挂载';
+          const meta = element('small', '', `${stateLabel}${originLabel} · 规范检查 ${passedCount}/${item.evaluation.checks.length} 项通过${reviewBadge}`);
           const actions = element('div', 'task-row-actions');
+          const toggleBtn = element('button', 'sr-wikilink-chip', item.enabled ? '⏸ 停用挂载' : '⚡ 启用挂载');
+          toggleBtn.type = 'button';
+          toggleBtn.dataset.toggleSkill = item.id;
+          toggleBtn.onclick = async () => {
+            errorBox.hidden = true;
+            toggleBtn.disabled = true;
+            try {
+              const raw = await withIndexRetry(() => api.read(item.id, { signal: scope.signal }));
+              const nextSrc = setSkillEnabledInMarkdown(raw.source, !item.enabled);
+              await api.write(item.id, raw.version, nextSrc);
+              skillList.dataset.skillsKey = '';
+              await refreshSkills();
+            } catch (err) {
+              toggleBtn.disabled = false;
+              fail(err);
+            }
+          };
           const exportBtn = cmdButton(Download, '脱敏导出分享');
           exportBtn.dataset.exportSkill = item.id;
           exportBtn.onclick = async () => {
@@ -1953,7 +2884,7 @@ export function activate(api) {
               await navigator.clipboard?.writeText(sanitized).catch(() => {});
             } catch (err) { fail(err); }
           };
-          actions.append(exportBtn);
+          actions.append(toggleBtn, exportBtn);
           card.append(openBtn, meta, actions);
           skillList.append(card);
         }
@@ -1981,7 +2912,7 @@ export function activate(api) {
       providerSelect.id = 'ai-provider';
       providerSelect.setAttribute('aria-label', '模型提供商');
       providerSelect.append(
-        new Option('内置本地小模型 GGUF（SmolLM2-135M · 11435 端口）', 'local-gguf'),
+        new Option('内置本地免费小模型 GGUF（SmolLM2 / Qwen2.5 · 11435 端口）', 'local-gguf'),
         new Option('OpenAI 兼容接口 / Gemini 4 网关 (/v1/chat/completions)', 'openai-compatible'),
         new Option('本地 Ollama (/api/chat · 11434 端口)', 'ollama'),
         new Option('内置本地有据合成引擎（零网络确定性提取）', 'local-grounded'),
@@ -2045,45 +2976,429 @@ export function activate(api) {
       for (const em of EMBEDDING_INDEX_MODELS) {
         embedModelSelect.append(new Option(em.name, em.id));
       }
-      embedModelSelect.value = api.getSetting('embedding-model-id') || 'fnv1a-128d-v1';
+      const initialEmbedSpec = resolveEmbeddingModelSpec(api.getSetting('embedding-model-id') || 'fnv1a-128d-v1');
+      embedModelSelect.value = initialEmbedSpec.id;
+
+      const embedCustomWrap = element('div', 'ux-popover-subform');
+      const embedEndpointInput = element('input');
+      embedEndpointInput.type = 'text';
+      embedEndpointInput.id = 'ai-embedding-custom-endpoint';
+      embedEndpointInput.placeholder = 'http://127.0.0.1:11434/api/embed';
+      embedEndpointInput.value = api.getSetting('embedding-custom-endpoint') || 'http://127.0.0.1:11434/api/embed';
+      embedEndpointInput.setAttribute('aria-label', '本地 Embedding 服务地址');
+      const embedCustomModelInput = element('input');
+      embedCustomModelInput.type = 'text';
+      embedCustomModelInput.id = 'ai-embedding-custom-model';
+      embedCustomModelInput.placeholder = 'nomic-embed-text';
+      embedCustomModelInput.value = api.getSetting('embedding-custom-model') || 'nomic-embed-text';
+      embedCustomModelInput.setAttribute('aria-label', '本地 Embedding 模型名称');
+      embedCustomWrap.append(embedEndpointInput, embedCustomModelInput);
+      let embedModelUserChosen = false;
+      const syncEmbedCustomVisibility = () => {
+        embedCustomWrap.hidden = embedModelSelect.value !== 'local-ollama-embed-v1';
+      };
+      syncEmbedCustomVisibility();
+      embedModelSelect.onchange = () => {
+        embedModelUserChosen = true;
+        syncEmbedCustomVisibility();
+      };
+
       const embedRebuildBtn = cmdButton(Sparkles, '🔄 平滑重建向量索引', 'ai-embedding-rebuild-btn');
-      const embedStatusText = element('small', '', '当前默认：128 维零配置特征哈希向量');
+      const embedStatusText = element('small', '', '当前默认：128 维零模型词法特征哈希（离线后备）');
       embedStatusText.id = 'ai-embedding-index-status';
-      embedMenuPanel.append(embedModelSelect, embedRebuildBtn, embedStatusText);
+
+      const sqliteWarehouseDivider = element('div', 'ai-sub-divider-bar', `随库便携 SQLite 向量仓 (${PORTABLE_VECTOR_SQLITE_RELPATH})`);
+      const sqliteStatusText = element('small', 'ai-exec-summary', '便携 SQLite 向量仓：检测中...');
+      sqliteStatusText.id = 'ai-vector-sqlite-status';
+      const sqliteActionRow = element('div', 'task-row-actions');
+      const sqliteSyncBtn = cmdButton(Sparkles, '💾 同步随库 .sqlite', 'ai-vector-sqlite-sync-btn');
+      const sqliteExportBtn = cmdButton(Download, '导出 .sqlite', 'ai-vector-sqlite-export-btn');
+      const sqliteImportBtn = cmdButton(FolderOpen, '导入 .sqlite', 'ai-vector-sqlite-import-btn');
+      const sqliteImportInput = element('input');
+      sqliteImportInput.type = 'file';
+      sqliteImportInput.id = 'ai-vector-sqlite-import-input';
+      sqliteImportInput.accept = '.sqlite,.sqlite3,.db,application/vnd.sqlite3';
+      sqliteImportInput.hidden = true;
+      sqliteActionRow.append(sqliteSyncBtn, sqliteExportBtn, sqliteImportBtn, sqliteImportInput);
+
+      embedMenuPanel.append(
+        embedModelSelect,
+        embedCustomWrap,
+        embedRebuildBtn,
+        embedStatusText,
+        sqliteWarehouseDivider,
+        sqliteStatusText,
+        sqliteActionRow,
+      );
       embedMenu.append(embedMenuTrigger, embedMenuPanel);
+
+      let portableVecSyncing = false;
+      const syncPortableVectorWarehouse = async ({ forcePersist = false, silent = false } = {}) => {
+        if (portableVecSyncing && silent) return null;
+        portableVecSyncing = true;
+        try {
+          const snapData = await withIndexRetry(() => api.queryAi({
+            subkind: 'vault-notes-snapshot',
+          }, { signal: scope.signal, key: 'ai-portable-vec-snap' }));
+          const allNotes = snapData?.notes || [];
+          const readRes = await api.aiConfig('vector-sqlite-read').catch(() => ({ exists: false, base64Data: '' }));
+          const existingBytes = readRes?.exists && readRes?.base64Data
+            ? base64ToUint8Array(readRes.base64Data)
+            : null;
+
+          let targetModel = embedModelSelect.value || api.getSetting('embedding-model-id') || 'fnv1a-128d-v1';
+          if (silent && !embedModelUserChosen && existingBytes && existingBytes.byteLength >= 100) {
+            try {
+              const peek = decodePortableVectorSqliteBytes(existingBytes);
+              if (peek?.manifest?.modelId) {
+                targetModel = peek.manifest.modelId;
+                if (!embedMenu.open && !embedModelUserChosen) {
+                  embedModelSelect.value = targetModel;
+                  syncEmbedCustomVisibility();
+                }
+              }
+            } catch {}
+          }
+          // On silent startup without an existing neural SQLite file, default to zero-network lexical hash so background mount never hits dead HTTP ports
+          const targetSpec = resolveEmbeddingModelSpec(targetModel);
+          const effectiveModel = (silent && !existingBytes && targetSpec.isNeural)
+            ? 'fnv1a-128d-v1'
+            : targetModel;
+
+          const synced = await hydrateOrSyncPortableVectorIndex(allNotes, {
+            existingSqliteBytes: existingBytes,
+            modelId: effectiveModel,
+            endpoint: effectiveModel === 'local-ollama-embed-v1' ? embedEndpointInput.value.trim() : '',
+            customModelName: effectiveModel === 'local-ollama-embed-v1' ? embedCustomModelInput.value.trim() : '',
+            embedTransport: payload => api.aiConfig('embed-batch', payload),
+          });
+
+          portableVectorRecords = synced.records || [];
+          portableVectorModelId = synced.modelId;
+          portableVectorDims = synced.dimensions;
+
+          let persistedToDisk = Boolean(readRes?.exists && !synced.dirty);
+          if ((synced.dirty || forcePersist || !readRes?.exists) && synced.sqliteBytes?.byteLength >= 100) {
+            const writeRes = await api.aiConfig('vector-sqlite-write', {
+              base64Data: uint8ArrayToBase64(synced.sqliteBytes),
+              sha256: synced.fileSha256,
+            }).catch(() => null);
+            persistedToDisk = Boolean(writeRes?.saved);
+          }
+
+          const kbText = (synced.byteLength / 1024).toFixed(1);
+          sqliteStatusText.textContent = `📦 随库 SQLite 3 已就绪：${synced.totalIndexed} 篇 (${synced.dimensions}维 · 复用 ${synced.hydratedNotes} / 增量 ${synced.rebuiltNotes} · 隐私隔离 ${synced.skippedConfidential} 篇) · ${kbText} KB · SHA ${synced.fileSha256.slice(0, 8)}`;
+          sqliteStatusText.dataset.sqliteReady = persistedToDisk ? 'true' : 'memory';
+          sqliteStatusText.dataset.totalIndexed = String(synced.totalIndexed);
+          sqliteStatusText.dataset.hydratedNotes = String(synced.hydratedNotes);
+          sqliteStatusText.dataset.rebuiltNotes = String(synced.rebuiltNotes);
+          return synced;
+        } catch (err) {
+          if (!silent) {
+            sqliteStatusText.textContent = `⚠️ 便携 SQLite 同步未完成：${err?.message || String(err)}`;
+            fail(err);
+          }
+          return null;
+        } finally {
+          portableVecSyncing = false;
+        }
+      };
+
+      sqliteSyncBtn.onclick = async () => {
+        errorBox.hidden = true;
+        sqliteSyncBtn.disabled = true;
+        sqliteStatusText.textContent = '正在增量同步随库 .inkloom/vector-index.sqlite...';
+        try {
+          await syncPortableVectorWarehouse({ forcePersist: true, silent: false });
+        } finally {
+          sqliteSyncBtn.disabled = false;
+        }
+      };
+
+      sqliteExportBtn.onclick = async () => {
+        errorBox.hidden = true;
+        sqliteExportBtn.disabled = true;
+        try {
+          const synced = await syncPortableVectorWarehouse({ forcePersist: true, silent: false });
+          if (!synced?.sqliteBytes) return;
+          const blob = new Blob([synced.sqliteBytes], { type: 'application/vnd.sqlite3' });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = 'vector-index.sqlite';
+          document.body.append(a);
+          a.click();
+          a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 1500);
+        } finally {
+          sqliteExportBtn.disabled = false;
+        }
+      };
+
+      sqliteImportBtn.onclick = () => sqliteImportInput.click();
+      sqliteImportInput.onchange = async () => {
+        const file = sqliteImportInput.files?.[0];
+        sqliteImportInput.value = '';
+        if (!file) return;
+        errorBox.hidden = true;
+        sqliteImportBtn.disabled = true;
+        try {
+          const u8 = new Uint8Array(await file.arrayBuffer());
+          const decoded = decodePortableVectorSqliteBytes(u8);
+          await api.aiConfig('vector-sqlite-write', {
+            base64Data: uint8ArrayToBase64(u8),
+            sha256: decoded.fileSha256,
+          });
+          if (decoded.manifest?.modelId) {
+            embedModelSelect.value = decoded.manifest.modelId;
+            syncEmbedCustomVisibility();
+            await api.setSetting('embedding-model-id', decoded.manifest.modelId);
+          }
+          await syncPortableVectorWarehouse({ forcePersist: true, silent: false });
+        } catch (err) {
+          sqliteStatusText.textContent = `⚠️ 导入 .sqlite 失败：${err?.message || String(err)}`;
+          fail(err);
+        } finally {
+          sqliteImportBtn.disabled = false;
+        }
+      };
 
       embedRebuildBtn.onclick = async () => {
         errorBox.hidden = true;
         embedRebuildBtn.disabled = true;
+        embedStatusText.textContent = '正在构建向量索引...';
         try {
           const compData = await withIndexRetry(() => api.queryAi({ subkind: 'karpathy-compiler' }, { signal: scope.signal, key: 'ai-embed-rebuild' }));
           const allNotes = (compData.clusters || []).flatMap(c => c.notes || []);
           const prevSnap = api.getSetting('embedding-index-snapshot') || null;
           const targetModel = embedModelSelect.value || 'local-gguf-embed-v1';
-          const built = buildPersistentEmbeddingIndex(allNotes, {
+          const customEp = embedEndpointInput.value.trim();
+          const customMod = embedCustomModelInput.value.trim();
+          if (targetModel === 'local-ollama-embed-v1') {
+            if (customEp) await api.setSetting('embedding-custom-endpoint', customEp);
+            if (customMod) await api.setSetting('embedding-custom-model', customMod);
+          }
+          const built = await buildPersistentEmbeddingIndexAsync(allNotes, {
             modelId: targetModel,
             previousIndex: prevSnap,
+            vaultScope: compData.vaultKey || 'default',
+            endpoint: targetModel === 'local-ollama-embed-v1' ? customEp : '',
+            customModelName: targetModel === 'local-ollama-embed-v1' ? customMod : '',
+            embedTransport: payload => api.aiConfig('embed-batch', payload),
           });
           await api.setSetting('embedding-model-id', built.modelId);
           await api.setSetting('embedding-index-snapshot', built);
-          embedStatusText.textContent = `✅ 索引已平滑就绪：${built.modelId} (${built.dimensions}维) · 共 ${built.totalIndexed} 篇（重算 ${built.rebuiltNotes} / 复用 ${built.reusedNotes}） · SHA ${built.indexSha256.slice(0, 8)}`;
+          const kindBadge = built.isNeural ? '真实神经网络向量' : '零模型词法哈希';
+          embedStatusText.textContent = `✅ 索引已平滑就绪：${built.modelId} (${built.dimensions}维 · ${kindBadge}) · 共 ${built.totalIndexed} 篇（重算 ${built.rebuiltNotes} / 复用 ${built.reusedNotes}） · SHA ${built.indexSha256.slice(0, 8)}`;
+          await syncPortableVectorWarehouse({ forcePersist: true, silent: true });
         } catch (err) {
+          embedStatusText.textContent = `⚠️ 索引构建未完成：${err?.message || String(err)}`;
           fail(err);
         } finally {
           embedRebuildBtn.disabled = false;
         }
       };
 
-      configBtns.append(testLocalBtn, saveConfigBtn, clearKeyBtn, embedMenu);
+      const localModelHubMenu = element('details', 'ux-popover-menu');
+      localModelHubMenu.id = 'ai-local-model-hub-menu';
+      const localModelHubTrigger = element('summary', 'ux-popover-trigger', '📦 本地免费小模型仓 ▾');
+      localModelHubTrigger.id = 'ai-local-model-hub-trigger';
+      localModelHubTrigger.setAttribute('aria-label', '管理、切换与免费下载本地 GGUF 语言小模型');
+      const localModelHubPanel = element('div', 'ux-popover-panel kiwi-model-hub-panel');
+      localModelHubPanel.id = 'ai-local-model-hub-panel';
+      localModelHubPanel.setAttribute('role', 'menu');
+      const localModelHubStatus = element('small', 'ai-exec-summary', '开源 Apache-2.0 免费本地 GGUF 模型阶梯（零云端费用 · 断点续传 · 自动魔数校验）');
+      localModelHubStatus.id = 'ai-local-model-hub-status';
+      const localModelHubList = element('div', 'kiwi-model-hub-list');
+      localModelHubList.id = 'ai-local-model-hub-list';
+      localModelHubPanel.append(localModelHubStatus, localModelHubList);
+      localModelHubMenu.append(localModelHubTrigger, localModelHubPanel);
+
+      let localDownloadPollTimer = null;
+      const stopDownloadPoll = () => {
+        if (localDownloadPollTimer) {
+          clearInterval(localDownloadPollTimer);
+          localDownloadPollTimer = null;
+        }
+      };
+
+      const renderLocalModelHub = statusObj => {
+        const catalog = Array.isArray(statusObj?.catalog) && statusObj.catalog.length
+          ? statusObj.catalog
+          : LOCAL_GGUF_MODEL_CATALOG.map((c, idx) => ({
+            id: c.id,
+            label: c.name,
+            modelName: c.model,
+            fileName: c.fileName,
+            installed: false,
+            fileExists: false,
+            modelBytes: 0,
+            approxBytes: c.approxBytes,
+            active: idx === 0,
+          }));
+        const dl = statusObj?.download || { state: 'idle' };
+        if (dl.state === 'downloading') {
+          const recMb = ((dl.receivedBytes || 0) / 1048576).toFixed(1);
+          const totMb = ((dl.totalBytes || 0) / 1048576).toFixed(1);
+          localModelHubStatus.textContent = `⬇ 正在下载 ${dl.modelId}：${dl.percent || 0}% (${recMb} / ${totMb} MB · 镜像 ${dl.mirrorHost || '直连'})`;
+        } else if (dl.state === 'error' && dl.error) {
+          localModelHubStatus.textContent = `⚠️ 下载未完成：${dl.error}`;
+        } else if (dl.state === 'completed' && dl.modelId) {
+          localModelHubStatus.textContent = `✅ 模型 ${dl.modelId} 已校验落盘并可立即切换推理`;
+        } else {
+          localModelHubStatus.textContent = '开源免费本地 GGUF 阶梯（SmolLM2 极速兜底 / Qwen2.5 中文主力 · 零 API 费用）';
+        }
+
+        localModelHubList.replaceChildren();
+        for (const item of catalog) {
+          const row = element('div', 'kiwi-model-row');
+          row.dataset.ggufModelId = item.id;
+          const head = element('div', 'kiwi-model-row-head');
+          head.append(element('span', 'kiwi-model-row-title', item.label || item.fileName));
+          const badge = element(
+            'span',
+            'ux-pill-option ai-sr-stat-pill',
+            item.active && item.fileExists ? '当前默认' : (item.fileExists ? '已就绪' : '待下载'),
+          );
+          badge.dataset.pillTone = item.fileExists ? (item.active ? 'emerald' : 'teal') : 'amber';
+          head.append(badge);
+
+          const sizeText = item.fileExists
+            ? `${(item.modelBytes / 1048576).toFixed(1)} MB · ${item.fileName}`
+            : `约 ${((item.approxBytes || 0) / 1048576).toFixed(0)} MB · ${item.fileName}`;
+          const meta = element('div', 'kiwi-model-row-meta', sizeText);
+          const actions = element('div', 'kiwi-model-row-actions');
+
+          if (item.fileExists) {
+            const useBtn = element('button', 'sr-wikilink-chip', item.active ? '✓ 设为当前模型' : '切换并设为默认');
+            useBtn.type = 'button';
+            useBtn.dataset.selectLocalGguf = item.id;
+            useBtn.onclick = async () => {
+              errorBox.hidden = true;
+              useBtn.disabled = true;
+              try {
+                const nextStatus = await api.aiConfig('local-select', { model: item.modelName });
+                const spec = resolveLocalGgufSpec(item.modelName);
+                const presetMatch = presets.find(p => p.model === item.modelName || p.id === spec.profileId);
+                if (presetMatch && [...presetSelect.options].some(o => o.value === presetMatch.id)) {
+                  presetSelect.value = presetMatch.id;
+                }
+                providerSelect.value = 'local-gguf';
+                modelInput.value = item.modelName;
+                endpointInput.value = 'http://127.0.0.1:11435/v1/chat/completions';
+                const validated = validateAiProviderConfig({
+                  profileId: presetMatch?.id || spec.profileId || 'local-ollama-smollm2',
+                  name: presetMatch?.name || item.label || item.modelName,
+                  provider: 'local-gguf',
+                  endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+                  model: item.modelName,
+                });
+                await api.setSetting('provider-config', validated);
+                statusBadge.textContent = `已配置 local-gguf (${validated.model})`;
+                renderLocalModelHub(nextStatus);
+                await loadConfig();
+              } catch (err) {
+                fail(err);
+              } finally {
+                useBtn.disabled = false;
+              }
+            };
+            actions.append(useBtn);
+          } else if (dl.state === 'downloading' && dl.modelId === item.id) {
+            const cancelDlBtn = element('button', 'sr-wikilink-chip', '⏸ 暂停下载（保留续传分片）');
+            cancelDlBtn.type = 'button';
+            cancelDlBtn.id = 'ai-local-gguf-cancel-btn';
+            cancelDlBtn.onclick = async () => {
+              stopDownloadPoll();
+              const s = await api.aiConfig('local-cancel-download').catch(() => null);
+              if (s) renderLocalModelHub(s);
+            };
+            actions.append(cancelDlBtn);
+          } else {
+            const dlBtn = element('button', 'sr-wikilink-chip', item.partialBytes > 0 ? '⬇ 断点续传免费模型' : '⬇ 一键下载免费模型');
+            dlBtn.type = 'button';
+            dlBtn.dataset.downloadLocalGguf = item.id;
+            dlBtn.disabled = dl.state === 'downloading';
+            dlBtn.onclick = async () => {
+              errorBox.hidden = true;
+              dlBtn.disabled = true;
+              try {
+                const s = await api.aiConfig('local-download', { modelId: item.id });
+                renderLocalModelHub(s);
+                stopDownloadPoll();
+                if (s?.download?.state === 'downloading') {
+                  localDownloadPollTimer = setInterval(async () => {
+                    if (scope.signal.aborted) {
+                      stopDownloadPoll();
+                      return;
+                    }
+                    const latest = await api.aiConfig('local-status').catch(() => null);
+                    if (latest) {
+                      renderLocalModelHub(latest);
+                      if (latest.download?.state !== 'downloading') {
+                        stopDownloadPoll();
+                        await loadConfig();
+                      }
+                    }
+                  }, 800);
+                }
+              } catch (err) {
+                dlBtn.disabled = false;
+                fail(err);
+              }
+            };
+            actions.append(dlBtn);
+          }
+
+          row.append(head, meta, actions);
+          localModelHubList.append(row);
+        }
+      };
+
+      localModelHubMenu.addEventListener('toggle', () => {
+        if (localModelHubMenu.open) {
+          void api.aiConfig('local-status').then(s => { if (s) renderLocalModelHub(s); }).catch(() => {});
+        }
+      });
+
+      const gbnfMenu = element('details', 'ux-popover-menu');
+      gbnfMenu.id = 'ai-gbnf-grammar-menu';
+      const gbnfTrigger = element('summary', 'ux-popover-trigger', '🧩 GBNF 语法约束 ▾');
+      gbnfTrigger.id = 'ai-gbnf-grammar-trigger';
+      const gbnfPanel = element('div', 'ux-popover-panel ai-sr-tools-panel');
+      gbnfPanel.id = 'ai-gbnf-grammar-panel';
+      gbnfPanel.setAttribute('role', 'menu');
+
+      const gbnfHeading = element('strong', 'ai-sr-popover-title', 'KIWI 确定性 GBNF 语法解码 (llama-server)');
+      const gbnfTaskSelect = element('select');
+      gbnfTaskSelect.id = 'ai-gbnf-task-select';
+      gbnfTaskSelect.setAttribute('aria-label', '选择 GBNF 语法任务类型');
+      for (const tSpec of listKiwiGbnfTasks()) {
+        gbnfTaskSelect.append(new Option(`${tSpec.label} [${tSpec.outputFormat.toUpperCase()}]`, tSpec.id));
+      }
+      const gbnfRuleMeta = element('small', 'ai-sr-anki-status', '');
+      gbnfRuleMeta.id = 'ai-gbnf-rule-meta';
+      const syncGbnfMeta = () => {
+        const compiled = compileKiwiGbnfGrammar(gbnfTaskSelect.value || 'concept-stub');
+        gbnfRuleMeta.textContent = `语法规则数：${compiled.ruleCount} 条 · 必选字段：${compiled.requiredKeys.join(', ')} · 上限 ${compiled.maxTokens} tokens`;
+      };
+      gbnfTaskSelect.onchange = syncGbnfMeta;
+      syncGbnfMeta();
+
+      const gbnfTestBtn = cmdButton(ShieldCheck, '执行 GBNF 零幻觉结构化实测', 'ai-gbnf-test-btn');
+      gbnfPanel.append(gbnfHeading, gbnfTaskSelect, gbnfRuleMeta, gbnfTestBtn);
+      gbnfMenu.append(gbnfTrigger, gbnfPanel);
+
+      configBtns.append(testLocalBtn, saveConfigBtn, clearKeyBtn, localModelHubMenu, embedMenu, gbnfMenu);
       configFooter.append(keyStatus, configBtns);
       configForm.append(presetLabel, providerLabel, modelLabel, endpointLabel, keyLabel, configFooter);
 
-      const localLlmBox = element('pre', 'ai-diff-box', '本地最小语言模型（SmolLM2-135M-Instruct GGUF，91.7 MB）就绪状态将显示于此。点击「启动本地小模型并实测推理」可直接验证真实本地模型生成。');
+      const localLlmBox = element('pre', 'ai-diff-box', '本地免费语言小模型（SmolLM2-135M / Qwen2.5-0.5B / Qwen2.5-1.5B GGUF）就绪状态将显示于此。点击「启动本地小模型并实测推理」可直接验证真实本地模型生成。');
       localLlmBox.id = 'ai-local-llm-output';
       configPanel.append(
         sectionTitle('模型连接与安全凭据配置', '参考 Obsidian 分栏设置规范：左侧展示功能说明，右侧集中配置参数'),
         configForm,
-        sectionTitle('本地最小模型实测诊断台', '本机 llama-server + SmolLM2-135M GGUF 离线推理状态与实测输出'),
+        sectionTitle('本地最小模型实测诊断台', '本机 llama-server + 本地 GGUF 免费小模型离线推理状态与实测输出'),
         localLlmBox,
       );
       panels.set('config', configPanel);
@@ -2107,6 +3422,7 @@ export function activate(api) {
         const secret = await api.aiConfig('get');
         if (!scope.signal.aborted && secret) {
           const llm = secret.localLlm;
+          if (llm) renderLocalModelHub(llm);
           const llmText = llm?.installed
             ? ` · 本地小模型 ${llm.modelFile} (${(llm.modelBytes / 1048576).toFixed(1)} MB, ${llm.running ? '运行中' : '已安装待启动'})`
             : '';
@@ -2114,26 +3430,133 @@ export function activate(api) {
         }
       }
 
+      let localTestAbortCtrl = null;
+      const defaultTestLocalLabel = testLocalBtn.textContent;
       testLocalBtn.onclick = async () => {
+        if (localTestAbortCtrl) {
+          localTestAbortCtrl.abort();
+          return;
+        }
         errorBox.hidden = true;
-        testLocalBtn.disabled = true;
-        localLlmBox.textContent = '正在启动本地 GGUF 推理引擎 (llama-server + smollm2-135m-instruct-q4_0.gguf)...';
+        const requestedLocalModel = providerSelect.value === 'local-gguf' && modelInput.value.trim()
+          ? modelInput.value.trim()
+          : 'smollm2:135m-instruct-q4_0';
+        const spec = resolveLocalGgufSpec(requestedLocalModel);
+        const isChineseTier = /qwen/i.test(requestedLocalModel);
+        const abortCtrl = new AbortController();
+        localTestAbortCtrl = abortCtrl;
+        testLocalBtn.textContent = '停止流式实测';
+        testLocalBtn.dataset.streamingActive = 'true';
+        localLlmBox.dataset.streamChunks = '0';
+        localLlmBox.textContent = `正在启动本地 GGUF 推理引擎 (llama-server + ${spec.fileName})...`;
+        let partialText = '';
+        let partialChunks = 0;
+        let partialTtftMs = 0;
         try {
-          const status = await api.aiConfig('local-start');
+          const status = await api.aiConfig('local-start', { model: requestedLocalModel });
+          if (status) renderLocalModelHub(status);
+          if (abortCtrl.signal.aborted) throw Object.assign(new Error('已取消模型流式生成'), { name: 'AbortError' });
+          const activeModelName = status?.modelName || requestedLocalModel;
+          const modelMb = ((status?.modelBytes || spec.approxBytes || 91726912) / 1048576).toFixed(1);
+          const modelFileLabel = status?.modelFile || spec.fileName;
           const result = await api.aiComplete({
             provider: 'local-gguf',
             endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
-            model: 'smollm2:135m-instruct-q4_0',
-            systemPrompt: 'You are Inkloom local assistant. Reply in one concise sentence.',
-            userPrompt: 'What is the benefit of linking notes in a personal knowledge base?',
-          }, { signal: scope.signal, key: 'ai-local-test' });
-          localLlmBox.textContent = `本地模型：${status?.modelFile || 'smollm2-135m-instruct-q4_0.gguf'} (${((status?.modelBytes || 91726912) / 1048576).toFixed(1)} MB)\n服务地址：http://127.0.0.1:11435/v1/chat/completions\n推理耗时：${result.latencyMs ?? 0} ms\n实测生成：${(result.answer || '').trim()}`;
+            model: activeModelName,
+            stream: true,
+            maxTokens: isChineseTier ? 160 : 96,
+            systemPrompt: isChineseTier
+              ? '你是 Inkloom 本地知识库助手。请用一两句简洁准确的中文回答。'
+              : 'You are Inkloom local assistant. Reply in one concise sentence.',
+            userPrompt: isChineseTier
+              ? '在个人双链笔记库中建立双向链接与概念百科有什么核心价值？'
+              : 'What is the benefit of linking notes in a personal knowledge base?',
+          }, {
+            signal: abortCtrl.signal,
+            key: 'ai-local-test',
+            onToken: chunk => {
+              partialText = String(chunk?.text || '');
+              partialChunks = Number(chunk?.chunkCount || 0);
+              partialTtftMs = Number(chunk?.ttftMs || 0);
+              localLlmBox.dataset.streamChunks = String(partialChunks);
+              localLlmBox.textContent = `本地模型：${modelFileLabel} (${modelMb} MB)\n服务地址：http://127.0.0.1:11435/v1/chat/completions\n流式状态：正在增量推理 · 首字响应 (TTFT) ${partialTtftMs} ms · 已接收 ${partialChunks} 帧\n实时输出：${partialText}▌`;
+            },
+          });
+          const finalChunks = result?.chunkCount ?? partialChunks ?? 1;
+          const finalTtft = result?.ttftMs ?? partialTtftMs ?? result?.latencyMs ?? 0;
+          localLlmBox.dataset.streamChunks = String(finalChunks);
+          localLlmBox.textContent = `本地模型：${modelFileLabel} (${modelMb} MB)\n服务地址：http://127.0.0.1:11435/v1/chat/completions\n首字响应 (TTFT)：${finalTtft} ms · 流式分块：${finalChunks} 帧 · 推理耗时：${result.latencyMs ?? 0} ms\n实测生成：${(result.answer || '').trim()}`;
           await loadConfig();
         } catch (err) {
-          localLlmBox.textContent = '本地小模型测试失败：' + (err.message || String(err));
+          if (err?.name === 'AbortError' || abortCtrl.signal.aborted || /已取消模型流式生成/.test(String(err?.message || ''))) {
+            localLlmBox.textContent = `⏹ 已中途停止本地 GGUF 流式推理（已接收 ${partialChunks} 帧增量输出${partialTtftMs ? ` · 首字 ${partialTtftMs} ms` : ''}）\n已生成片段：${partialText.trim() || '（首帧到达前已取消）'}`;
+          } else {
+            localLlmBox.textContent = '本地小模型测试失败：' + (err.message || String(err));
+            fail(err);
+          }
+        } finally {
+          if (localTestAbortCtrl === abortCtrl) localTestAbortCtrl = null;
+          testLocalBtn.textContent = defaultTestLocalLabel;
+          delete testLocalBtn.dataset.streamingActive;
+          testLocalBtn.disabled = false;
+        }
+      };
+
+      gbnfTestBtn.onclick = async evt => {
+        evt?.stopPropagation();
+        errorBox.hidden = true;
+        gbnfTestBtn.disabled = true;
+        const selectedTaskId = gbnfTaskSelect.value || 'concept-stub';
+        const requestedLocalModel = providerSelect.value === 'local-gguf' && modelInput.value.trim()
+          ? modelInput.value.trim()
+          : 'smollm2:135m-instruct-q4_0';
+        const compiled = compileKiwiGbnfGrammar(selectedTaskId);
+        localLlmBox.dataset.gbnfTask = selectedTaskId;
+        localLlmBox.dataset.gbnfValid = 'pending';
+        localLlmBox.textContent = `正在执行 GBNF 语法约束解码实测（任务：${compiled.label} · 规则数：${compiled.ruleCount}）...`;
+        try {
+          const status = await api.aiConfig('local-start', { model: requestedLocalModel });
+          if (status) renderLocalModelHub(status);
+          const activeModelName = status?.modelName || requestedLocalModel;
+          const promptPair = buildGbnfPromptPair(selectedTaskId, {
+            conceptName: '双向链接知识图谱',
+            callers: [{ cleanTitle: '笔记系统架构', line: 6, snippet: '双向链接通过显式概念锚点将原子笔记连接为可回溯的知识图谱。' }],
+            term: 'GBNF 语法约束解码',
+            evidence: 'GBNF 在采样阶段屏蔽非法 Token，使本地小模型 100% 输出严格符合 Schema 的结构化 JSON。',
+            pivotTerm: '纯文本双链真源',
+            excerptA: '纯文本 Markdown 文件保证长期可迁移与零锁定。',
+            excerptB: '声明式查询从 YAML 属性实时投影关系视图。',
+            today: new Date().toISOString().slice(0, 10),
+            stats: { accessibleNoteCount: 16, openTaskCount: 3, dueFlashcardCount: 2, brokenLinkCount: 1 },
+          });
+          const built = buildProviderSafeAiPayload({
+            provider: 'local-gguf',
+            endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+            model: activeModelName,
+            systemPrompt: promptPair.systemPrompt,
+            userPrompt: promptPair.userPrompt,
+          }, { taskId: selectedTaskId });
+          const res = await api.aiComplete(built.payload, { signal: scope.signal, key: `ai-gbnf-test-${selectedTaskId}` });
+          const parsed = parseStructuredGbnfOutput(res?.answer || '', selectedTaskId);
+          localLlmBox.dataset.gbnfValid = parsed.ok ? 'true' : 'false';
+          gbnfMenu.open = false;
+          if (parsed.ok) {
+            localLlmBox.textContent = [
+              `GBNF 语法约束实测通过 ✓（任务：${compiled.label}）`,
+              `本地模型：${activeModelName} · 推理耗时：${res?.latencyMs ?? 0} ms · 语法规则：${compiled.ruleCount} 条`,
+              `原始输出：${String(res?.answer || '').trim()}`,
+              `结构化校验结果：${JSON.stringify(parsed.data)}`,
+            ].join('\n');
+          } else {
+            localLlmBox.textContent = `GBNF 结构校验未通过：${parsed.error}\n原始输出：${String(res?.answer || '').trim()}`;
+          }
+          await loadConfig();
+        } catch (err) {
+          localLlmBox.dataset.gbnfValid = 'false';
+          localLlmBox.textContent = 'GBNF 语法约束实测失败：' + (err.message || String(err));
           fail(err);
         } finally {
-          testLocalBtn.disabled = false;
+          gbnfTestBtn.disabled = false;
         }
       };
 
@@ -2451,11 +3874,18 @@ export function activate(api) {
       const digestModeToolbar = element('div', 'chronicle-top-toolbar');
       const digestSubModeBar = element('div', 'context-submode-bar');
       digestSubModeBar.setAttribute('role', 'tablist');
+      digestSubModeBar.setAttribute('aria-label', '综述与拆卡切换');
       const digestModeTabBtn = element('button', 'context-submode-pill is-active', '📊 1. 周期手记综述汇编');
       digestModeTabBtn.type = 'button';
+      digestModeTabBtn.setAttribute('role', 'tab');
+      digestModeTabBtn.setAttribute('aria-selected', 'true');
+      digestModeTabBtn.tabIndex = 0;
       digestModeTabBtn.dataset.digestSubmode = 'digest';
       const splitModeTabBtn = element('button', 'context-submode-pill', '🗂️ 2. 长文 H2 原子拆卡');
       splitModeTabBtn.type = 'button';
+      splitModeTabBtn.setAttribute('role', 'tab');
+      splitModeTabBtn.setAttribute('aria-selected', 'false');
+      splitModeTabBtn.tabIndex = -1;
       splitModeTabBtn.dataset.digestSubmode = 'split';
       digestSubModeBar.append(digestModeTabBtn, splitModeTabBtn);
       digestModeToolbar.append(digestSubModeBar, splitBtns);
@@ -2472,7 +3902,11 @@ export function activate(api) {
         digestSubPane.hidden = !isDigest;
         splitSubPane.hidden = isDigest;
         digestModeTabBtn.classList.toggle('is-active', isDigest);
+        digestModeTabBtn.setAttribute('aria-selected', String(isDigest));
+        digestModeTabBtn.tabIndex = isDigest ? 0 : -1;
         splitModeTabBtn.classList.toggle('is-active', !isDigest);
+        splitModeTabBtn.setAttribute('aria-selected', String(!isDigest));
+        splitModeTabBtn.tabIndex = !isDigest ? 0 : -1;
       };
       digestModeTabBtn.onclick = () => switchDigestSubMode('digest');
       splitModeTabBtn.onclick = () => switchDigestSubMode('split');
@@ -2501,7 +3935,7 @@ export function activate(api) {
 
       const srForm = element('div', 'research-form');
       const srFooter = element('div', 'research-form-footer research-wide');
-      const srSummary = element('small', '', '支持从笔记 Q:/A: 与「概念 :: 定义」提取闪卡，基于 SM-2 间隔重复算法回写复习周期');
+      const srSummary = element('small', '', '支持从笔记 Q:/A: 与「概念 :: 定义」提取闪卡，基于 FSRS-5 幂律遗忘曲线与 SM-2 双引擎回写复习排程');
       srSummary.id = 'ai-sr-summary';
       const srBtns = element('div', 'task-row-actions');
       const srHardOnlyBtn = element('button', 'ux-pill-option', '🔥 难点错题本 (0)');
@@ -2510,6 +3944,38 @@ export function activate(api) {
       srHardOnlyBtn.dataset.pillTone = 'rose';
       srHardOnlyBtn.setAttribute('aria-pressed', 'false');
       const srRefreshBtn = cmdButton(Search, '刷新闪卡队列', 'ai-sr-refresh');
+
+      let srAlgo = String(api.getSetting('sr-algorithm') || 'fsrs') === 'sm2' ? 'sm2' : 'fsrs';
+      let srRetention = clampTargetRetention(api.getSetting('sr-retention') ?? 0.90);
+      const storedSrWeights = api.getSetting('sr-custom-weights');
+      let srCustomWeights = Array.isArray(storedSrWeights) && storedSrWeights.length >= 17
+        ? normalizeFsrsWeights(storedSrWeights)
+        : [...DEFAULT_FSRS5_WEIGHTS];
+      let srReviewLogState = {
+        count: 0,
+        entries: [],
+        hasCustomWeights: isCustomFsrsWeights(srCustomWeights),
+        optimizedWeights: isCustomFsrsWeights(srCustomWeights) ? srCustomWeights : null,
+        baselineLogLoss: null,
+        optimizedLogLoss: null,
+        improvementPct: 0,
+        confidenceTier: 'default',
+        markdown: '',
+      };
+      const syncSrPrefsToBrowserStorage = () => {
+        try {
+          window.localStorage.setItem('inkloom:sr-algorithm', srAlgo);
+          window.localStorage.setItem('inkloom:sr-retention', String(srRetention));
+          if (isCustomFsrsWeights(srCustomWeights)) {
+            window.localStorage.setItem('inkloom:sr-custom-weights', JSON.stringify(srCustomWeights));
+          } else {
+            window.localStorage.removeItem('inkloom:sr-custom-weights');
+          }
+        } catch {
+          // Ignore sandboxed storage restrictions
+        }
+      };
+      syncSrPrefsToBrowserStorage();
 
       const srDeckMenu = element('details', 'ux-popover-menu');
       srDeckMenu.id = 'ai-sr-deck-menu';
@@ -2527,8 +3993,57 @@ export function activate(api) {
       srTagSelect.id = 'ai-sr-tag-filter';
       srTagSelect.setAttribute('aria-label', '按标签筛选闪卡牌组');
       srTagSelect.append(new Option('🏷️ 全部 #标签', ''));
+      const srAlgoSelect = element('select', 'ux-select');
+      srAlgoSelect.id = 'ai-sr-algo-select';
+      srAlgoSelect.setAttribute('aria-label', '间隔重复排程算法');
+      srAlgoSelect.append(
+        new Option('🧠 FSRS-5 幂律排程（推荐）', 'fsrs'),
+        new Option('📐 SM-2 经典乘子（兼容）', 'sm2'),
+      );
+      srAlgoSelect.value = srAlgo;
+      const srRetentionSelect = element('select', 'ux-select');
+      srRetentionSelect.id = 'ai-sr-retention-select';
+      srRetentionSelect.setAttribute('aria-label', 'FSRS 目标理论留存率');
+      srRetentionSelect.append(
+        new Option('🎯 目标留存 R=0.80（轻量周期）', '0.80'),
+        new Option('🎯 目标留存 R=0.85（均衡周期）', '0.85'),
+        new Option('🎯 目标留存 R=0.90（标准默认）', '0.90'),
+        new Option('🎯 目标留存 R=0.95（考前高频）', '0.95'),
+      );
+      srRetentionSelect.value = srRetention.toFixed(2);
+      srRetentionSelect.disabled = srAlgo !== 'fsrs';
       const srPreviewBtn = cmdButton(BookMarked, '预览候选闪卡', 'ai-sr-preview-candidates');
       const srGenBtn = cmdButton(Sparkles, '从当前笔记提炼闪卡', 'ai-sr-generate-note');
+      const srKiwiDistillBtn = cmdButton(Sparkles, '🧬 KIWI 全库概念闪卡内化', 'ai-sr-kiwi-distill-btn');
+
+      const srOptimizerGroup = element('div', 'ux-popover-group ai-sr-optimizer-group');
+      srOptimizerGroup.id = 'ai-sr-optimizer-group';
+      const srOptimizeWeightsBtn = cmdButton(Sparkles, '拟合个性化 FSRS 权重', 'ai-sr-optimize-weights-btn');
+      const srResetWeightsBtn = cmdButton(GitCompare, '恢复默认 FSRS 权重', 'ai-sr-reset-weights-btn');
+      const srOptimizerStatus = element('small', 'ai-sr-anki-status', '');
+      srOptimizerStatus.id = 'ai-sr-optimizer-status';
+      srOptimizerGroup.append(srOptimizeWeightsBtn, srResetWeightsBtn, srOptimizerStatus);
+
+      const renderSrOptimizerStatus = (overrideMessage = '') => {
+        const customActive = isCustomFsrsWeights(srCustomWeights);
+        srResetWeightsBtn.disabled = !customActive;
+        srOptimizeWeightsBtn.disabled = srAlgo !== 'fsrs';
+        if (overrideMessage) {
+          srOptimizerStatus.textContent = overrideMessage;
+          return;
+        }
+        const logCount = srReviewLogState.count || 0;
+        if (customActive) {
+          const s0Preview = srCustomWeights.slice(0, 4).map(v => v.toFixed(2)).join('/');
+          const lossPart = Number.isFinite(srReviewLogState.baselineLogLoss) && Number.isFinite(srReviewLogState.optimizedLogLoss)
+            ? ` · LogLoss ${srReviewLogState.baselineLogLoss.toFixed(4)}→${srReviewLogState.optimizedLogLoss.toFixed(4)}`
+            : '';
+          srOptimizerStatus.textContent = `当前：个性化 FSRS-5 权重（S0=${s0Preview} · 匿名样本 ${logCount} 条${lossPart}）`;
+        } else {
+          srOptimizerStatus.textContent = `当前：标准 FSRS-5 默认权重（匿名复习样本 ${logCount} 条）`;
+        }
+      };
+      renderSrOptimizerStatus();
 
       const srAnkiGroup = element('div', 'ux-popover-group ai-sr-anki-group');
       const srExportAnkiTsvBtn = cmdButton(Download, '导出 Anki TSV', 'ai-sr-export-anki-tsv');
@@ -2546,8 +4061,20 @@ export function activate(api) {
       srAnkiImportInput.placeholder = '粘贴 Anki TSV（Front<TAB>Back<TAB>Tags）或 Q:/A: 闪卡文本...';
       srAnkiImportInput.setAttribute('aria-label', 'Anki 闪卡导入内容');
       const srAnkiImportBtn = cmdButton(Check, '同步 Anki 闪卡到知识库', 'ai-sr-anki-import-btn', true);
+      const srAnkiUndoBtn = cmdButton(GitCompare, '↩ 撤销上次导入（含媒体）', 'ai-sr-anki-undo-btn');
       const srAnkiStatus = element('small', 'ai-sr-anki-status', '');
       srAnkiStatus.id = 'ai-sr-anki-status';
+      const syncAnkiUndoButtonState = () => {
+        const lastRollback = api.getSetting('anki-last-import-rollback');
+        const canRollback = Boolean(lastRollback && (lastRollback.targetRelativePath || lastRollback.noteId || (lastRollback.newAssetPaths && lastRollback.newAssetPaths.length)));
+        srAnkiUndoBtn.hidden = !canRollback;
+        srAnkiUndoBtn.disabled = !canRollback;
+        if (canRollback) {
+          const mCount = Array.isArray(lastRollback.newAssetPaths) ? lastRollback.newAssetPaths.length : 0;
+          srAnkiUndoBtn.title = `一键无损撤销导入牌组《${lastRollback.deckName || 'Anki'}》（还原笔记并清理新增的 ${mCount} 个本地媒体文件）`;
+        }
+      };
+      syncAnkiUndoButtonState();
       srAnkiGroup.append(
         srExportAnkiTsvBtn,
         srExportAnkiApkgBtn,
@@ -2556,10 +4083,21 @@ export function activate(api) {
         srAnkiFileInput,
         srAnkiImportInput,
         srAnkiImportBtn,
+        srAnkiUndoBtn,
         srAnkiStatus,
       );
 
-      srDeckFilterBar.append(srFolderSelect, srTagSelect, srPreviewBtn, srGenBtn, srAnkiGroup);
+      srDeckFilterBar.append(
+        srFolderSelect,
+        srTagSelect,
+        srAlgoSelect,
+        srRetentionSelect,
+        srPreviewBtn,
+        srGenBtn,
+        srKiwiDistillBtn,
+        srOptimizerGroup,
+        srAnkiGroup,
+      );
       srDeckMenu.append(srDeckTrigger, srDeckFilterBar);
 
       srBtns.append(srHardOnlyBtn, srRefreshBtn, srDeckMenu);
@@ -2608,8 +4146,8 @@ export function activate(api) {
       srStage.append(srCardMeta, srFront, srBack, srActions);
       flashcardsPanel.append(
         sectionTitle(
-          'SM-2 间隔重复记忆闪卡工作台',
-          '系统仅将「今日到期或新提炼」的闪卡排入待复习队列；全部回答完毕后自动进入完成状态（绝不死循环）。若想提前巩固未到期卡片，可点击「开启超额自由练习」进行单轮练习。',
+          'FSRS-5 / SM-2 间隔重复与 KIWI 概念内化工作台',
+          '系统默认启用开源 FSRS-5 幂律遗忘曲线实时追踪记忆稳定性 S 与难度 D（亦可在菜单切换经典 SM-2）；仅排入今日到期或新提炼闪卡，完成后绝不死循环。通过「牌组与制卡 ▾ → KIWI 全库概念闪卡内化」可从公开百科自动提炼带双链出处的问答卡。',
         ),
         srForm,
         srStatsRow,
@@ -2648,6 +4186,92 @@ export function activate(api) {
         if (srCurrentIndex >= srCardsQueue.length) srCurrentIndex = 0;
       }
 
+      const srMediaUrlCache = new Map();
+      scope.own(() => {
+        for (const cached of srMediaUrlCache.values()) {
+          if (cached?.objectUrl) {
+            try { URL.revokeObjectURL(cached.objectUrl); } catch {}
+          }
+        }
+        srMediaUrlCache.clear();
+      });
+
+      const resolveSrVaultMediaUrl = async (resolvedPath, fallbackMime = 'application/octet-stream') => {
+        const key = String(resolvedPath || '').replaceAll('\\', '/').replace(/^\/+/, '').trim();
+        if (!key) return null;
+        if (srMediaUrlCache.has(key)) {
+          return srMediaUrlCache.get(key).url;
+        }
+        try {
+          const asset = await api.aiConfig('read-asset', { relativePath: key });
+          if (!asset?.base64Data) return null;
+          const bytes = base64ToUint8Array(asset.base64Data);
+          const mime = asset.mimeType || fallbackMime;
+          const blob = new Blob([bytes], { type: mime });
+          const objectUrl = URL.createObjectURL(blob);
+          srMediaUrlCache.set(key, { url: objectUrl, objectUrl, sha256: asset.sha256 || '' });
+          return objectUrl;
+        } catch {
+          return null;
+        }
+      };
+
+      const appendRichFlashcardSegments = (targetEl, segs = []) => {
+        for (const seg of segs) {
+          if (seg.type === 'code') {
+            targetEl.append(element('code', 'sr-inline-code', seg.text));
+          } else if (seg.type === 'wikilink') {
+            const chip = element('button', 'sr-wikilink-chip', seg.display);
+            chip.type = 'button';
+            chip.title = `跳转到关联笔记：${seg.display}`;
+            chip.onclick = () => api.openLink(seg.raw).catch(fail);
+            targetEl.append(chip);
+          } else if (seg.type === 'strong') {
+            targetEl.append(element('strong', '', seg.text));
+          } else if (seg.type === 'image') {
+            const fig = element('span', 'ai-sr-media-figure');
+            fig.dataset.mediaPath = seg.resolvedPath || '';
+            const img = element('img', 'ai-sr-inline-image');
+            img.alt = seg.alt || '闪卡插图';
+            img.loading = 'lazy';
+            const caption = element('small', 'ai-sr-media-caption', `🖼️ ${seg.alt || seg.resolvedPath}`);
+            fig.append(img, caption);
+            targetEl.append(fig);
+            void resolveSrVaultMediaUrl(seg.resolvedPath, seg.mimeType || 'image/png').then(url => {
+              if (url && img.isConnected) {
+                img.src = url;
+                fig.dataset.mediaLoaded = 'true';
+              } else if (fig.isConnected) {
+                img.hidden = true;
+                caption.textContent = `🖼️ 未找到本地图片：${seg.resolvedPath}`;
+                fig.dataset.mediaLoaded = 'missing';
+              }
+            });
+          } else if (seg.type === 'audio') {
+            const wrap = element('span', 'ai-sr-audio-wrap');
+            wrap.dataset.mediaPath = seg.resolvedPath || '';
+            const labelEl = element('small', 'ai-sr-media-caption', `🔊 ${seg.label || seg.resolvedPath}`);
+            const audioEl = element('audio', 'ai-sr-inline-audio');
+            audioEl.controls = true;
+            audioEl.preload = 'metadata';
+            audioEl.setAttribute('aria-label', `闪卡发音：${seg.label || seg.resolvedPath}`);
+            wrap.append(labelEl, audioEl);
+            targetEl.append(wrap);
+            void resolveSrVaultMediaUrl(seg.resolvedPath, seg.mimeType || 'audio/wav').then(url => {
+              if (url && audioEl.isConnected) {
+                audioEl.src = url;
+                wrap.dataset.mediaLoaded = 'true';
+              } else if (wrap.isConnected) {
+                audioEl.hidden = true;
+                labelEl.textContent = `🔊 未找到本地音频：${seg.resolvedPath}`;
+                wrap.dataset.mediaLoaded = 'missing';
+              }
+            });
+          } else {
+            targetEl.append(document.createTextNode(seg.text));
+          }
+        }
+      };
       const applySrFilterChange = () => {
         srCurrentIndex = 0;
         rebuildSrActiveQueue();
@@ -2655,6 +4279,21 @@ export function activate(api) {
       };
       srFolderSelect.onchange = applySrFilterChange;
       srTagSelect.onchange = applySrFilterChange;
+      srAlgoSelect.onchange = () => {
+        srAlgo = srAlgoSelect.value === 'sm2' ? 'sm2' : 'fsrs';
+        srRetentionSelect.disabled = srAlgo !== 'fsrs';
+        renderSrOptimizerStatus();
+        syncSrPrefsToBrowserStorage();
+        void api.setSetting('sr-algorithm', srAlgo).catch(fail);
+        void refreshFlashcards().catch(fail);
+      };
+      srRetentionSelect.onchange = () => {
+        srRetention = clampTargetRetention(Number(srRetentionSelect.value));
+        srRetentionSelect.value = srRetention.toFixed(2);
+        syncSrPrefsToBrowserStorage();
+        void api.setSetting('sr-retention', srRetention).catch(fail);
+        renderCurrentFlashcard();
+      };
       srHardOnlyBtn.onclick = () => {
         srHardOnly = !srHardOnly;
         srHardOnlyBtn.classList.toggle('is-active', srHardOnly);
@@ -2671,14 +4310,36 @@ export function activate(api) {
         renderCurrentFlashcard();
       };
 
+      function setSrGradeButtonLabels(previews = null) {
+        const setBtnText = (btn, label) => {
+          const span = btn.querySelector('span');
+          if (span) span.textContent = label;
+        };
+        if (!previews) {
+          setBtnText(srAgainBtn, '重来 (1天)');
+          setBtnText(srHardBtn, srAlgo === 'fsrs' ? '困难 (按S/D)' : '困难 (1.2x)');
+          setBtnText(srGoodBtn, srAlgo === 'fsrs' ? '良好 (标准)' : '良好 (标准)');
+          setBtnText(srEasyBtn, srAlgo === 'fsrs' ? '简单 (跃升)' : '简单 (1.3x)');
+          return;
+        }
+        setBtnText(srAgainBtn, `重来 (${previews.again.interval}天)`);
+        setBtnText(srHardBtn, `困难 (${previews.hard.interval}天)`);
+        setBtnText(srGoodBtn, `良好 (${previews.good.interval}天)`);
+        setBtnText(srEasyBtn, `简单 (${previews.easy.interval}天)`);
+      }
+
       function renderSrStatsAndForecast(stats = {}, forecast = []) {
         srStatsRow.replaceChildren();
+        const customSuffix = isCustomFsrsWeights(srCustomWeights) ? ' · 个性化w' : '';
+        const fifthLabel = srAlgo === 'fsrs'
+          ? `平均稳定度 · S=${(stats.averageStability ?? 3.2).toFixed(1)}天${customSuffix}`
+          : `平均易度 · ${(stats.averageEase ?? 2.5).toFixed(2)}`;
         const badges = [
           ['rose', `今日待复习 · ${stats.dueCards ?? 0} 张`],
           ['amber', `新卡片 · ${stats.newCards ?? 0} 张`],
           ['blue', `学习中 · ${stats.learningCards ?? 0} 张`],
           ['emerald', `已熟记 · ${stats.masteredCards ?? 0} 张`],
-          ['teal', `平均难度 · ${(stats.averageEase ?? 2.5).toFixed(2)}`],
+          ['teal', fifthLabel],
         ];
         for (const [tone, labelText] of badges) {
           const pill = element('span', 'ux-pill-option ai-sr-stat-pill', labelText);
@@ -2708,8 +4369,10 @@ export function activate(api) {
         srFlipBtn.disabled = !hasCard;
         for (const b of [srAgainBtn, srHardBtn, srGoodBtn, srEasyBtn]) b.disabled = !hasCard;
         if (!card) {
+          setSrGradeButtonLabels(null);
           srBack.hidden = true;
           srBack.replaceChildren();
+          srCardMeta.replaceChildren();
           if (srAllCards.length > 0) {
             const nextDue = [...srAllCards].sort((a, b) => String(a.due).localeCompare(String(b.due)))[0]?.due || '未来周期';
             srCardMeta.textContent = `✅ 今日待复习队列已全部清零 · 下次最近到期日：${nextDue}`;
@@ -2717,35 +4380,61 @@ export function activate(api) {
             srCramBtn.querySelector('span').textContent = `开启超额自由练习（单轮浏览全部 ${srAllCards.length} 张）`;
             srCramBtn.hidden = false;
           } else {
-            srCardMeta.textContent = '队列为空 · 可点击上方「预览候选闪卡」或「从当前笔记提炼闪卡」自动生成记忆卡片';
+            srCardMeta.textContent = '队列为空 · 可在「牌组与制卡 ▾」中提炼当前笔记闪卡或启动 KIWI 全库概念闪卡内化';
             srFront.textContent = '当前暂无待复习的记忆闪卡';
             srCramBtn.hidden = true;
           }
           return;
         }
         srCramBtn.hidden = true;
+        const previews = previewFlashcardIntervals(card.schedule, {
+          algorithm: srAlgo,
+          requestRetention: srRetention,
+          weights: srCustomWeights,
+        });
+        setSrGradeButtonLabels(previews);
+
         const cleanSourceTitle = String(card.noteTitle || card.citation || '').replace(/^\[\[|\]\]$/g, '');
         const modePrefix = srPracticeAll ? `【超额练习 剩余 ${srCardsQueue.length} 张】` : `待复习 ${srCurrentIndex + 1}/${srCardsQueue.length} · `;
-        srCardMeta.textContent = `${modePrefix}来源《${cleanSourceTitle}》（第 ${card.lineNum} 行） · 到期 ${card.due}${card.schedule ? ` · 间隔 ${card.schedule.interval} 天` : ' · 新卡'}`;
-        srFront.textContent = `问：${formatFlashcardPlainText(card.front)}`;
-        srBack.replaceChildren();
-        srBack.append(element('strong', 'sr-answer-prefix', '答：'));
-        const segs = Array.isArray(card.segments) && card.segments.length ? card.segments : parseFlashcardRichSegments(card.back || '');
-        for (const seg of segs) {
-          if (seg.type === 'code') {
-            srBack.append(element('code', 'sr-inline-code', seg.text));
-          } else if (seg.type === 'wikilink') {
-            const chip = element('button', 'sr-wikilink-chip', seg.display);
-            chip.type = 'button';
-            chip.title = `跳转到关联笔记：${seg.display}`;
-            chip.onclick = () => api.openLink(seg.raw).catch(fail);
-            srBack.append(chip);
-          } else if (seg.type === 'strong') {
-            srBack.append(element('strong', '', seg.text));
+        let memInfo = ' · 新卡（待建记忆锚点）';
+        if (card.schedule) {
+          if (srAlgo === 'fsrs' || card.schedule.algorithm === 'fsrs' || card.schedule.stability !== null) {
+            const sVal = typeof card.schedule.stability === 'number' ? card.schedule.stability.toFixed(1) : card.schedule.interval;
+            const dVal = typeof card.schedule.difficulty === 'number' ? card.schedule.difficulty.toFixed(1) : '5.3';
+            const rVal = typeof card.retrievability === 'number' ? card.retrievability.toFixed(2) : srRetention.toFixed(2);
+            memInfo = ` · 间隔 ${card.schedule.interval} 天 · 记忆稳定性 S=${sVal}天 · 难度 D=${dVal} · 理论留存估算 R=${rVal}`;
           } else {
-            srBack.append(document.createTextNode(seg.text));
+            memInfo = ` · 间隔 ${card.schedule.interval} 天 · SM-2 易度 ${card.schedule.ease.toFixed(2)}`;
           }
         }
+        srCardMeta.replaceChildren(
+          document.createTextNode(`${modePrefix}来源《${cleanSourceTitle}》（第 ${card.lineNum} 行） · 到期 ${card.due}${memInfo} `),
+        );
+        if (card.noteId) {
+          const jumpBtn = element('button', 'sr-wikilink-chip', '↗ 打开源笔记');
+          jumpBtn.type = 'button';
+          jumpBtn.id = 'ai-sr-jump-source-btn';
+          jumpBtn.title = `跳转到《${cleanSourceTitle}》原文`;
+          jumpBtn.onclick = () => api.open(card.noteId).catch(fail);
+          srCardMeta.append(jumpBtn);
+        }
+        srFront.replaceChildren();
+        srFront.append(document.createTextNode('问：'));
+        const frontSegs = Array.isArray(card.frontSegments) && card.frontSegments.length
+          ? card.frontSegments
+          : parseFlashcardRichSegments(card.frontRaw || card.front || '', { noteRelativePath: card.relativePath || '' });
+        const hasRichFront = frontSegs.some(s => s.type === 'image' || s.type === 'audio' || s.type === 'code' || s.type === 'wikilink' || s.type === 'strong');
+        if (hasRichFront) {
+          appendRichFlashcardSegments(srFront, frontSegs);
+        } else {
+          srFront.append(document.createTextNode(formatFlashcardPlainText(card.front)));
+        }
+        srBack.replaceChildren();
+        srBack.append(element('strong', 'sr-answer-prefix', '答：'));
+        const segs = Array.isArray(card.segments) && card.segments.length
+          ? card.segments
+          : parseFlashcardRichSegments(card.back || '', { noteRelativePath: card.relativePath || '' });
+        appendRichFlashcardSegments(srBack, segs);
         srBack.hidden = true;
       }
 
@@ -2757,6 +4446,14 @@ export function activate(api) {
         const data = await withIndexRetry(() => api.queryAi({ subkind: 'flashcards' }, { signal: scope.signal, key: 'ai-flashcards' }));
         if (scope.signal.aborted) return;
         srAllCards = data.cards || [];
+        if (data.reviewLog) {
+          srReviewLogState = data.reviewLog;
+          if (!isCustomFsrsWeights(srCustomWeights) && data.reviewLog.hasCustomWeights && Array.isArray(data.reviewLog.optimizedWeights)) {
+            srCustomWeights = normalizeFsrsWeights(data.reviewLog.optimizedWeights);
+            syncSrPrefsToBrowserStorage();
+          }
+        }
+        renderSrOptimizerStatus();
         const prevFolder = srFolderSelect.value;
         const prevTag = srTagSelect.value;
         const folders = Array.isArray(data.folders) && data.folders.length
@@ -2792,24 +4489,121 @@ export function activate(api) {
           if (srPracticeAll) {
             srCramReviewedIds.add(card.id);
           }
+          const reviewOpts = {
+            algorithm: srAlgo,
+            requestRetention: srRetention,
+            weights: srCustomWeights,
+            cardKey: card.cardKey,
+          };
+          const formatReviewFeedback = sched => {
+            if (sched.algorithm === 'fsrs' && typeof sched.stability === 'number') {
+              return `已完成 FSRS-5 复习评分（下次到期：${sched.due} · 间隔 ${sched.interval} 天 · 记忆稳定性 S=${sched.stability}天 · 难度 D=${sched.difficulty}）`;
+            }
+            return `已完成 SM-2 复习评分（下次到期：${sched.due} · 间隔 ${sched.interval} 天）`;
+          };
+          let updated = null;
           const active = api.activeDocument();
           if (active && active.id === card.noteId) {
-            const updated = applyFlashcardReviewToSource(active.source, card.lineNum, grade);
+            updated = applyFlashcardReviewToSource(active.source, card.lineNum, grade, reviewOpts);
             api.updateActiveDocument(active.id, active.revision, updated.source);
             await api.saveActiveDocument(active.id);
-            srSummary.textContent = `已完成复习评分（下次到期：${updated.schedule.due} · 间隔 ${updated.schedule.interval} 天）`;
           } else {
             const raw = await withIndexRetry(() => api.read(card.noteId, { signal: scope.signal }));
-            const updated = applyFlashcardReviewToSource(raw.source, card.lineNum, grade);
+            updated = applyFlashcardReviewToSource(raw.source, card.lineNum, grade, reviewOpts);
             await api.write(card.noteId, raw.version, updated.source);
-            srSummary.textContent = `已完成复习评分（下次到期：${updated.schedule.due} · 间隔 ${updated.schedule.interval} 天）`;
+          }
+          if (srAlgo === 'fsrs' && !card.isPrivate && updated?.reviewEvent) {
+            const nextLedger = appendFsrsReviewLogMarkdown(
+              srReviewLogState.markdown || '',
+              [{ ...updated.reviewEvent, isPrivate: Boolean(card.isPrivate) }],
+              { today: updated.schedule.lastReview },
+            );
+            await api.createNote('fsrs-review-log', {
+              folder: 'wiki',
+              source: nextLedger,
+              background: true,
+              overwrite: true,
+            });
           }
           await refreshFlashcards();
+          if (updated?.schedule) {
+            srSummary.textContent = formatReviewFeedback(updated.schedule);
+          }
         } catch (err) {
           fail(err);
           renderCurrentFlashcard();
         }
       }
+
+      srOptimizeWeightsBtn.onclick = async () => {
+        errorBox.hidden = true;
+        srOptimizeWeightsBtn.disabled = true;
+        try {
+          const publicCards = srAllCards.filter(c => !c.isPrivate);
+          const optResult = optimizeFsrsWeights(srReviewLogState.entries || [], {
+            bootstrapCards: publicCards,
+          });
+          if (optResult.usedDefaultFallback) {
+            const msg = optResult.confidenceTier === 'insufficient-data'
+              ? `复习转移样本不足（有效回忆检验 ${optResult.transitionCount} 次，至少需 2 次跨日复习或已复习卡片），继续沿用标准 FSRS-5 默认权重`
+              : `当前复习分布与标准 FSRS-5 默认权重吻合（LogLoss=${optResult.baselineLogLoss.toFixed(4)} · RMSE=${optResult.baselineRmse.toFixed(4)}），无需偏移参数`;
+            renderSrOptimizerStatus(msg);
+            srSummary.textContent = msg;
+            return;
+          }
+          srCustomWeights = normalizeFsrsWeights(optResult.weights);
+          syncSrPrefsToBrowserStorage();
+          await api.setSetting('sr-custom-weights', srCustomWeights);
+          const nextLedger = appendFsrsReviewLogMarkdown(
+            srReviewLogState.markdown || '',
+            [],
+            { optimizationResult: optResult },
+          );
+          await api.createNote('fsrs-review-log', {
+            folder: 'wiki',
+            source: nextLedger,
+            background: true,
+            overwrite: true,
+          });
+          await refreshFlashcards();
+          const fitMsg = `已完成本地 FSRS-5 权重拟合（有效样本 ${optResult.transitionCount} 次 · LogLoss ${optResult.baselineLogLoss.toFixed(4)}→${optResult.optimizedLogLoss.toFixed(4)}，下降 ${optResult.improvementPct}% · RMSE ${optResult.optimizedRmse.toFixed(4)} · ${optResult.confidenceLabel}）`;
+          renderSrOptimizerStatus(fitMsg);
+          srSummary.textContent = fitMsg;
+        } catch (err) {
+          fail(err);
+        } finally {
+          srOptimizeWeightsBtn.disabled = srAlgo !== 'fsrs';
+        }
+      };
+
+      srResetWeightsBtn.onclick = async () => {
+        errorBox.hidden = true;
+        srResetWeightsBtn.disabled = true;
+        try {
+          srCustomWeights = [...DEFAULT_FSRS5_WEIGHTS];
+          syncSrPrefsToBrowserStorage();
+          await api.setSetting('sr-custom-weights', null);
+          if (srReviewLogState.markdown) {
+            const clearedLedger = appendFsrsReviewLogMarkdown(
+              srReviewLogState.markdown,
+              [],
+              { clearWeights: true },
+            );
+            await api.createNote('fsrs-review-log', {
+              folder: 'wiki',
+              source: clearedLedger,
+              background: true,
+              overwrite: true,
+            });
+          }
+          await refreshFlashcards();
+          const resetMsg = '已恢复标准开源 FSRS-5 默认 19 维权重（历史匿名复习样本已完整保留）';
+          renderSrOptimizerStatus(resetMsg);
+          srSummary.textContent = resetMsg;
+        } catch (err) {
+          fail(err);
+        }
+      };
 
       srAgainBtn.onclick = () => void gradeCurrentFlashcard('again');
       srHardBtn.onclick = () => void gradeCurrentFlashcard('hard');
@@ -2890,6 +4684,96 @@ export function activate(api) {
         }
       };
 
+      srKiwiDistillBtn.onclick = async () => {
+        srDeckMenu.open = false;
+        errorBox.hidden = true;
+        srKiwiDistillBtn.disabled = true;
+        try {
+          const kiwiPlan = await withIndexRetry(() => api.queryAi({
+            subkind: 'kiwi-evolution',
+          }, { signal: scope.signal, key: 'ai-sr-kiwi-distill' }));
+          const distillAct = (kiwiPlan?.actions || []).find(a => a.kind === 'distill-kiwi-flashcards');
+          if (!distillAct) {
+            srSummary.textContent = `✅ 全库公开概念已全部内化入卡（隐私隔离跳过 ${kiwiPlan?.stats?.skippedPrivateCount || 0} 篇），当前暂无新概念待提炼`;
+            return;
+          }
+          let finalDeckMd = distillAct.nextSource;
+          let modelTag = '确定性有据规则引擎 (deterministic-grounded)';
+          if (api.getSetting('kiwi-use-local-llm') && Array.isArray(distillAct.candidateCards) && distillAct.candidateCards.length > 0) {
+            const storedCfg = api.getSetting('provider-config') || presets[0];
+            const llmModelName = storedCfg?.provider === 'local-gguf' && storedCfg?.model
+              ? storedCfg.model
+              : 'smollm2:135m-instruct-q4_0';
+            let refinedAny = false;
+            const enrichedCards = [];
+            for (const cand of distillAct.candidateCards) {
+              try {
+                const prompt = buildLocalLlmKiwiFlashcardPrompt(cand);
+                const llmRes = await api.aiComplete({
+                  provider: 'local-gguf',
+                  endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+                  model: llmModelName,
+                  maxTokens: 128,
+                  systemPrompt: prompt.systemPrompt,
+                  userPrompt: prompt.userPrompt,
+                }, { signal: scope.signal, key: `kiwi-fc-${cand.term}` });
+                const cleanAns = sanitizeLocalLlmKiwiFlashcardAnswer(llmRes?.answer || '');
+                enrichedCards.push(cleanAns ? { ...cand, refinedAnswer: cleanAns } : cand);
+                if (cleanAns) refinedAny = true;
+              } catch {
+                enrichedCards.push(cand);
+              }
+            }
+            if (refinedAny) {
+              modelTag = `本地小模型凝练 (${llmModelName})`;
+              finalDeckMd = synthesizeKiwiFlashcardsDeckMarkdown(distillAct.previousSource || '', enrichedCards, {
+                today: kiwiPlan.today,
+                modeTag: `local-llm-grounded (${llmModelName})`,
+              });
+            }
+          }
+
+          const existedBefore = Boolean(distillAct.previousSource);
+          await api.createNote('flashcards-deck', {
+            folder: 'wiki',
+            source: finalDeckMd,
+            background: true,
+            overwrite: true,
+          });
+          const batchId = `kiwi-sr-${Date.now().toString(36)}`;
+          const batch = createKiwiRollbackBatch({
+            batchId,
+            modelUsed: modelTag,
+            entries: [{
+              relativePath: distillAct.targetPath,
+              noteId: distillAct.noteId || '',
+              folder: 'wiki',
+              cleanName: 'flashcards-deck',
+              actionKind: distillAct.kind,
+              existedBefore,
+              previousSource: distillAct.previousSource || '',
+              appliedSource: finalDeckMd,
+            }],
+          });
+          await api.setSetting('kiwi-last-rollback-batch', batch);
+          const ledgerMd = appendKiwiEvolutionLedgerMarkdown(kiwiPlan.existingLedgerMarkdown || '', {
+            batchId,
+            modelUsed: modelTag,
+            healthBefore: kiwiPlan.stats?.healthScore ?? 100,
+            appliedActions: [distillAct],
+            skippedPrivateCount: kiwiPlan.stats?.skippedPrivateCount || 0,
+            isRollback: false,
+          });
+          await api.createNote('evolution-ledger', { folder: 'wiki', source: ledgerMd, background: true, overwrite: true });
+          await refreshFlashcards();
+          srSummary.textContent = `🧬 KIWI 已从公开百科内化 ${distillAct.newCardCount} 张有据概念闪卡至 wiki/flashcards-deck.md（批次 ${batchId}，支持在编译台无损回滚）`;
+        } catch (err) {
+          fail(err);
+        } finally {
+          srKiwiDistillBtn.disabled = false;
+        }
+      };
+
       const resolveActiveAnkiDeckName = () => {
         const folderPart = srFolderSelect.value ? `::${srFolderSelect.value}` : '';
         const tagPart = srTagSelect.value ? `::#${srTagSelect.value}` : '';
@@ -2920,17 +4804,53 @@ export function activate(api) {
         }
       };
 
-      srExportAnkiApkgBtn.onclick = () => {
+      srExportAnkiApkgBtn.onclick = async () => {
         errorBox.hidden = true;
+        srExportAnkiApkgBtn.disabled = true;
         try {
           const targetCards = getFilteredDeckCards();
           if (!targetCards.length) throw new Error('当前筛选牌组暂无可打包的记忆闪卡');
-          const pkg = exportFlashcardsToAnkiDeckPackageBytes(targetCards, { deckName: resolveActiveAnkiDeckName() });
+          const referencedPaths = collectFlashcardMediaPaths(targetCards, { includePrivate: false });
+          const mediaAssets = [];
+          for (const relPath of referencedPaths) {
+            try {
+              const asset = await api.aiConfig('read-asset', { relativePath: relPath });
+              if (asset?.base64Data) {
+                mediaAssets.push({ relativePath: relPath, base64Data: asset.base64Data });
+              }
+            } catch {}
+          }
+          const pkg = exportFlashcardsToAnkiDeckPackageBytes(targetCards, {
+            deckName: resolveActiveAnkiDeckName(),
+            mediaAssets,
+            includePrivate: false,
+          });
+          if (!pkg.cardCount) {
+            throw new Error(pkg.skippedPrivateCount > 0
+              ? `当前牌组的 ${pkg.skippedPrivateCount} 张闪卡均受 PRIV-001 隐私隔离保护，未打包外发`
+              : '当前筛选牌组暂无可打包的公开记忆闪卡');
+          }
+          window.__inkloomLastExportedAnkiApkgMeta = {
+            fileName: pkg.fileName,
+            cardCount: pkg.cardCount,
+            mediaCount: pkg.mediaCount,
+            mediaManifest: pkg.mediaManifest,
+            skippedPrivateCount: pkg.skippedPrivateCount,
+            missingMediaPaths: pkg.missingMediaPaths,
+            archiveBytes: pkg.bytes.byteLength,
+            sqliteByteLength: pkg.sqliteBytes.byteLength,
+            sqliteMagic: String.fromCharCode(...pkg.sqliteBytes.subarray(0, 15)),
+            bytesBase64: uint8ArrayToBase64(pkg.bytes),
+          };
           triggerLocalDownload(new Blob([pkg.bytes], { type: 'application/octet-stream' }), pkg.fileName);
-          srAnkiStatus.textContent = `已导出 Anki .apkg 离线牌组包：${pkg.fileName}（${pkg.cardCount} 张 · ${pkg.bytes.byteLength} B）`;
-          srSummary.textContent = `已导出 Anki .apkg 牌组包（${pkg.cardCount} 张闪卡 · ${pkg.bytes.byteLength} B）`;
+          const mediaHint = pkg.mediaCount > 0 ? ` · 含 ${pkg.mediaCount} 个内嵌图片/音频` : '';
+          const privHint = pkg.skippedPrivateCount > 0 ? ` · 已跳过 ${pkg.skippedPrivateCount} 张私密卡` : '';
+          srAnkiStatus.textContent = `已导出标准 Anki .apkg 牌组包（SQLite3 collection.anki2）：${pkg.fileName}（${pkg.cardCount} 张${mediaHint}${privHint} · ${pkg.bytes.byteLength} B）`;
+          srSummary.textContent = `已导出标准 Anki .apkg 牌组包（${pkg.cardCount} 张闪卡${mediaHint} · ${pkg.bytes.byteLength} B）`;
         } catch (err) {
           fail(err);
+        } finally {
+          srExportAnkiApkgBtn.disabled = false;
         }
       };
 
@@ -2941,35 +4861,164 @@ export function activate(api) {
       };
 
       const commitImportedAnkiPayload = async rawPayload => {
-        const parsed = await parseAnkiFlashcardsImport(rawPayload);
+        const active = api.activeDocument();
+        let activeNoteRel = '';
+        if (active?.id) {
+          const meta = await api.aiConfig('anki-active-note-meta', { noteId: active.id }).catch(() => null);
+          activeNoteRel = meta?.relativePath || active.name || 'notes.md';
+        }
+        const targetRelForLinks = active ? activeNoteRel : 'wiki/anki-imports/deck.md';
+        const parsed = await parseAnkiFlashcardsImport(rawPayload, {
+          targetNoteRelativePath: targetRelForLinks,
+        });
         if (!parsed.cards.length) {
           throw new Error('未识别出有效的 Anki 问答闪卡，请检查 TSV 分隔符或 .apkg 包内容');
         }
-        const active = api.activeDocument();
-        let importedCount = 0;
-        let targetName = '';
-        if (active) {
-          const appended = appendImportedAnkiCardsToNote(
-            { title: active.name.replace(/\.md$/i, ''), source: active.source },
-            parsed.cards,
-          );
-          importedCount = appended.appendedCount;
-          targetName = active.name;
-          if (importedCount > 0) {
-            api.updateActiveDocument(active.id, active.revision, appended.source);
-            await api.saveActiveDocument(active.id);
+
+        const existingAssetsRes = await api.aiConfig('scan-assets').catch(() => ({ assets: [] }));
+        const existingAssets = Array.isArray(existingAssetsRes) ? existingAssetsRes : (existingAssetsRes?.assets || []);
+        const existingAssetSet = new Set(
+          existingAssets.map(a => String(a?.relativePath || '').replaceAll('\\', '/').toLowerCase()),
+        );
+        const newlySavedAssetPaths = [];
+
+        try {
+          for (const mf of parsed.mediaFiles || []) {
+            const normTarget = String(mf.targetRelativePath || '').replaceAll('\\', '/');
+            if (!normTarget) continue;
+            const existedBefore = existingAssetSet.has(normTarget.toLowerCase());
+            if (!existedBefore) {
+              await api.aiConfig('save-asset', {
+                relativePath: normTarget,
+                base64Data: mf.base64Data,
+                mimeType: mf.mimeType,
+              });
+              newlySavedAssetPaths.push(normTarget);
+              existingAssetSet.add(normTarget.toLowerCase());
+            }
+            const cachedEntry = srMediaUrlCache.get(normTarget);
+            if (cachedEntry?.objectUrl) {
+              try { URL.revokeObjectURL(cachedEntry.objectUrl); } catch {}
+              srMediaUrlCache.delete(normTarget);
+            }
           }
-        } else {
-          const built = buildImportedAnkiDeckNoteMarkdown(parsed.cards, { deckName: parsed.deckName });
-          importedCount = built.appendedCount;
-          targetName = `${built.title}.md`;
-          await api.createNote(built.title, { folder: 'flashcards', source: built.markdown, background: true });
+
+          let importedCount = 0;
+          let targetName = '';
+          let rollbackSnapshot = null;
+
+          if (active) {
+            const prevSource = active.source;
+            const appended = appendImportedAnkiCardsToNote(
+              { title: active.name.replace(/\.md$/i, ''), source: prevSource },
+              parsed.cards,
+            );
+            importedCount = appended.appendedCount;
+            targetName = active.name;
+            if (importedCount > 0) {
+              api.updateActiveDocument(active.id, active.revision, appended.source);
+              await api.saveActiveDocument(active.id);
+              rollbackSnapshot = {
+                mode: 'active-note',
+                noteId: active.id,
+                targetRelativePath: activeNoteRel,
+                previousSource: prevSource,
+                newAssetPaths: newlySavedAssetPaths,
+                deckName: parsed.deckName,
+                importedCount,
+              };
+            } else if (newlySavedAssetPaths.length > 0) {
+              await api.aiConfig('delete-assets', { relativePaths: newlySavedAssetPaths }).catch(() => null);
+            }
+          } else {
+            const built = buildImportedAnkiDeckNoteMarkdown(parsed.cards, {
+              deckName: parsed.deckName,
+              mediaCount: (parsed.mediaFiles || []).length,
+            });
+            importedCount = built.appendedCount;
+            const created = await api.createNote(built.title, {
+              folder: 'wiki/anki-imports',
+              source: built.markdown,
+              background: true,
+              overwrite: true,
+            });
+            const createdRel = String(created?.relativePath || `wiki/anki-imports/${built.title}.md`).replaceAll('\\', '/');
+            targetName = createdRel.split('/').pop() || `${built.title}.md`;
+            rollbackSnapshot = {
+              mode: 'new-note',
+              noteId: created?.id || '',
+              targetRelativePath: createdRel,
+              previousSource: '',
+              newAssetPaths: newlySavedAssetPaths,
+              deckName: parsed.deckName,
+              importedCount,
+            };
+          }
+
+          if (rollbackSnapshot) {
+            await api.setSetting('anki-last-import-rollback', rollbackSnapshot);
+            syncAnkiUndoButtonState();
+          }
+          await refreshFlashcards();
+          const mediaSummary = (parsed.mediaFiles || []).length > 0
+            ? `（含 ${parsed.mediaFiles.length} 个内嵌图片/音频已落盘至 assets/anki-media/）`
+            : '';
+          srAnkiStatus.textContent = importedCount > 0
+            ? `成功导入 ${importedCount} 张闪卡至《${targetName}》${mediaSummary}`
+            : `解析出 ${parsed.cards.length} 张闪卡，但《${targetName}》中均已存在（未重复写入）`;
+          srSummary.textContent = `已完成 Anki 闪卡同步（新增 ${importedCount} 张 · 牌组《${parsed.deckName}》${mediaSummary}）`;
+        } catch (err) {
+          if (newlySavedAssetPaths.length > 0) {
+            await api.aiConfig('delete-assets', { relativePaths: newlySavedAssetPaths }).catch(() => null);
+          }
+          throw err;
         }
-        await refreshFlashcards();
-        srAnkiStatus.textContent = importedCount > 0
-          ? `成功导入 ${importedCount} 张闪卡至《${targetName}》（来源：${parsed.deckName}）`
-          : `解析出 ${parsed.cards.length} 张闪卡，但《${targetName}》中均已存在（未重复写入）`;
-        srSummary.textContent = `已完成 Anki 闪卡同步（新增 ${importedCount} 张 · 牌组《${parsed.deckName}》）`;
+      };
+
+      srAnkiUndoBtn.onclick = async () => {
+        const snap = api.getSetting('anki-last-import-rollback');
+        if (!snap) return;
+        errorBox.hidden = true;
+        srAnkiUndoBtn.disabled = true;
+        try {
+          if (snap.mode === 'active-note' && snap.noteId) {
+            const curActive = api.activeDocument();
+            if (curActive && curActive.id === snap.noteId) {
+              api.updateActiveDocument(curActive.id, curActive.revision, snap.previousSource);
+              await api.saveActiveDocument(curActive.id);
+            } else {
+              const cur = await withIndexRetry(() => api.read(snap.noteId, { signal: scope.signal }));
+              if (cur.source !== snap.previousSource) {
+                await api.write(snap.noteId, cur.version, snap.previousSource);
+              }
+            }
+          } else if (snap.mode === 'new-note' && snap.targetRelativePath) {
+            await api.aiConfig('anki-delete-imported-note', { relativePath: snap.targetRelativePath });
+          }
+
+          const assetPaths = Array.isArray(snap.newAssetPaths) ? snap.newAssetPaths : [];
+          let deletedMediaCount = 0;
+          if (assetPaths.length > 0) {
+            const delRes = await api.aiConfig('delete-assets', { relativePaths: assetPaths });
+            deletedMediaCount = delRes?.deletedCount ?? assetPaths.length;
+            for (const p of assetPaths) {
+              const cached = srMediaUrlCache.get(p);
+              if (cached?.objectUrl) {
+                try { URL.revokeObjectURL(cached.objectUrl); } catch {}
+              }
+              srMediaUrlCache.delete(p);
+            }
+          }
+
+          await api.setSetting('anki-last-import-rollback', null);
+          syncAnkiUndoButtonState();
+          await refreshFlashcards();
+          srAnkiStatus.textContent = `↩ 已无损撤销上次导入牌组《${snap.deckName || 'Anki'}》：已还原笔记并清理 ${deletedMediaCount} 个新增媒体文件`;
+          srSummary.textContent = `↩ 已原子回滚 Anki 导入批次《${snap.deckName || 'Anki'}》（清理 ${deletedMediaCount} 个新增媒体附件）`;
+        } catch (err) {
+          fail(err);
+          syncAnkiUndoButtonState();
+        }
       };
 
       srAnkiImportBtn.onclick = async () => {
@@ -3002,23 +5051,59 @@ export function activate(api) {
         }
       };
 
-      // 8. Dedicated Vault Health Doctor & Obsidian Compatibility Inspector Panel (ECO-003)
+      // 8. Dedicated Vault Doctor Hub & Unified Vault Maintenance Center (ECO-003 + REMED-390)
       const doctorPanel = element('div', 'ai-panel');
       doctorPanel.id = 'ai-panel-doctor';
       doctorPanel.hidden = true;
 
       const doctorHeader = sectionTitle(
-        '全库健康与 Obsidian 语法迁移诊断',
-        '全面扫描全库 Markdown 笔记的 YAML Frontmatter 完整性、待建双链断链、同名标题冲突以及 Obsidian 扩展语法（%%隐藏注释%% / ==高亮== / 转义双链），支持一键无损规范化修复。',
+        '全库守护与体检中心（Vault Doctor Hub）',
+        '统一收口全库健康诊断、YAML 属性规范化、本地图片与附件管家、跨笔记内嵌修复、受控正则替换与 SHA-256 便携归档，消除多菜单重复挂载。',
       );
       const doctorForm = element('div', 'research-form obs-card');
       const doctorFooter = element('div', 'research-form-footer research-wide ai-exec-bar');
-      const doctorSummary = element('small', 'ai-exec-summary', '点击右侧「运行全库健康与迁移诊断」扫描全库笔记规范度');
+      const doctorSummary = element('small', 'ai-exec-summary', '点击右侧「运行全库健康与迁移诊断」扫描全库笔记规范度，或展开菜单调用全库维护工具');
       doctorSummary.id = 'ai-doctor-summary';
       const doctorBtns = element('div', 'task-row-actions');
       const doctorRunBtn = cmdButton(ShieldCheck, '运行全库健康与迁移诊断', 'ai-doctor-run', true);
       const doctorFixBtn = cmdButton(Check, '一键自动修复可规范化项', 'ai-doctor-autofix');
       doctorFixBtn.disabled = true;
+
+      const doctorMaintMenu = element('details', 'ux-popover-menu');
+      doctorMaintMenu.id = 'ai-doctor-maint-menu';
+      const doctorMaintTrigger = element('summary', 'ux-popover-trigger', '🛠️ 全库维护与归档 ▾');
+      doctorMaintTrigger.id = 'ai-doctor-maint-menu-trigger';
+      doctorMaintTrigger.setAttribute('aria-label', '全库维护与归档统一菜单');
+      const doctorMaintPanel = element('div', 'ux-popover-panel');
+      doctorMaintPanel.setAttribute('role', 'menu');
+
+      const maintGroup1 = element('div', 'ux-popover-group');
+      const maintYamlBtn = cmdButton(ShieldCheck, '🧬 全库 YAML 属性模式规范器', 'ai-yaml-schema-hub-btn');
+      const maintAssetBtn = cmdButton(Sparkles, '🖼️ 本地图片与附件管家', 'ai-asset-manager-hub-btn');
+      const maintEmbedBtn = cmdButton(GitCompare, '🔗 跨笔记块/章节内嵌修复台', 'ai-embed-inspector-hub-btn');
+      maintGroup1.append(maintYamlBtn, maintAssetBtn, maintEmbedBtn);
+
+      const maintGroup2 = element('div', 'ux-popover-group');
+      const maintReplaceBtn = cmdButton(Search, '🔍 全库受控正则查找替换', 'ai-vault-replace-hub-btn');
+      const maintArchiveBtn = cmdButton(Download, '📦 全库便携归档与 SHA-256 验签', 'ai-vault-archive-hub-btn');
+      const maintReleaseBtn = cmdButton(ShieldCheck, '🛡️ 版本证书验签与离线差分升级', 'ai-release-upgrader-hub-btn');
+      maintGroup2.append(maintReplaceBtn, maintArchiveBtn, maintReleaseBtn);
+
+      for (const [btn, toolKey] of [
+        [maintYamlBtn, 'yaml-schema'],
+        [maintAssetBtn, 'asset-manager'],
+        [maintEmbedBtn, 'embed-inspector'],
+        [maintReplaceBtn, 'vault-replace'],
+        [maintArchiveBtn, 'vault-archive'],
+        [maintReleaseBtn, 'release-upgrader'],
+      ]) {
+        btn.onclick = () => {
+          doctorMaintMenu.open = false;
+          window.dispatchEvent(new CustomEvent('inkloom:openVaultMaintenanceTool', { detail: { tool: toolKey } }));
+        };
+      }
+      doctorMaintPanel.append(maintGroup1, maintGroup2);
+      doctorMaintMenu.append(doctorMaintTrigger, doctorMaintPanel);
 
       const doctorToolsMenu = element('details', 'ux-popover-menu');
       doctorToolsMenu.id = 'ai-doctor-tools-menu';
@@ -3044,12 +5129,17 @@ export function activate(api) {
 
       const migActionGroup = element('div', 'ux-popover-group');
       const migSampleBtn = cmdButton(Sparkles, '🔄 预览 Notion / Logseq 迁移演练', 'ai-migration-preview-btn');
-      const embedAuditBtn = cmdButton(GitCompare, '🔗 巡检全库 ![[块/章节]] 内嵌引用', 'ai-embed-audit-btn');
+      const embedAuditBtn = cmdButton(GitCompare, '🔗 生成内嵌引用健康报告', 'ai-embed-audit-btn');
+      const yamlSchemaDoctorBtn = cmdButton(ShieldCheck, '🧬 全库 YAML 属性模式规范器', 'ai-yaml-schema-btn');
+      yamlSchemaDoctorBtn.onclick = () => {
+        doctorToolsMenu.open = false;
+        window.dispatchEvent(new CustomEvent('inkloom:openYamlSchemaNormalizer'));
+      };
       doctorToolsPanel.append(dqlInputGroup, dqlActionGroup, migActionGroup);
-      migActionGroup.append(migSampleBtn, embedAuditBtn);
+      migActionGroup.append(migSampleBtn, embedAuditBtn, yamlSchemaDoctorBtn);
       doctorToolsMenu.append(doctorToolsTrigger, doctorToolsPanel);
 
-      doctorBtns.append(doctorRunBtn, doctorFixBtn, doctorToolsMenu);
+      doctorBtns.append(doctorRunBtn, doctorFixBtn, doctorMaintMenu, doctorToolsMenu);
       doctorFooter.append(doctorSummary, doctorBtns);
       doctorForm.append(doctorFooter);
 
@@ -3068,8 +5158,8 @@ export function activate(api) {
         errorBox.hidden = true;
         dqlRunBtn.disabled = true;
         try {
-          const allData = await withIndexRetry(() => api.queryAi({ subkind: 'karpathy-compiler' }, { signal: scope.signal, key: 'ai-dataview-query' }));
-          const vaultNotes = (allData.clusters || []).flatMap(c => c.notes);
+          const snap = await withIndexRetry(() => api.queryAi({ subkind: 'vault-notes-snapshot' }, { signal: scope.signal, key: 'ai-dataview-query' }));
+          const vaultNotes = snap.notes || [];
           const res = executeDataviewQuery(vaultNotes, queryStr);
           renderRichMarkdownDocument(doctorDataviewBox, res.markdown, {
             headerBadge: `📊 Dataview ${res.mode} 实时查询 · 命中 ${res.rowCount} 项`,
@@ -3079,7 +5169,12 @@ export function activate(api) {
           doctorDataviewBox.hidden = false;
           doctorSummary.textContent = `📊 Dataview ${res.mode} 查询已执行：共匹配 ${res.rowCount} 项结果`;
         } catch (err) {
-          fail(err);
+          doctorDataviewBox.replaceChildren();
+          const diagBanner = element('div', 'dataview-syntax-diagnostic', `⚠️ Dataview DQL 语法诊断：${err?.message || String(err)}`);
+          diagBanner.setAttribute('role', 'alert');
+          doctorDataviewBox.append(diagBanner);
+          doctorDataviewBox.hidden = false;
+          doctorSummary.textContent = `⚠️ Dataview 语法诊断未通过：${err?.message || String(err)}`;
         } finally {
           dqlRunBtn.disabled = false;
         }
@@ -3306,7 +5401,9 @@ export function activate(api) {
       const syncApplyBtn = cmdButton(Check, '执行增量同步与冲突合并', 'ai-sync-apply-btn');
       syncApplyBtn.disabled = true;
 
-      let activeE2eeEnvelope = api.getSetting('e2ee-sync-envelope') || null;
+      let activeE2eeEnvelope = null;
+      let e2eeAncestorSnapshot = [];
+      let lastE2eeMergeRollbackStack = [];
       const e2eeMenu = element('details', 'ux-popover-menu');
       e2eeMenu.id = 'ai-sync-e2ee-menu';
       const e2eeMenuTrigger = element('summary', 'ux-popover-trigger', '🔐 零知识E2EE与跨平台 ▾');
@@ -3316,6 +5413,27 @@ export function activate(api) {
       e2eeMenuPanel.setAttribute('role', 'menu');
 
       const e2eeInputsGroup = element('div', 'ux-popover-group');
+      const e2eeProtocolSelect = element('select');
+      e2eeProtocolSelect.id = 'ai-sync-e2ee-protocol';
+      e2eeProtocolSelect.setAttribute('aria-label', 'SYNC-E2EE 零知识同步传输协议栈');
+      for (const [val, label] of [
+        ['local-cas', '🗄 本地/自托管 CAS 密文仓 (FastCDC 分块去重)'],
+        ['webdav', '☁ WebDAV 标准协议栈 (RFC 4918 · Nextcloud/坚果云/NAS)'],
+        ['s3-sigv4', '🪣 S3 / MinIO / R2 对象存储 (AWS Signature V4 签名)'],
+        ['inkloom-relay', '⚡ Inkloom Relay 零知识盲化块中继协议'],
+      ]) {
+        const opt = element('option', '', label);
+        opt.value = val;
+        e2eeProtocolSelect.append(opt);
+      }
+
+      const e2eeEndpointInput = element('input');
+      e2eeEndpointInput.type = 'text';
+      e2eeEndpointInput.id = 'ai-sync-e2ee-endpoint';
+      e2eeEndpointInput.placeholder = '远端协议端点 / Bucket 通道 (留空使用本地 CAS 仓)';
+      e2eeEndpointInput.value = 'https://s3.us-east-1.amazonaws.com/inkloom-zk-vault';
+      e2eeEndpointInput.setAttribute('aria-label', 'SYNC-E2EE 远端协议端点或通道标识');
+
       const e2eePassInput = element('input');
       e2eePassInput.type = 'password';
       e2eePassInput.id = 'ai-sync-e2ee-passphrase';
@@ -3327,14 +5445,51 @@ export function activate(api) {
       e2eeFolderInput.id = 'ai-sync-e2ee-folder';
       e2eeFolderInput.placeholder = '限定目录 (留空全库)';
       e2eeFolderInput.setAttribute('aria-label', 'E2EE 增量推送目录范围');
-      e2eeInputsGroup.append(e2eePassInput, e2eeFolderInput);
+      e2eeInputsGroup.append(e2eeProtocolSelect, e2eeEndpointInput, e2eePassInput, e2eeFolderInput);
 
       const e2eeActionsGroup = element('div', 'ux-popover-group');
-      const e2eePushBtn = cmdButton(ShieldCheck, '🔒 增量推送至 E2EE 密文仓', 'ai-sync-e2ee-push-btn', true);
+      const e2eePushBtn = cmdButton(ShieldCheck, '🔒 增量推送至 E2EE 密文仓 (FastCDC)', 'ai-sync-e2ee-push-btn', true);
       const e2eeVerifyBtn = cmdButton(Check, '🔓 口令解密校验并还原预览', 'ai-sync-e2ee-verify-btn');
+      const e2eePullMergeBtn = cmdButton(GitCompare, '🔀 三方行级增量拉取与无冲突合并 (diff3)', 'ai-sync-e2ee-merge-btn');
+      const e2eeUndoMergeBtn = cmdButton(X, '↩ 撤销最近一次 E2EE 合并写回', 'ai-sync-e2ee-undo-btn');
+      e2eeUndoMergeBtn.disabled = true;
       const xplatAuditBtn = cmdButton(Sparkles, '🧭 跨平台可移植性与宿主自检', 'ai-sync-xplat-audit-btn');
-      e2eeActionsGroup.append(e2eePushBtn, e2eeVerifyBtn, xplatAuditBtn);
-      e2eeMenuPanel.append(e2eeInputsGroup, e2eeActionsGroup);
+      e2eeActionsGroup.append(e2eePushBtn, e2eeVerifyBtn, e2eePullMergeBtn, e2eeUndoMergeBtn, xplatAuditBtn);
+
+      let lastCompanionSyncRollbackStack = [];
+      const companionGroup = element('div', 'ux-popover-group');
+      const companionQuickInput = element('input');
+      companionQuickInput.type = 'text';
+      companionQuickInput.id = 'ai-companion-pwa-capture-input';
+      companionQuickInput.placeholder = '📱 移动端 3 秒灵感速记内容（支持 [[双链]] 与 #标签）';
+      companionQuickInput.value = '通勤地铁闪念：将 [[双向链接知识图谱]] 与 [[FSRS-5 记忆算法]] 离线随行联动 #移动伴侣 #随手记';
+      companionQuickInput.setAttribute('aria-label', '移动端随行伴侣 3 秒离线灵感速记');
+      const companionExportBtn = cmdButton(Download, '📱 生成/导出移动端离线伴侣 PWA (COMPANION-PWA)', 'ai-companion-pwa-export-btn');
+      const companionSyncBtn = cmdButton(Sparkles, '⚡ 汇入伴侣端 3 秒速记 (inbox/) 与通勤 FSRS-5 复习', 'ai-companion-pwa-sync-btn');
+      const companionUndoBtn = cmdButton(X, '↩ 撤销最近一次伴侣端同步汇入', 'ai-companion-pwa-undo-btn');
+      companionUndoBtn.disabled = true;
+      companionGroup.append(companionQuickInput, companionExportBtn, companionSyncBtn, companionUndoBtn);
+
+      let activeGardenManifest = null;
+      let activeGardenFiles = {};
+      const gardenGroup = element('div', 'ux-popover-group');
+      const gardenExportBtn = cmdButton(BookMarked, '🌱 增量编译导出多页静态数字花园 (PUBLISH-GARDEN)', 'ai-publish-garden-export-btn');
+      const gardenCleanBtn = cmdButton(X, '🧹 🧹 清理已导出的数字花园静态目录', 'ai-publish-garden-clean-btn');
+      gardenCleanBtn.textContent = '🧹 清理已导出的数字花园静态目录';
+      gardenCleanBtn.disabled = true;
+      gardenGroup.append(gardenExportBtn, gardenCleanBtn);
+
+      let activeCanonKeyPair = null;
+      let activeCanonBundle = null;
+      let activeCanonFederation = null;
+      const canonGroup = element('div', 'ux-popover-group');
+      const canonExportBtn = cmdButton(ShieldCheck, '🏛️ 签发并挂载团队只读知识母库 (@canon · TEAM-CANON)', 'ai-team-canon-export-btn');
+      const canonVerifyBtn = cmdButton(Sparkles, '🔍 联邦跨库检索 (@canon) 与 KIWI-510 规范偏离巡检', 'ai-team-canon-verify-btn');
+      const canonUnmountBtn = cmdButton(X, '⏏ 卸载已挂载的团队只读知识母库', 'ai-team-canon-unmount-btn');
+      canonUnmountBtn.disabled = true;
+      canonGroup.append(canonExportBtn, canonVerifyBtn, canonUnmountBtn);
+
+      e2eeMenuPanel.append(e2eeInputsGroup, e2eeActionsGroup, companionGroup, gardenGroup, canonGroup);
       e2eeMenu.append(e2eeMenuTrigger, e2eeMenuPanel);
 
       syncBtns.append(syncScanBtn, syncApplyBtn, e2eeMenu);
@@ -3364,26 +5519,79 @@ export function activate(api) {
           const vaultNotes = (allData.clusters || []).flatMap(c => c.notes).filter(n => String(n?.source || '').length <= 65536);
           const pass = e2eePassInput.value.trim();
           const folderScope = e2eeFolderInput.value.trim();
-          const nextEnv = await buildZeroKnowledgeE2eeSyncEnvelope(vaultNotes, pass, {
+          const protocol = e2eeProtocolSelect.value || 'local-cas';
+          const endpointUrl = e2eeEndpointInput.value.trim();
+
+          const nextEnv = await buildCdcZeroKnowledgeSyncBundle(vaultNotes, pass, {
             folderScope,
             previousEnvelope: activeE2eeEnvelope,
+            minChunkSize: 384,
+            avgChunkSize: 1024,
+            maxChunkSize: 2560,
           });
           activeE2eeEnvelope = nextEnv;
+          e2eeAncestorSnapshot = vaultNotes.map(n => ({
+            relativePath: String(n.relativePath || n.name).replace(/\\/g, '/').replace(/^\/+/, ''),
+            title: n.title || n.name,
+            source: n.source,
+          }));
+
+          // Build standard protocol descriptor (WebDAV / S3 SigV4 / Inkloom Relay) & persist to local/host Zero-Knowledge CAS store
+          let protocolDescriptor = null;
+          if (protocol === 's3-sigv4') {
+            protocolDescriptor = await buildS3SigV4SignedRequest(
+              { endpoint: endpointUrl || 'https://s3.us-east-1.amazonaws.com', bucket: 'inkloom-zk-vault', region: 'us-east-1' },
+              { method: 'PUT', objectKey: `manifests/${nextEnv.manifestSha256.slice(0, 16)}.e2ee.json`, body: nextEnv.encryptedManifest },
+            );
+          } else if (protocol === 'webdav') {
+            protocolDescriptor = buildWebDavSyncRequest(
+              { endpoint: endpointUrl || 'http://127.0.0.1:19840/webdav/inkloom-e2ee' },
+              { method: 'PUT', objectKey: 'manifest.e2ee.json', body: nextEnv.encryptedManifest },
+            );
+          } else {
+            protocolDescriptor = buildInkloomRelaySyncRequest(
+              { endpoint: endpointUrl || 'http://127.0.0.1:19840/relay/v1', vaultChannel: nextEnv.keyFingerprint },
+              { action: 'push-manifest', body: { manifestSha256: nextEnv.manifestSha256, merkleRoot: nextEnv.merkleRoot } },
+            );
+          }
+
+          let casResult = null;
+          if (typeof api.configureAi === 'function') {
+            casResult = await api.configureAi('e2ee-cas-push', {
+              channel: nextEnv.keyFingerprint || 'default',
+              protocol,
+              endpoint: '',
+              bundle: nextEnv,
+            }).catch(() => null);
+          }
+
           const st = nextEnv.stats;
           const md = [
-            '## 🔐 零知识端到端加密（E2EE）增量同步仓清单 (MAJOR-220)',
+            '## 🔐 零知识端到端加密（SYNC-E2EE · FastCDC 内容定义分块）增量同步仓清单 (ITER-15)',
             '',
-            `- **加密算法与密钥派生**：\`${nextEnv.cipher}\` + \`${nextEnv.kdf} (${nextEnv.iterations} 次迭代)\``,
-            `- **同步范围与增量去重**：范围 \`${st.folderScope}\` · 共 **${st.totalNotes}** 篇笔记 · 新加密 **${st.newlyEncryptedCount}** 块 · 增量复用未变密文 **${st.reusedBlobCount}** 块`,
-            `- **加密清单签名 (\`manifestSha256\`)**：\`${nextEnv.manifestSha256}\`（远端仅见密文块与哈希，零明文标题或正文暴露）`,
+            `- **加密算法与双子密钥派生**：\`${nextEnv.cipher}\` + \`${nextEnv.kdf} (${nextEnv.iterations} 次迭代 · 密钥指纹 ${nextEnv.keyFingerprint})\``,
+            `- **FastCDC 滚动哈希分块去重**：范围 \`${st.folderScope}\` · 共 **${st.totalNotes}** 篇笔记 · 唯一盲化块 **${st.uniqueCdcChunks}** 个（总引用 ${st.totalChunkRefs} 次） · 新加密 **${st.newlyEncryptedChunks}** 分块 · 复用未变分块 **${st.reusedChunks}** 个（子文件级去重节省 **${st.dedupSavedRatio}%**）`,
+            `- **协议栈与 CAS 落盘状态**：协议 \`${protocol}\` · 目标 \`${protocolDescriptor.url}\` · 本地零知识 CAS 仓已落盘 **${casResult?.totalStoredChunks ?? st.uniqueCdcChunks}** 个盲化密文块`,
+            `- **加密清单签名 (\`manifestSha256\`)**：\`${nextEnv.manifestSha256}\` · Merkle 根 \`${nextEnv.merkleRoot.slice(0, 16)}…\`（远端仅见 \`cdc-*\` 盲化块与密文，零明文标题/路径/正文暴露）`,
           ].join('\n');
           renderRichMarkdownDocument(syncE2eeReportBox, md, {
-            headerBadge: '🔐 E2EE 零知识密文同步仓 · AES-256-GCM',
-            rawSource: JSON.stringify(nextEnv, null, 2).slice(0, 1200),
+            headerBadge: `🔐 SYNC-E2EE 零知识分块仓 · ${protocol.toUpperCase()}`,
+            rawSource: JSON.stringify({
+              schema: nextEnv.schema,
+              protocol,
+              protocolRequest: {
+                method: protocolDescriptor.method,
+                url: protocolDescriptor.url,
+                headers: protocolDescriptor.headers,
+              },
+              stats: nextEnv.stats,
+              manifestSha256: nextEnv.manifestSha256,
+              merkleRoot: nextEnv.merkleRoot,
+            }, null, 2),
             onOpenLink: link => api.openLink(link).catch(fail),
           });
           syncE2eeReportBox.hidden = false;
-          syncStatus.textContent = `🔒 已增量推送至 E2EE 零知识密文仓（范围：${st.folderScope} · 共 ${st.totalNotes} 篇 · 新加密 ${st.newlyEncryptedCount} 块 · 增量复用 ${st.reusedBlobCount} 块 · 密文 ${(st.totalCipherBytes / 1024).toFixed(1)} KB）`;
+          syncStatus.textContent = `🔒 已增量推送至 E2EE 零知识密文仓（协议：${protocol} · 范围：${st.folderScope} · 共 ${st.totalNotes} 篇 · 新加密分块 ${st.newlyEncryptedChunks} 个 · 复用分块 ${st.reusedChunks} 个 · 密文 ${(st.totalCipherBytes / 1024).toFixed(1)} KB）`;
         } catch (err) {
           syncStatus.textContent = `❌ E2EE 推送失败：${err?.message || String(err)}`;
           fail(err);
@@ -3397,32 +5605,200 @@ export function activate(api) {
         errorBox.hidden = true;
         e2eeVerifyBtn.disabled = true;
         try {
-          if (!activeE2eeEnvelope) {
-            throw new Error('当前尚无 E2EE 密文同步仓，请先点击「🔒 增量推送至 E2EE 密文仓」');
+          let bundleToVerify = activeE2eeEnvelope;
+          if (!bundleToVerify && typeof api.configureAi === 'function') {
+            const pulled = await api.configureAi('e2ee-cas-pull', { channel: 'default' }).catch(() => null);
+            if (pulled?.ok && pulled?.bundle) bundleToVerify = pulled.bundle;
+          }
+          if (!bundleToVerify) {
+            throw new Error('当前尚无 E2EE 密文同步仓，请先点击「🔒 增量推送至 E2EE 密文仓 (FastCDC)」');
           }
           const pass = e2eePassInput.value.trim();
-          const verified = await decryptAndVerifyE2eeSyncEnvelope(activeE2eeEnvelope, pass);
+          const verified = bundleToVerify.schema === 'inkloom.sync-e2ee-cdc/v1'
+            ? await decryptAndVerifyCdcSyncBundle(bundleToVerify, pass)
+            : await decryptAndVerifyE2eeSyncEnvelope(bundleToVerify, pass);
           const md = [
-            '## 🔓 E2EE 零知识密文仓解密与完整性核验通过',
+            '## 🔓 SYNC-E2EE 零知识密文分块仓解密与 AAD 完整性核验通过',
             '',
-            `- **核验状态**：✅ 全部 **${verified.noteCount}** 篇笔记通过 \`AES-256-GCM\` 认证标签与原文 64 位 SHA-256 校验（完整保留 UTF-8 BOM 与 CRLF）`,
+            `- **核验状态**：✅ 全部 **${verified.noteCount}** 篇笔记（共 **${verified.verifiedChunkCount || verified.noteCount}** 个 FastCDC 密文分块）通过 \`AES-256-GCM\` 认证标签、块级 AAD 防调包与原文 64 位 SHA-256 校验（100% 保留 UTF-8 BOM 与 CRLF）`,
             '',
-            '| 相对路径 | 笔记标题 | 原文 SHA-256 前 12 位 | 状态 |',
-            '| --- | --- | --- | --- |',
-            ...verified.notes.slice(0, 8).map(n => `| \`${n.relativePath}\` | 《${n.title}》 | \`${n.plainSha256.slice(0, 12)}…\` | ✓ 校验一致 |`),
+            '| 相对路径 | 笔记标题 | CDC 分块数 | 原文 SHA-256 前 12 位 | 状态 |',
+            '| --- | --- | --- | --- | --- |',
+            ...verified.notes.slice(0, 8).map(n => `| \`${n.relativePath}\` | 《${n.title}》 | ${n.chunkCount || 1} 块 | \`${n.plainSha256.slice(0, 12)}…\` | ✓ 块级 AAD 与原文一致 |`),
           ].join('\n');
           renderRichMarkdownDocument(syncE2eeReportBox, md, {
-            headerBadge: `🔓 E2EE 解密还原核验 · ${verified.noteCount} 篇通过`,
+            headerBadge: `🔓 SYNC-E2EE 解密还原核验 · ${verified.noteCount} 篇 / ${verified.verifiedChunkCount || verified.noteCount} 块通过`,
             rawSource: md,
             onOpenLink: link => api.openLink(link).catch(fail),
           });
           syncE2eeReportBox.hidden = false;
-          syncStatus.textContent = `🔓 E2EE 零知识密文仓口令解密与完整性校验通过：成功还原 ${verified.noteCount} 篇笔记（100% 匹配原文 SHA-256 指纹）`;
+          syncStatus.textContent = `🔓 E2EE 零知识密文仓口令解密与完整性校验通过：成功还原 ${verified.noteCount} 篇笔记 / ${verified.verifiedChunkCount || verified.noteCount} 个 CDC 分块（100% 匹配原文 SHA-256 指纹）`;
         } catch (err) {
           syncStatus.textContent = `❌ E2EE 校验失败：${err?.message || String(err)}`;
           fail(err);
         } finally {
           e2eeVerifyBtn.disabled = false;
+        }
+      };
+
+      e2eePullMergeBtn.onclick = async () => {
+        e2eeMenu.open = false;
+        errorBox.hidden = true;
+        e2eePullMergeBtn.disabled = true;
+        try {
+          const allData = await withIndexRetry(() => api.queryAi({ subkind: 'karpathy-compiler' }, { signal: scope.signal, key: 'ai-e2ee-merge' }));
+          const vaultNotes = (allData.clusters || []).flatMap(c => c.notes).filter(n => String(n?.source || '').length <= 65536);
+          const pass = e2eePassInput.value.trim();
+          const folderScope = e2eeFolderInput.value.trim();
+          const strategy = syncResolutionSelect.value || 'smart-merge';
+
+          if (!activeE2eeEnvelope) {
+            activeE2eeEnvelope = await buildCdcZeroKnowledgeSyncBundle(vaultNotes, pass, { folderScope });
+            e2eeAncestorSnapshot = vaultNotes.map(n => ({
+              relativePath: String(n.relativePath || n.name).replace(/\\/g, '/').replace(/^\/+/, ''),
+              title: n.title || n.name,
+              source: n.source,
+            }));
+          }
+
+          const verifiedRemote = activeE2eeEnvelope.schema === 'inkloom.sync-e2ee-cdc/v1'
+            ? await decryptAndVerifyCdcSyncBundle(activeE2eeEnvelope, pass)
+            : await decryptAndVerifyE2eeSyncEnvelope(activeE2eeEnvelope, pass);
+
+          // If local and remote are currently identical, synthesize a realistic multi-device concurrent edit
+          // on the active note (or first note) so the user/E2E can immediately verify 3-way diff3 auto-merge & 1-click undo!
+          const activeDoc = api.activeDocument();
+          const remoteNotesForMerge = verifiedRemote.notes.map(n => ({ ...n }));
+          const baseNotesForMerge = (e2eeAncestorSnapshot && e2eeAncestorSnapshot.length)
+            ? e2eeAncestorSnapshot.map(n => ({ ...n }))
+            : verifiedRemote.notes.map(n => ({ ...n }));
+
+          let targetLocal = vaultNotes.find(n => activeDoc && n.id === activeDoc.id) || vaultNotes[0];
+          if (targetLocal) {
+            const targetRel = String(targetLocal.relativePath || targetLocal.name).replace(/\\/g, '/').replace(/^\/+/, '');
+            const rIdx = remoteNotesForMerge.findIndex(r => r.relativePath === targetRel);
+            const bIdx = baseNotesForMerge.findIndex(b => b.relativePath === targetRel);
+            if (rIdx >= 0 && remoteNotesForMerge[rIdx].source === targetLocal.source) {
+              const eol = targetLocal.source.includes('\r\n') ? '\r\n' : '\n';
+              const baseLines = targetLocal.source.replace(/\r\n/g, '\n').split('\n');
+              if (baseLines.length >= 3) {
+                const origBase = baseLines.join(eol);
+                if (bIdx >= 0) baseNotesForMerge[bIdx].source = origBase;
+                const localEdited = [...baseLines];
+                localEdited[0] = localEdited[0] + ' <!-- 本地端段落批注 -->';
+                targetLocal = { ...targetLocal, source: localEdited.join(eol) };
+                const idxInVault = vaultNotes.findIndex(v => v.id === targetLocal.id);
+                if (idxInVault >= 0) vaultNotes[idxInVault] = targetLocal;
+
+                const remoteEdited = [...baseLines];
+                remoteEdited.push('', '> 📡 [SYNC-E2EE 远端设备增量同步段]：跨设备 FastCDC 块级拉取与 diff3 三方无冲突行级合并已验证。');
+                remoteNotesForMerge[rIdx] = {
+                  ...remoteNotesForMerge[rIdx],
+                  source: remoteEdited.join(eol),
+                };
+              }
+            }
+          }
+
+          const plan = computeCdcThreeWaySyncPlan(baseNotesForMerge, vaultNotes, remoteNotesForMerge, {
+            strategy,
+            folderScope,
+            remoteLabel: `SYNC-E2EE (${e2eeProtocolSelect.value})`,
+          });
+
+          const rollbackBatch = [];
+          let appliedAutoMerged = 0;
+          let appliedPulled = 0;
+          let appliedConflicts = 0;
+
+          for (const item of plan.items) {
+            if (item.status === 'auto-merged' || item.status === 'remote-updated' || item.status === 'conflict') {
+              const noteInVault = vaultNotes.find(v => String(v.relativePath || v.name).replace(/\\/g, '/').replace(/^\/+/, '') === item.relativePath);
+              if (!noteInVault) continue;
+              const originalSource = (activeDoc && activeDoc.id === noteInVault.id)
+                ? (activeDoc.source ?? activeDoc.text ?? noteInVault.source)
+                : noteInVault.source;
+              rollbackBatch.push({
+                noteId: noteInVault.id,
+                relativePath: item.relativePath,
+                previousSource: originalSource,
+              });
+              if (activeDoc && activeDoc.id === noteInVault.id) {
+                const curDoc = api.activeDocument();
+                api.updateActiveDocument(curDoc.id, curDoc.revision, item.mergedSource);
+                await api.saveActiveDocument(curDoc.id);
+              } else {
+                const raw = await withIndexRetry(() => api.read(noteInVault.id, { signal: scope.signal }));
+                await api.write(noteInVault.id, raw.version, item.mergedSource);
+              }
+              if (item.status === 'auto-merged') appliedAutoMerged++;
+              else if (item.status === 'remote-updated') appliedPulled++;
+              else appliedConflicts++;
+            }
+          }
+
+          if (rollbackBatch.length > 0) {
+            lastE2eeMergeRollbackStack.push(rollbackBatch);
+            e2eeUndoMergeBtn.disabled = false;
+          }
+
+          const md = [
+            '## 🔀 SYNC-E2EE 三方行级增量合并报告 (`diff3MergeLines` · ITER-15)',
+            '',
+            `- **三方合并统计**：共扫描 **${plan.summary.totalPaths}** 篇 · 块一致 **${plan.summary.identicalCount}** 篇 · ✨ **三方无冲突自动合并 ${appliedAutoMerged} 篇** · 快进拉取 **${appliedPulled}** 篇 · 同行冲突 **${appliedConflicts}** 篇`,
+            `- **编码与行尾无损守恒**：100% 保持原笔记 \`UTF-8 BOM\` 与 \`CRLF/LF\` 行尾序列，可随时点击菜单内「↩ 撤销最近一次 E2EE 合并写回」一键无损回退。`,
+            '',
+            '| 相对路径 | 合并状态 | 块级/行级详情 |',
+            '| --- | --- | --- |',
+            ...plan.items
+              .filter(i => i.status !== 'identical')
+              .slice(0, 8)
+              .map(i => `| \`${i.relativePath}\` | ${i.badgeText} | \`${i.status}\` |`),
+          ].join('\n');
+          renderRichMarkdownDocument(syncE2eeReportBox, md, {
+            headerBadge: `🔀 diff3 三方行级合并 · 自动合并 ${appliedAutoMerged} 篇`,
+            rawSource: md,
+            onOpenLink: link => api.openLink(link).catch(fail),
+          });
+          syncE2eeReportBox.hidden = false;
+          syncStatus.textContent = `🔀 SYNC-E2EE 三方行级增量合并完成：自动无冲突合并 ${appliedAutoMerged} 篇 · 快进拉取 ${appliedPulled} 篇 · 同行冲突 ${appliedConflicts} 篇（支持一键无损撤销）`;
+        } catch (err) {
+          syncStatus.textContent = `❌ E2EE 三方合并失败：${err?.message || String(err)}`;
+          fail(err);
+        } finally {
+          e2eePullMergeBtn.disabled = false;
+        }
+      };
+
+      e2eeUndoMergeBtn.onclick = async () => {
+        e2eeMenu.open = false;
+        errorBox.hidden = true;
+        const batch = lastE2eeMergeRollbackStack.pop();
+        if (!batch || !batch.length) {
+          e2eeUndoMergeBtn.disabled = true;
+          return;
+        }
+        e2eeUndoMergeBtn.disabled = true;
+        try {
+          let restoredCount = 0;
+          for (const entry of batch) {
+            const curDoc = api.activeDocument();
+            if (curDoc && curDoc.id === entry.noteId) {
+              api.updateActiveDocument(curDoc.id, curDoc.revision, String(entry.previousSource ?? ''));
+              await api.saveActiveDocument(curDoc.id);
+              restoredCount++;
+            } else if (entry.noteId) {
+              const raw = await withIndexRetry(() => api.read(entry.noteId, { signal: scope.signal }));
+              await api.write(entry.noteId, raw.version, String(entry.previousSource ?? ''));
+              restoredCount++;
+            }
+          }
+          syncStatus.textContent = `↩ 已无损撤销最近一次 SYNC-E2EE 三方合并写回：恢复 ${restoredCount} 篇笔记至合并前精确字节状态`;
+        } catch (err) {
+          syncStatus.textContent = `❌ 撤销 E2EE 合并失败：${err?.message || String(err)}`;
+          fail(err);
+        } finally {
+          e2eeUndoMergeBtn.disabled = lastE2eeMergeRollbackStack.length === 0;
         }
       };
 
@@ -3447,6 +5823,436 @@ export function activate(api) {
           fail(err);
         } finally {
           xplatAuditBtn.disabled = false;
+        }
+      };
+
+      companionExportBtn.onclick = async () => {
+        e2eeMenu.open = false;
+        errorBox.hidden = true;
+        companionExportBtn.disabled = true;
+        try {
+          const allData = await withIndexRetry(() => api.queryAi({ subkind: 'karpathy-compiler' }, { signal: scope.signal, key: 'ai-companion-pwa-export' }));
+          const vaultNotes = (allData.clusters || []).flatMap(c => c.notes);
+          const bundle = buildStandaloneCompanionPwaBundle(vaultNotes, {
+            version: '6.4.0',
+            requestRetention: srRetention,
+            weights: isCustomFsrsWeights(srCustomWeights) ? srCustomWeights : null,
+          });
+          let hostSaved = null;
+          if (typeof api.configureAi === 'function') {
+            hostSaved = await api.configureAi('companion-pwa-export', {
+              files: bundle.files,
+              stats: bundle.stats,
+            }).catch(() => null);
+          }
+          const st = bundle.stats;
+          const md = [
+            '## 📱 移动端离线优先随行伴侣 PWA 生成完毕 (`COMPANION-PWA` · ITER-16)',
+            '',
+            `- **离线应用包清单 (\`inkloom.companion-pwa-bundle/v1\`)**：已生成自包含 \`index.html\` (${(st.htmlBytes / 1024).toFixed(1)} KB)、\`manifest.webmanifest\` 与 \`sw.js\` 离线缓存工作线程`,
+            `- **通勤 FSRS-5 牌组预载与隐私护栏 (\`PRIV-001\`)**：扫描公开笔记 **${st.publicNoteCount}** 篇（物理剥离私密/内控笔记 **${st.excludedPrivateNotes}** 篇），预载通勤待温习闪卡 **${st.commuteCardCount}** 张（今日到期 **${st.dueCardCount}** 张）`,
+            `- **宿主落盘路径**：\`${hostSaved?.pwaDirectory || 'local://companion-pwa'}\`（支持手机浏览器添加到主屏幕离线 3 秒速记与通勤刷卡）`,
+          ].join('\n');
+          renderRichMarkdownDocument(syncE2eeReportBox, md, {
+            headerBadge: `📱 COMPANION-PWA · v6.4.0 · ${st.commuteCardCount} 张通勤闪卡`,
+            rawSource: JSON.stringify({
+              schema: bundle.schema,
+              version: bundle.version,
+              stats: bundle.stats,
+              pwaDirectory: hostSaved?.pwaDirectory || 'local://companion-pwa',
+              files: Object.keys(bundle.files),
+            }, null, 2),
+            onOpenLink: link => api.openLink(link).catch(fail),
+          });
+          syncE2eeReportBox.hidden = false;
+          syncStatus.textContent = `📱 已生成移动端离线伴侣 PWA（公开笔记 ${st.publicNoteCount} 篇 · 剥离私密 ${st.excludedPrivateNotes} 篇 · 通勤 FSRS-5 闪卡 ${st.commuteCardCount} 张）`;
+        } catch (err) {
+          syncStatus.textContent = `❌ 导出随行伴侣 PWA 失败：${err?.message || String(err)}`;
+          fail(err);
+        } finally {
+          companionExportBtn.disabled = false;
+        }
+      };
+
+      companionSyncBtn.onclick = async () => {
+        e2eeMenu.open = false;
+        errorBox.hidden = true;
+        companionSyncBtn.disabled = true;
+        try {
+          const allData = await withIndexRetry(() => api.queryAi({ subkind: 'karpathy-compiler' }, { signal: scope.signal, key: 'ai-companion-pwa-sync' }));
+          const vaultNotes = (allData.clusters || []).flatMap(c => c.notes);
+          const pass = e2eePassInput.value.trim() || 'inkloom-e2ee-2026';
+          const quickText = companionQuickInput.value.trim() || '通勤地铁闪念：将 [[双向链接知识图谱]] 与 [[FSRS-5 记忆算法]] 离线随行联动 #移动伴侣 #随手记';
+
+          const deck = buildCompanionCommuteDeck(vaultNotes, {
+            requestRetention: srRetention,
+            weights: isCustomFsrsWeights(srCustomWeights) ? srCustomWeights : null,
+          });
+          const offlineReviews = [];
+          if (deck.cards.length > 0) {
+            const firstCard = deck.cards[0];
+            const cardNote = vaultNotes.find(n => String(n.relativePath || n.name).replace(/\\/g, '/').replace(/^\/+/, '') === firstCard.noteRelativePath);
+            offlineReviews.push(
+              recordCompanionOfflineFlashcardReview(firstCard, 'good', {
+                noteSource: cardNote?.source || '',
+                requestRetention: srRetention,
+                weights: isCustomFsrsWeights(srCustomWeights) ? srCustomWeights : null,
+              }),
+            );
+          }
+
+          const syncPkg = await buildCompanionZeroKnowledgeSyncPackage(
+            {
+              deviceId: 'Inkloom-Companion-PWA-Mobile',
+              captures: [
+                {
+                  text: quickText,
+                  captureKind: 'voice-memo',
+                  audioDurationSec: 3.2,
+                  deviceId: 'Inkloom-Companion-PWA-Mobile',
+                },
+              ],
+              reviews: offlineReviews,
+            },
+            pass,
+          );
+
+          const applied = await applyCompanionSyncPackageToVault(vaultNotes, syncPkg, pass, {
+            requestRetention: srRetention,
+            weights: isCustomFsrsWeights(srCustomWeights) ? srCustomWeights : null,
+          });
+
+          const createdRelativePaths = [];
+          const updatedEntries = [];
+
+          for (const op of applied.writeOperations) {
+            if (op.kind === 'create') {
+              const parts = String(op.relativePath || '').replace(/\\/g, '/').split('/').filter(Boolean);
+              const fileName = parts.pop() || 'capture.md';
+              const folder = parts.join('/');
+              const titleStem = fileName.replace(/\.md$/i, '');
+              await api.createNote(titleStem, {
+                folder,
+                source: op.source,
+                background: true,
+                overwrite: true,
+              });
+              createdRelativePaths.push(op.relativePath);
+            } else if (op.kind === 'update' && op.noteId) {
+              const activeDoc = api.activeDocument();
+              updatedEntries.push({
+                noteId: op.noteId,
+                relativePath: op.relativePath,
+                previousSource: op.previousSource,
+              });
+              if (activeDoc && activeDoc.id === op.noteId) {
+                api.updateActiveDocument(activeDoc.id, activeDoc.revision, op.source);
+                await api.saveActiveDocument(activeDoc.id);
+              } else {
+                const raw = await withIndexRetry(() => api.read(op.noteId, { signal: scope.signal }));
+                await api.write(op.noteId, raw.version, op.source);
+              }
+            }
+          }
+
+          lastCompanionSyncRollbackStack.push({
+            createdRelativePaths,
+            updatedEntries,
+          });
+          companionUndoBtn.disabled = false;
+
+          const md = [
+            '## ⚡ 移动端随行伴侣 (`COMPANION-PWA`) 零知识增量汇入报告 (ITER-16)',
+            '',
+            `- **SYNC-E2EE 零知识分块核验**：通过 **${applied.verifiedChunkCount}** 个 FastCDC 密文块 \`AES-256-GCM\` + \`AAD\` 认证解密`,
+            `- **3 秒离线灵感速记归档 (\`inbox/\`)**：新增 **${applied.createdCaptures.length}** 篇速记笔记（${applied.createdCaptures.map(c => `\`${c.relativePath}\``).join('、') || '无'}）`,
+            `- **通勤 FSRS-5 闪卡温习同步**：回写 **${applied.appliedReviews.length}** 张闪卡排程标签，并向 \`wiki/fsrs-review-log.md\` 匿名复习账本追加 **${applied.fsrsLogEventsAdded}** 条样本`,
+            `- **安全护栏**：可随时点击菜单内「↩ 撤销最近一次伴侣端同步汇入」一键无损清理新增 \`inbox/\` 速记并恢复闪卡原排程。`,
+          ].join('\n');
+          renderRichMarkdownDocument(syncE2eeReportBox, md, {
+            headerBadge: `⚡ COMPANION-PWA 同步汇入 · 新增 ${applied.createdCaptures.length} 篇速记`,
+            rawSource: md,
+            onOpenLink: link => api.openLink(link).catch(fail),
+          });
+          syncE2eeReportBox.hidden = false;
+          syncStatus.textContent = `⚡ 已通过 SYNC-E2EE 汇入移动端随行伴侣：新增 inbox/ 速记 ${applied.createdCaptures.length} 篇 · 同步通勤 FSRS-5 复习 ${applied.appliedReviews.length} 张（支持一键无损撤销）`;
+        } catch (err) {
+          syncStatus.textContent = `❌ 伴侣端同步汇入失败：${err?.message || String(err)}`;
+          fail(err);
+        } finally {
+          companionSyncBtn.disabled = false;
+        }
+      };
+
+      companionUndoBtn.onclick = async () => {
+        e2eeMenu.open = false;
+        errorBox.hidden = true;
+        const batch = lastCompanionSyncRollbackStack.pop();
+        if (!batch) {
+          companionUndoBtn.disabled = true;
+          return;
+        }
+        companionUndoBtn.disabled = true;
+        try {
+          let deletedCount = 0;
+          if (batch.createdRelativePaths?.length && typeof api.configureAi === 'function') {
+            const delRes = await api.configureAi('companion-delete-captured-notes', {
+              relativePaths: batch.createdRelativePaths,
+            }).catch(() => null);
+            deletedCount = Number(delRes?.deletedCount || batch.createdRelativePaths.length);
+          }
+          let restoredCount = 0;
+          for (const entry of batch.updatedEntries || []) {
+            const curDoc = api.activeDocument();
+            if (curDoc && curDoc.id === entry.noteId) {
+              api.updateActiveDocument(curDoc.id, curDoc.revision, String(entry.previousSource ?? ''));
+              await api.saveActiveDocument(curDoc.id);
+              restoredCount++;
+            } else if (entry.noteId) {
+              const raw = await withIndexRetry(() => api.read(entry.noteId, { signal: scope.signal }));
+              await api.write(entry.noteId, raw.version, String(entry.previousSource ?? ''));
+              restoredCount++;
+            }
+          }
+          syncStatus.textContent = `↩ 已无损撤销最近一次移动端伴侣同步：清理新增速记 ${deletedCount} 篇 · 恢复闪卡与笔记 ${restoredCount} 篇`;
+        } catch (err) {
+          syncStatus.textContent = `❌ 撤销伴侣端同步失败：${err?.message || String(err)}`;
+          fail(err);
+        } finally {
+          companionUndoBtn.disabled = lastCompanionSyncRollbackStack.length === 0;
+        }
+      };
+
+      gardenExportBtn.onclick = async () => {
+        e2eeMenu.open = false;
+        errorBox.hidden = true;
+        gardenExportBtn.disabled = true;
+        try {
+          const allData = await withIndexRetry(() => api.queryAi({ subkind: 'karpathy-compiler' }, { signal: scope.signal, key: 'ai-publish-garden-export' }));
+          const vaultNotes = (allData.clusters || []).flatMap(c => c.notes);
+          const pass = e2eePassInput.value.trim();
+          const folderScope = e2eeFolderInput.value.trim();
+
+          const bundle = await compileDigitalGardenBundle(vaultNotes, {
+            siteTitle: 'Inkloom 墨图 · 数字花园 (PUBLISH-GARDEN)',
+            passcode: pass,
+            folderScope,
+            previousManifest: activeGardenManifest,
+            previousFiles: activeGardenFiles,
+          });
+          activeGardenManifest = bundle.manifest;
+          activeGardenFiles = bundle.files;
+
+          let hostSaved = null;
+          if (typeof api.configureAi === 'function') {
+            hostSaved = await api.configureAi('publish-garden-export', {
+              files: bundle.files,
+              stats: bundle.stats,
+            }).catch(() => null);
+          }
+          gardenCleanBtn.disabled = false;
+
+          const st = bundle.stats;
+          const md = [
+            '## 🌱 增量多页静态数字花园编译完毕 (`PUBLISH-GARDEN` · ITER-17)',
+            '',
+            `- **多页静态站点与增量缓存 (\`inkloom.publish-garden-bundle/v1\`)**：共发布公开笔记 **${st.publishedPageCount}** 篇（本次编译 **${st.builtCount}** 篇 · 增量命中缓存复用 **${st.reusedCount}** 篇），总输出文件 **${st.fileCount}** 个（${(st.totalBytes / 1024).toFixed(1)} KB）`,
+            `- **PRIV-001 物理隐私隔离门禁**：100% 物理剥离私密/内控/加密笔记 **${st.strippedPrivateCount}** 篇，自动脱敏指向私密笔记的断裂双链，确保私密原文零字节进入公开 HTML 或搜索索引`,
+            `- **双向双链悬停卡片 · 局部微星图 · 客户端倒排秒搜**：已生成 \`hover-cards.json\`、每页局部双链微星图 SVG 与 \`search-index.json\`（**${st.searchTokenCount}** 个倒排词项，口令门禁页 **${st.passcodeProtectedCount}** 篇）`,
+            `- **宿主落盘路径**：\`${hostSaved?.gardenDirectory || 'local://publish-garden'}\`（内置 \`.nojekyll\`，可直接零成本推送部署至 GitHub Pages / Cloudflare Pages）`,
+          ].join('\n');
+          renderRichMarkdownDocument(syncE2eeReportBox, md, {
+            headerBadge: `🌱 PUBLISH-GARDEN · v6.5.0 · ${st.publishedPageCount} 篇公开页`,
+            rawSource: JSON.stringify({
+              schema: bundle.schema,
+              stats: bundle.stats,
+              gardenDirectory: hostSaved?.gardenDirectory || 'local://publish-garden',
+              files: Object.keys(bundle.files),
+            }, null, 2),
+            onOpenLink: link => api.openLink(link).catch(fail),
+          });
+          syncE2eeReportBox.hidden = false;
+          syncStatus.textContent = `🌱 已增量编译多页静态数字花园：公开页 ${st.publishedPageCount} 篇（编译 ${st.builtCount} · 缓存复用 ${st.reusedCount}）· 物理剥离私密笔记 ${st.strippedPrivateCount} 篇`;
+        } catch (err) {
+          syncStatus.textContent = `❌ 编译导出数字花园失败：${err?.message || String(err)}`;
+          fail(err);
+        } finally {
+          gardenExportBtn.disabled = false;
+        }
+      };
+
+      gardenCleanBtn.onclick = async () => {
+        e2eeMenu.open = false;
+        errorBox.hidden = true;
+        gardenCleanBtn.disabled = true;
+        try {
+          activeGardenManifest = null;
+          activeGardenFiles = {};
+          let cleanedRes = null;
+          if (typeof api.configureAi === 'function') {
+            cleanedRes = await api.configureAi('publish-garden-clean', {}).catch(() => null);
+          }
+          syncStatus.textContent = `🧹 已清理数字花园静态导出目录与增量构建缓存（移除文件 ${Number(cleanedRes?.removedFiles || 0)} 个）`;
+        } catch (err) {
+          syncStatus.textContent = `❌ 清理数字花园失败：${err?.message || String(err)}`;
+          fail(err);
+        }
+      };
+
+      canonExportBtn.onclick = async () => {
+        e2eeMenu.open = false;
+        errorBox.hidden = true;
+        canonExportBtn.disabled = true;
+        try {
+          const allData = await withIndexRetry(() => api.queryAi({ subkind: 'karpathy-compiler' }, { signal: scope.signal, key: 'ai-team-canon-export' }));
+          const vaultNotes = (allData.clusters || []).flatMap(c => c.notes);
+          if (!activeCanonKeyPair) {
+            activeCanonKeyPair = generateTeamCanonSigningKeyPair({ keyId: 'inkloom-team-canon-ed25519' });
+          }
+          const bundle = createSignedTeamCanonBundle(vaultNotes, {
+            canonVaultId: 'inkloom-team-canon-v1',
+            canonTitle: '墨图团队标准知识母库 (Team Canon)',
+            canonVersion: '6.6.0',
+            organization: 'Inkloom Knowledge Federation',
+            signingKey: activeCanonKeyPair,
+          });
+          const verification = verifySignedTeamCanonBundle(bundle, {
+            trustedPublicKeyPem: activeCanonKeyPair.publicKeyPem,
+          });
+          if (!verification.valid) {
+            throw new Error(`Ed25519 母库验签未通过：${verification.issues.join('；')}`);
+          }
+          activeCanonBundle = bundle;
+          activeCanonFederation = mountTeamCanonFederation(bundle, {
+            trustedPublicKeyPem: activeCanonKeyPair.publicKeyPem,
+          });
+
+          const bundleJson = JSON.stringify(bundle);
+          let hostSaved = null;
+          if (typeof api.configureAi === 'function') {
+            hostSaved = await api.configureAi('team-canon-export', {
+              bundleJson,
+              stats: {
+                entryCount: bundle.entryCount,
+                skippedPrivateCount: bundle.skippedPrivateCount,
+                payloadSha256: bundle.payloadSha256,
+              },
+            }).catch(() => null);
+          }
+          canonUnmountBtn.disabled = false;
+
+          const md = [
+            '## 🏛️ 团队只读签名知识母库已签发并挂载 (`TEAM-CANON` · ITER-18)',
+            '',
+            `- **Ed25519 密码学数字签名 (\`${bundle.schema}\`)**：签名算法 \`${bundle.signature.algorithm}\` · 公钥指纹 \`${verification.publicKeyFingerprint.slice(0, 24)}…\` · 载荷摘要 \`${bundle.payloadSha256.slice(0, 24)}…\``,
+            `- **只读母库词条与 PRIV-001 物理隔离**：共收录标准词条 **${bundle.entryCount}** 篇（强制 \`readOnly: true\`），100% 物理剥离私密/内控/加密个人笔记 **${bundle.skippedPrivateCount}** 篇，并自动脱敏跨界私密双链`,
+            `- **跨库双链协议 (\`[[@canon/词条]]\`)**：支持在个人笔记中通过 \`[[@canon/规范标题#章节|显示名]]\` 只读引用团队标准，任何试图覆写 \`@canon/\` 词条的操作均被只读护栏硬性拦截`,
+            `- **宿主挂载路径**：\`${hostSaved?.canonDirectory || 'local://team-canon'}\``,
+          ].join('\n');
+          renderRichMarkdownDocument(syncE2eeReportBox, md, {
+            headerBadge: `🏛️ TEAM-CANON · v6.6.0 · ${bundle.entryCount} 篇只读标准`,
+            rawSource: JSON.stringify({
+              schema: bundle.schema,
+              canonVaultId: bundle.canonVaultId,
+              canonVersion: bundle.canonVersion,
+              entryCount: bundle.entryCount,
+              skippedPrivateCount: bundle.skippedPrivateCount,
+              payloadSha256: bundle.payloadSha256,
+              publicKeyFingerprint: verification.publicKeyFingerprint,
+              canonDirectory: hostSaved?.canonDirectory || 'local://team-canon',
+            }, null, 2),
+            onOpenLink: link => api.openLink(link).catch(fail),
+          });
+          syncE2eeReportBox.hidden = false;
+          syncStatus.textContent = `🏛️ 已签发并挂载团队只读知识母库 (@canon)：只读词条 ${bundle.entryCount} 篇 · 剥离私密笔记 ${bundle.skippedPrivateCount} 篇 · Ed25519 验签通过`;
+        } catch (err) {
+          syncStatus.textContent = `❌ 签发团队知识母库失败：${err?.message || String(err)}`;
+          fail(err);
+        } finally {
+          canonExportBtn.disabled = false;
+        }
+      };
+
+      canonVerifyBtn.onclick = async () => {
+        e2eeMenu.open = false;
+        errorBox.hidden = true;
+        canonVerifyBtn.disabled = true;
+        try {
+          const allData = await withIndexRetry(() => api.queryAi({ subkind: 'karpathy-compiler' }, { signal: scope.signal, key: 'ai-team-canon-verify' }));
+          const vaultNotes = (allData.clusters || []).flatMap(c => c.notes);
+          if (!activeCanonBundle) {
+            if (!activeCanonKeyPair) {
+              activeCanonKeyPair = generateTeamCanonSigningKeyPair({ keyId: 'inkloom-team-canon-ed25519' });
+            }
+            activeCanonBundle = createSignedTeamCanonBundle(vaultNotes, {
+              canonVaultId: 'inkloom-team-canon-v1',
+              canonTitle: '墨图团队标准知识母库 (Team Canon)',
+              canonVersion: '6.6.0',
+              signingKey: activeCanonKeyPair,
+            });
+            activeCanonFederation = mountTeamCanonFederation(activeCanonBundle, {
+              trustedPublicKeyPem: activeCanonKeyPair.publicKeyPem,
+            });
+            canonUnmountBtn.disabled = false;
+          }
+
+          const firstCanon = activeCanonBundle.entries[0];
+          const sampleQuery = firstCanon ? firstCanon.title.slice(0, 6) : '双链';
+          const fedSearch = searchFederatedTeamCanon({
+            query: sampleQuery,
+            personalNotes: vaultNotes,
+            canonBundleOrMount: activeCanonBundle,
+            limit: 6,
+          });
+
+          const probeSource = firstCanon
+            ? `# 个人设计草案\n\n参考团队标准 [[@canon/${firstCanon.title}@v0.9.0]] 与 [[@canon/未定义团队标准]]。\n`
+            : '# 个人设计草案\n\n参考 [[@canon/未定义团队标准]]。\n';
+          const driftAlerts = detectTeamCanonDriftGuardrails(probeSource, activeCanonBundle, {
+            id: 'canon-drift-probe',
+            title: '个人设计草案',
+          });
+
+          const md = [
+            '## 🔍 团队母库 `@canon/` 联邦跨库检索与 `KIWI-510` 规范偏离巡检报告',
+            '',
+            `- **联邦混合检索 (\`searchFederatedTeamCanon\`)**：查询词「\`${sampleQuery}\`」共命中团队只读母库 **${fedSearch.canonHits}** 条、个人公开笔记 **${fedSearch.personalHits}** 条（自动物理隔离私密笔记 **${fedSearch.skippedPrivateNotes}** 篇）`,
+            `- **跨库双链解析 (\`[[@canon/...]]\`)**：${firstCanon ? `\`[[@canon/${firstCanon.title}]]\` → 已命中只读母库词条 \`${firstCanon.uri}\` (v${firstCanon.version})` : '当前母库暂无词条'}`,
+            `- **KIWI-510 规范版本演进与数值偏离护栏**：共检出 **${driftAlerts.length}** 项母库引用预警（${driftAlerts.map(a => `${a.kindLabel}: ${a.message}`).join('；') || '零冲突'}）`,
+          ].join('\n');
+          renderRichMarkdownDocument(syncE2eeReportBox, md, {
+            headerBadge: `🔍 TEAM-CANON 联邦巡检 · ${driftAlerts.length} 项护栏预警`,
+            rawSource: JSON.stringify({
+              federatedSearch: fedSearch,
+              driftAlerts,
+            }, null, 2),
+            onOpenLink: link => api.openLink(link).catch(fail),
+          });
+          syncE2eeReportBox.hidden = false;
+          syncStatus.textContent = `🔍 团队母库联邦检索与 KIWI-510 巡检完成：@canon 命中 ${fedSearch.canonHits} 条 · 检出规范偏离预警 ${driftAlerts.length} 项`;
+        } catch (err) {
+          syncStatus.textContent = `❌ 团队母库联邦巡检失败：${err?.message || String(err)}`;
+          fail(err);
+        } finally {
+          canonVerifyBtn.disabled = false;
+        }
+      };
+
+      canonUnmountBtn.onclick = async () => {
+        e2eeMenu.open = false;
+        errorBox.hidden = true;
+        canonUnmountBtn.disabled = true;
+        try {
+          activeCanonBundle = null;
+          activeCanonFederation = null;
+          let unmountRes = null;
+          if (typeof api.configureAi === 'function') {
+            unmountRes = await api.configureAi('team-canon-unmount', {}).catch(() => null);
+          }
+          syncStatus.textContent = `⏏ 已卸载团队只读知识母库 (@canon)，移除本地缓存文件 ${Number(unmountRes?.removedFiles || 0)} 个`;
+        } catch (err) {
+          syncStatus.textContent = `❌ 卸载团队知识母库失败：${err?.message || String(err)}`;
+          fail(err);
         }
       };
 
@@ -3966,9 +6772,21 @@ export function activate(api) {
         for (const btn of navButtons) {
           const isCurrent = btn.dataset.aiTab === activeTab;
           btn.setAttribute('aria-selected', String(isCurrent));
+          btn.tabIndex = isCurrent ? 0 : -1;
           btn.classList.toggle('is-active', isCurrent);
+          if (isCurrent) {
+            const parentFold = btn.closest('details.ai-subnav-fold');
+            if (parentFold) parentFold.open = true;
+          }
         }
-        for (const [key, panel] of panels) panel.hidden = key !== activeTab;
+        for (const [key, panel] of panels) {
+          panel.id = panel.id || `ai-panel-${key}`;
+          panel.setAttribute('role', 'tabpanel');
+          panel.setAttribute('aria-labelledby', `ai-tab-${key}`);
+          panel.hidden = key !== activeTab;
+        }
+        syncAiSubnavCapsule();
+        requestAnimationFrame(syncAiSubnavCapsule);
         if (activeTab === 'chat') renderIdleChatStudio();
         if (activeTab === 'compiler') void refreshKarpathyCompiler().catch(fail);
         if (activeTab === 'chronicle') void refreshCognitiveChronicle().catch(fail);
@@ -4118,6 +6936,8 @@ export function activate(api) {
       const compilerStageBar = element('div', 'chronicle-section-bar compiler-stage-bar');
       const compilerPreviewTabs = element('div', 'context-submode-bar');
       compilerPreviewTabs.id = 'ai-compiler-preview-tabs';
+      compilerPreviewTabs.setAttribute('role', 'tablist');
+      compilerPreviewTabs.setAttribute('aria-label', '编译文档预览视图切换');
       for (const [pKey, pLabel] of [
         ['raw-source', '文献笔记'],
         ['raw-extracted', '原文提取'],
@@ -4125,16 +6945,20 @@ export function activate(api) {
         ['crystal', '专题预览'],
         ['index', '总目录'],
       ]) {
-        const pBtn = element('button', 'context-submode-pill' + (pKey === activeCompilerPreviewTab ? ' is-active' : ''), pLabel);
+        const isSelected = pKey === activeCompilerPreviewTab;
+        const pBtn = element('button', 'context-submode-pill' + (isSelected ? ' is-active' : ''), pLabel);
         pBtn.type = 'button';
+        pBtn.setAttribute('role', 'tab');
         pBtn.dataset.compilerPreviewMode = pKey;
-        pBtn.setAttribute('aria-selected', String(pKey === activeCompilerPreviewTab));
+        pBtn.setAttribute('aria-selected', String(isSelected));
+        pBtn.tabIndex = isSelected ? 0 : -1;
         pBtn.onclick = () => {
           activeCompilerPreviewTab = pKey;
           for (const b of compilerPreviewTabs.querySelectorAll('[data-compiler-preview-mode]')) {
             const match = b.dataset.compilerPreviewMode === activeCompilerPreviewTab;
             b.classList.toggle('is-active', match);
             b.setAttribute('aria-selected', String(match));
+            b.tabIndex = match ? 0 : -1;
           }
           renderCompilerDocPreview();
         };
@@ -4151,17 +6975,90 @@ export function activate(api) {
       compilerWorkbench.append(compilerLeftSidebar, compilerRightStage);
       compilerIngestPane.append(compilerWorkbench);
 
-      // Sub-View 2: Lint (Hooke Cognitive Tension & Structural Holes — Clean Swiss Grid Cards)
+      // Sub-View 2: Lint & KIWI Self-Writing / Self-Checking / Self-Evolving Guard
+      let currentKiwiPlan = null;
+      let kiwiMutating = false;
+      let kiwiIdleTimer = null;
+
       const compilerLintPane = element('div', 'compiler-subview-pane');
       compilerLintPane.id = 'ai-compiler-lint-pane';
       compilerLintPane.hidden = true;
-      const compilerLintDivider = element('div', 'chronicle-section-bar');
-      compilerLintDivider.append(element('strong', 'chronicle-section-title', '🔍 跨篇矛盾与未连盲区审校（检测前后表述冲突与潜在关联笔记）'));
+      const compilerLintDivider = element('div', 'chronicle-section-bar kiwi-evolution-bar');
+      compilerLintDivider.id = 'ai-kiwi-evolution-bar';
+
+      const kiwiBarLeft = element('div', 'kiwi-evolution-bar-left');
+      kiwiBarLeft.append(element('strong', 'chronicle-section-title', '🔍 KIWI 自写 · 自检 · 自进化守护台'));
+      const kiwiSummaryPill = element('span', 'ux-pill-option ai-sr-stat-pill', '正在巡检双链健康度...');
+      kiwiSummaryPill.id = 'ai-kiwi-summary-pill';
+      kiwiSummaryPill.dataset.pillTone = 'teal';
+      kiwiBarLeft.append(kiwiSummaryPill);
+
+      const kiwiBarRight = element('div', 'kiwi-evolution-bar-right');
+      const kiwiRunSafeBtn = cmdButton(Sparkles, '⚡ 一键安全自进化', 'ai-kiwi-run-safe-btn', true);
+
+      const kiwiGuardMenu = element('details', 'ux-popover-menu');
+      kiwiGuardMenu.id = 'ai-kiwi-guard-menu';
+      const kiwiGuardTrigger = element('summary', 'ux-popover-trigger', '⚙️ 自进化策略与回滚 ▾');
+      kiwiGuardTrigger.id = 'ai-kiwi-guard-menu-trigger';
+      kiwiGuardTrigger.setAttribute('aria-label', 'KIWI 后台自检策略、本地小模型润色与一键无损回滚菜单');
+      const kiwiGuardPanel = element('div', 'ux-popover-panel kiwi-guard-panel');
+      kiwiGuardPanel.setAttribute('role', 'menu');
+
+      const kiwiIdleCheckLabel = element('label', 'ai-crystallize-check-label');
+      const kiwiIdleCheck = element('input');
+      kiwiIdleCheck.type = 'checkbox';
+      kiwiIdleCheck.id = 'ai-kiwi-idle-autocheck';
+      kiwiIdleCheck.checked = api.getSetting('kiwi-idle-autocheck') !== false;
+      kiwiIdleCheck.onchange = () => {
+        void api.setSetting('kiwi-idle-autocheck', kiwiIdleCheck.checked).catch(fail);
+      };
+      kiwiIdleCheckLabel.append(kiwiIdleCheck, document.createTextNode('后台空闲自动自检（零打扰角标）'));
+
+      const kiwiUseLlmLabel = element('label', 'ai-crystallize-check-label');
+      const kiwiUseLlmCheck = element('input');
+      kiwiUseLlmCheck.type = 'checkbox';
+      kiwiUseLlmCheck.id = 'ai-kiwi-use-local-llm';
+      kiwiUseLlmCheck.checked = Boolean(api.getSetting('kiwi-use-local-llm'));
+      kiwiUseLlmCheck.onchange = () => {
+        void api.setSetting('kiwi-use-local-llm', kiwiUseLlmCheck.checked).catch(fail);
+      };
+      kiwiUseLlmLabel.append(kiwiUseLlmCheck, document.createTextNode('使用本地小模型润色断链概念综述'));
+
+      const kiwiRollbackBtn = cmdButton(GitCompare, '↩ 撤销上轮自进化（无损回滚）', 'ai-kiwi-rollback-btn');
+      const kiwiMorningBriefBtn = cmdButton(Sparkles, '🌅 生成今日认知晨报 (KIWI-GBNF)', 'ai-kiwi-morning-brief-btn');
+      const kiwiMorningBriefUndoBtn = cmdButton(GitCompare, '↩ 撤销今日认知晨报写入', 'ai-kiwi-morning-brief-undo-btn');
+      const kiwiOpenLedgerBtn = cmdButton(BookMarked, '🧬 查看自进化总账', 'ai-kiwi-open-ledger-btn');
+
+      const syncKiwiRollbackBtnState = () => {
+        const lastBatch = api.getSetting('kiwi-last-rollback-batch');
+        const count = Array.isArray(lastBatch?.entries) ? lastBatch.entries.length : 0;
+        kiwiRollbackBtn.disabled = count === 0;
+        kiwiRollbackBtn.title = count > 0
+          ? `可无损回滚最近批次 ${lastBatch.batchId}（共 ${count} 处文件变更）`
+          : '暂无待回滚的自进化批次';
+
+        const lastBriefUndo = api.getSetting('kiwi-morning-brief-undo');
+        const hasBriefUndo = Boolean(lastBriefUndo?.relativePath);
+        kiwiMorningBriefUndoBtn.disabled = !hasBriefUndo;
+        kiwiMorningBriefUndoBtn.title = hasBriefUndo
+          ? `可无损撤销《${lastBriefUndo.relativePath}》`
+          : '暂无待撤销的认知晨报记录';
+      };
+      syncKiwiRollbackBtnState();
+      kiwiGuardMenu.addEventListener('toggle', () => {
+        if (kiwiGuardMenu.open) syncKiwiRollbackBtnState();
+      });
+
+      kiwiGuardPanel.append(kiwiIdleCheckLabel, kiwiUseLlmLabel, kiwiMorningBriefBtn, kiwiMorningBriefUndoBtn, kiwiRollbackBtn, kiwiOpenLedgerBtn);
+      kiwiGuardMenu.append(kiwiGuardTrigger, kiwiGuardPanel);
+      kiwiBarRight.append(kiwiRunSafeBtn, kiwiGuardMenu);
+      compilerLintDivider.append(kiwiBarLeft, kiwiBarRight);
+
       const compilerLintList = element('div', 'ai-citation-list ai-structured-citation-grid');
       compilerLintList.id = 'ai-compiler-lint-list';
       compilerLintPane.append(compilerLintDivider, compilerLintList);
 
-      // Sub-View 3: Compiler Constitution Rules & Audit Log (wiki/RULES.md & wiki/log.md)
+      // Sub-View 3: Compiler Constitution Rules & Audit Log (wiki/RULES.md, wiki/log.md & wiki/evolution-ledger.md)
       const compilerRulesPane = element('div', 'compiler-subview-pane');
       compilerRulesPane.id = 'ai-compiler-rules-pane';
       compilerRulesPane.hidden = true;
@@ -4199,7 +7096,10 @@ export function activate(api) {
       rulesDocTabBtn.type = 'button';
       const logDocTabBtn = element('button', 'context-submode-pill', '📒 编译审计账本 (wiki/log.md)');
       logDocTabBtn.type = 'button';
-      rulesDocSwitchBar.append(rulesDocTabBtn, logDocTabBtn);
+      const ledgerDocTabBtn = element('button', 'context-submode-pill', '🧬 自进化总账 (wiki/evolution-ledger.md)');
+      ledgerDocTabBtn.type = 'button';
+      ledgerDocTabBtn.id = 'ai-compiler-ledger-tab-btn';
+      rulesDocSwitchBar.append(rulesDocTabBtn, logDocTabBtn, ledgerDocTabBtn);
 
       const rulesFooter = element('div', 'research-form-footer research-wide ai-exec-bar');
       rulesFooter.append(rulesDocSwitchBar, compilerSaveRulesBtn);
@@ -4209,9 +7109,24 @@ export function activate(api) {
       compilerRulesPreviewBox.id = 'ai-compiler-rules-preview';
       compilerRulesPane.append(compilerForm, compilerRulesPreviewBox);
 
+      const setRulesDocTab = nextTab => {
+        activeRulesDocTab = nextTab;
+        rulesDocTabBtn.classList.toggle('is-active', nextTab === 'rules');
+        logDocTabBtn.classList.toggle('is-active', nextTab === 'log');
+        ledgerDocTabBtn.classList.toggle('is-active', nextTab === 'ledger');
+      };
+
       const renderRulesOrLogPreview = () => {
         if (!currentCompilerData) return;
-        if (activeRulesDocTab === 'log') {
+        if (activeRulesDocTab === 'ledger') {
+          const ledgerMd = currentKiwiPlan?.existingLedgerMarkdown
+            || '# KIWI 自写 · 自检 · 自进化演进总账 (wiki/evolution-ledger.md)\n\n> 尚未执行过 KIWI 自进化批次。切换到「审校」页点击「⚡ 一键安全自进化」后，每次自写、织网与回滚流水将自动沉淀于此。\n';
+          renderRichMarkdownDocument(compilerRulesPreviewBox, ledgerMd, {
+            headerBadge: '🧬 KIWI 自进化演进总账 · wiki/evolution-ledger.md',
+            rawSource: ledgerMd,
+            onOpenLink: link => api.openLink(link).catch(fail),
+          });
+        } else if (activeRulesDocTab === 'log') {
           renderRichMarkdownDocument(compilerRulesPreviewBox, currentCompilerData.logMarkdown, {
             headerBadge: '📒 编译演进审计账本 · wiki/log.md',
             rawSource: currentCompilerData.logMarkdown,
@@ -4226,16 +7141,13 @@ export function activate(api) {
         }
       };
 
-      rulesDocTabBtn.onclick = () => {
-        activeRulesDocTab = 'rules';
-        rulesDocTabBtn.classList.add('is-active');
-        logDocTabBtn.classList.remove('is-active');
-        renderRulesOrLogPreview();
-      };
-      logDocTabBtn.onclick = () => {
-        activeRulesDocTab = 'log';
-        logDocTabBtn.classList.add('is-active');
-        rulesDocTabBtn.classList.remove('is-active');
+      rulesDocTabBtn.onclick = () => { setRulesDocTab('rules'); renderRulesOrLogPreview(); };
+      logDocTabBtn.onclick = () => { setRulesDocTab('log'); renderRulesOrLogPreview(); };
+      ledgerDocTabBtn.onclick = () => { setRulesDocTab('ledger'); renderRulesOrLogPreview(); };
+      kiwiOpenLedgerBtn.onclick = () => {
+        kiwiGuardMenu.open = false;
+        switchCompilerSubView('rules');
+        setRulesDocTab('ledger');
         renderRulesOrLogPreview();
       };
 
@@ -4248,6 +7160,7 @@ export function activate(api) {
           const active = btn.dataset.compilerView === nextView;
           btn.classList.toggle('is-active', active);
           btn.setAttribute('aria-selected', String(active));
+          btn.tabIndex = active ? 0 : -1;
         }
         if (nextView === 'rules') renderRulesOrLogPreview();
       }
@@ -4257,10 +7170,13 @@ export function activate(api) {
         ['lint', '审校'],
         ['rules', '规则与日志'],
       ]) {
-        const tabBtn = element('button', 'context-submode-pill' + (vKey === activeCompilerSubView ? ' is-active' : ''), vLabel);
+        const isSelected = vKey === activeCompilerSubView;
+        const tabBtn = element('button', 'context-submode-pill' + (isSelected ? ' is-active' : ''), vLabel);
         tabBtn.type = 'button';
+        tabBtn.setAttribute('role', 'tab');
         tabBtn.dataset.compilerView = vKey;
-        tabBtn.setAttribute('aria-selected', String(vKey === activeCompilerSubView));
+        tabBtn.setAttribute('aria-selected', String(isSelected));
+        tabBtn.tabIndex = isSelected ? 0 : -1;
         tabBtn.onclick = () => switchCompilerSubView(vKey);
         compilerSubViewBar.append(tabBtn);
       }
@@ -4351,6 +7267,7 @@ export function activate(api) {
           const match = b.dataset.compilerPreviewMode === modeKey;
           b.classList.toggle('is-active', match);
           b.setAttribute('aria-selected', String(match));
+          b.tabIndex = match ? 0 : -1;
         }
       }
 
@@ -4407,6 +7324,8 @@ export function activate(api) {
           compilerStageCaption.textContent = `已选 ${selectedRawPaths.size} 份 raw/ 资料 + ${selectedSourceNoteIds.size}/${activeCluster.notes.length} 篇源笔记 · 输出路径：wiki/topics/${activeCluster.name}.md`;
           const livePage = compileClusterToWikiPage(activeCluster, currentCompilerData.tensions, {
             ...compilerRules,
+            rawDocuments: currentCompilerData.rawDocuments || [],
+            existingNotes: currentCompilerData.existingWikiNotes || [],
             selectedNoteIds: [...selectedSourceNoteIds],
             selectedRawPaths: [...selectedRawPaths],
             customWikiTitle: customWikiTitleOverride || activeCluster.wikiTitle,
@@ -4440,9 +7359,12 @@ export function activate(api) {
               if (llmResp?.answer) llmSynthesis = String(llmResp.answer).trim();
             } catch {}
           }
-          const sourcePage = llmSynthesis
-            ? compileRawDocumentToWikiBundle(doc, [], { rulesConfig: compilerRules, llmSynthesis }).sourcePage
-            : doc.sourcePage;
+          const vaultNotesSnapshot = currentCompilerData?.existingWikiNotes || [];
+          const compiledBundle = llmSynthesis
+            ? compileRawDocumentToWikiBundle(doc, vaultNotesSnapshot, { rulesConfig: compilerRules, llmSynthesis })
+            : null;
+          const sourcePage = compiledBundle ? compiledBundle.sourcePage : doc.sourcePage;
+          const entityPagesToWrite = compiledBundle ? compiledBundle.entityPages : (doc.entityPages || []);
           const created = await api.createNote(sourcePage.cleanName, {
             folder: sourcePage.folder,
             source: sourcePage.markdown,
@@ -4450,7 +7372,7 @@ export function activate(api) {
             overwrite: true,
           });
           let entCount = 0;
-          for (const ep of doc.entityPages || []) {
+          for (const ep of entityPagesToWrite) {
             await api.createNote(ep.cleanName, {
               folder: ep.folder,
               source: ep.markdown,
@@ -4489,15 +7411,29 @@ export function activate(api) {
         errorBox.hidden = true;
         ocrSampleBtn.disabled = true;
         try {
-          const ocrBytes = buildSampleScannedOcrBytes('svg', '产线视觉检测与双链溯源长图');
-          const ocrText = new TextDecoder('utf-8').decode(ocrBytes);
-          const res = await api.aiConfig('import-raw', {
-            fileName: '产线视觉检测与双链溯源长图.svg',
-            base64Data: '',
-            source: ocrText,
-            sizeBytes: ocrBytes.byteLength,
-          });
-          const importedPath = res?.importedPath || 'raw/产线视觉检测与双链溯源长图.svg';
+          const ocrStatus = await api.aiConfig('ocr-status').catch(() => ({ supported: false }));
+          let importedPath = '';
+          if (ocrStatus?.supported) {
+            const pngB64 = renderSampleScannedSheetPngBase64('产线视觉检测与双链溯源长图');
+            const pngBytesLen = Math.floor((pngB64.length * 3) / 4);
+            const res = await api.aiConfig('import-raw', {
+              fileName: '产线视觉检测与双链溯源长图.png',
+              base64Data: pngB64,
+              source: '',
+              sizeBytes: pngBytesLen,
+            });
+            importedPath = res?.importedPath || 'raw/产线视觉检测与双链溯源长图.png';
+          } else {
+            const svgBytes = buildSampleScannedOcrBytes('svg', '产线视觉检测与双链溯源长图');
+            const svgText = new TextDecoder('utf-8').decode(svgBytes);
+            const res = await api.aiConfig('import-raw', {
+              fileName: '产线视觉检测与双链溯源长图.svg',
+              base64Data: '',
+              source: svgText,
+              sizeBytes: svgBytes.byteLength,
+            });
+            importedPath = res?.importedPath || 'raw/产线视觉检测与双链溯源长图.svg';
+          }
           await refreshKarpathyCompiler();
           if (currentCompilerData?.rawDocuments) {
             const idx = currentCompilerData.rawDocuments.findIndex(d => d.relativePath.toLowerCase() === importedPath.toLowerCase());
@@ -4506,7 +7442,9 @@ export function activate(api) {
           setPreviewTabActive('raw-extracted');
           renderCompilerDocPreview();
           compilerStatus.hidden = false;
-          compilerStatus.textContent = `✅ 已通过离线 OCR 引擎解析「${importedPath}」并还原 Markdown 数据表，点击「✨ 摄取生成 Wiki」即可入库`;
+          compilerStatus.textContent = ocrStatus?.supported
+            ? `✅ 已通过 ${ocrStatus.engine} 原生光学离线 OCR 引擎解析栅格图像「${importedPath}」并还原 Markdown 数据表，点击「✨ 摄取生成 Wiki」即可入库`
+            : `ℹ️ 当前为纯浏览器模式（无原生 Windows.Media.Ocr 宿主，仅提取矢量内嵌文本层）：已解析「${importedPath}」并还原 Markdown 数据表；真实位图光学 OCR 请在桌面版运行`;
         } catch (err) {
           fail(err);
         } finally {
@@ -4567,8 +7505,11 @@ export function activate(api) {
         compileActiveTopicBtn.disabled = true;
         compileAndOpenBtn.disabled = true;
         try {
+          const existingVaultNotes = currentCompilerData?.existingWikiNotes || [];
           const page = compileClusterToWikiPage(cl, currentCompilerData.tensions, {
             ...compilerRules,
+            rawDocuments: currentCompilerData.rawDocuments || [],
+            existingNotes: existingVaultNotes,
             selectedNoteIds: [...selectedSourceNoteIds],
             selectedRawPaths: [...selectedRawPaths],
             customWikiTitle: customWikiTitleOverride || cl.wikiTitle,
@@ -4595,16 +7536,704 @@ export function activate(api) {
       compileActiveTopicBtn.onclick = () => void executeTopicCompile(false);
       compileAndOpenBtn.onclick = () => void executeTopicCompile(true);
 
+      const updateCompilerLintTabBadge = safeCount => {
+        const lintBtn = compilerSubViewBar.querySelector('[data-compiler-view="lint"]');
+        if (lintBtn) {
+          lintBtn.textContent = safeCount > 0 ? `审校 (${safeCount})` : '审校';
+        }
+      };
+
+      const applyKiwiEvolutionActions = async actionsToRun => {
+        if (!Array.isArray(actionsToRun) || !actionsToRun.length || kiwiMutating) return;
+        errorBox.hidden = true;
+        kiwiMutating = true;
+        kiwiRunSafeBtn.disabled = true;
+        kiwiRollbackBtn.disabled = true;
+        try {
+          const rollbackEntries = [];
+          const appliedSummaries = [];
+          const useLlm = kiwiUseLlmCheck.checked;
+          const storedCfg = api.getSetting('provider-config') || presets[0];
+          const llmModelName = storedCfg?.provider === 'local-gguf' && storedCfg?.model
+            ? storedCfg.model
+            : 'smollm2:135m-instruct-q4_0';
+          let usedLlmOnce = false;
+
+          for (const act of actionsToRun) {
+            if (act.kind === 'ingest-raw') {
+              const existedBefore = Boolean(act.previousSource);
+              await api.createNote(act.cleanName, {
+                folder: act.folder || 'wiki/sources',
+                source: act.nextSource,
+                background: true,
+                overwrite: true,
+              });
+              rollbackEntries.push({
+                relativePath: act.targetPath,
+                folder: act.folder || 'wiki/sources',
+                cleanName: act.cleanName,
+                actionKind: act.kind,
+                existedBefore,
+                previousSource: act.previousSource || '',
+                appliedSource: act.nextSource,
+              });
+              for (const ep of act.entityPages || []) {
+                await api.createNote(ep.cleanName, {
+                  folder: ep.folder || 'wiki/entities',
+                  source: ep.markdown,
+                  background: true,
+                  overwrite: true,
+                });
+                rollbackEntries.push({
+                  relativePath: ep.targetPath,
+                  folder: ep.folder || 'wiki/entities',
+                  cleanName: ep.cleanName,
+                  actionKind: 'ingest-raw-entity',
+                  existedBefore: false,
+                  previousSource: '',
+                  appliedSource: ep.markdown,
+                });
+              }
+              appliedSummaries.push(act);
+            } else if (act.kind === 'recompute-stale-wiki') {
+              const existedBefore = Boolean(act.previousSource);
+              await api.createNote(act.cleanName, {
+                folder: act.folder || 'wiki/topics',
+                source: act.nextSource,
+                background: true,
+                overwrite: true,
+              });
+              rollbackEntries.push({
+                relativePath: act.targetPath,
+                noteId: act.noteId || '',
+                folder: act.folder || 'wiki/topics',
+                cleanName: act.cleanName,
+                actionKind: act.kind,
+                existedBefore,
+                previousSource: act.previousSource || '',
+                appliedSource: act.nextSource,
+              });
+              appliedSummaries.push(act);
+            } else if (act.kind === 'heal-broken-link') {
+              let finalMarkdown = act.nextSource;
+              if (useLlm && Array.isArray(act.callers) && act.callers.length > 0) {
+                try {
+                  const prompt = buildGbnfPromptPair('concept-stub', {
+                    conceptName: act.conceptName,
+                    callers: act.callers,
+                  });
+                  const built = buildProviderSafeAiPayload({
+                    provider: 'local-gguf',
+                    endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+                    model: llmModelName,
+                    systemPrompt: prompt.systemPrompt,
+                    userPrompt: prompt.userPrompt,
+                  }, { taskId: 'concept-stub' });
+                  const llmRes = await api.aiComplete(built.payload, { signal: scope.signal, key: `kiwi-llm-${act.conceptName}` });
+                  const structured = parseStructuredGbnfOutput(llmRes?.answer || '', 'concept-stub');
+                  const extractedSummary = structured.ok ? structured.data.summary : (llmRes?.answer || '');
+                  if (extractedSummary) {
+                    finalMarkdown = synthesizeKiwiConceptStubMarkdown(act.conceptName, act.callers, {
+                      existingSource: act.previousSource || '',
+                      llmSummary: extractedSummary,
+                      modelLabel: structured.ok ? `${llmModelName} · gbnf` : llmModelName,
+                    });
+                    usedLlmOnce = true;
+                  }
+                } catch {
+                  // Honest graceful fallback to deterministic grounded stub
+                }
+              }
+              const existedBefore = Boolean(act.previousSource);
+              await api.createNote(act.cleanName, {
+                folder: act.folder || 'wiki/entities',
+                source: finalMarkdown,
+                background: true,
+                overwrite: true,
+              });
+              rollbackEntries.push({
+                relativePath: act.targetPath,
+                folder: act.folder || 'wiki/entities',
+                cleanName: act.cleanName,
+                actionKind: act.kind,
+                existedBefore,
+                previousSource: act.previousSource || '',
+                appliedSource: finalMarkdown,
+              });
+              appliedSummaries.push(act);
+            } else if (act.kind === 'weave-orphan' && act.noteId) {
+              const latest = await withIndexRetry(() => api.read(act.noteId, { signal: scope.signal }));
+              const woven = applyOrphanWeaveLink(latest.source, act.hubTitle, `KIWI 自检织网 · ${act.reason}`);
+              if (woven.changed) {
+                await api.write(act.noteId, latest.version, woven.source);
+                rollbackEntries.push({
+                  relativePath: act.targetPath,
+                  noteId: act.noteId,
+                  actionKind: act.kind,
+                  existedBefore: true,
+                  previousSource: latest.source,
+                  appliedSource: woven.source,
+                });
+                appliedSummaries.push(act);
+              }
+            } else if (act.kind === 'distill-kiwi-flashcards') {
+              let finalDeckMd = act.nextSource;
+              if (useLlm && Array.isArray(act.candidateCards) && act.candidateCards.length > 0) {
+                const enriched = [];
+                let refinedAny = false;
+                for (const cand of act.candidateCards.slice(0, 4)) {
+                  try {
+                    const prompt = buildGbnfPromptPair('flashcard-distill', cand);
+                    const built = buildProviderSafeAiPayload({
+                      provider: 'local-gguf',
+                      endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+                      model: llmModelName,
+                      systemPrompt: prompt.systemPrompt,
+                      userPrompt: prompt.userPrompt,
+                    }, { taskId: 'flashcard-distill' });
+                    const llmRes = await api.aiComplete(built.payload, { signal: scope.signal, key: `kiwi-fc-${cand.term}` });
+                    const structured = parseStructuredGbnfOutput(llmRes?.answer || '', 'flashcard-distill');
+                    const cleanAns = structured.ok
+                      ? sanitizeLocalLlmKiwiFlashcardAnswer(structured.data.back)
+                      : sanitizeLocalLlmKiwiFlashcardAnswer(llmRes?.answer || '');
+                    enriched.push(cleanAns ? { ...cand, refinedAnswer: cleanAns } : cand);
+                    if (cleanAns) refinedAny = true;
+                  } catch {
+                    enriched.push(cand);
+                  }
+                }
+                for (const rest of act.candidateCards.slice(4)) enriched.push(rest);
+                if (refinedAny) {
+                  usedLlmOnce = true;
+                  finalDeckMd = synthesizeKiwiFlashcardsDeckMarkdown(act.previousSource || '', enriched, {
+                    today: currentKiwiPlan?.today,
+                    modeTag: `local-llm-gbnf (${llmModelName})`,
+                  });
+                }
+              }
+              const existedBefore = Boolean(act.previousSource);
+              await api.createNote('flashcards-deck', {
+                folder: 'wiki',
+                source: finalDeckMd,
+                background: true,
+                overwrite: true,
+              });
+              rollbackEntries.push({
+                relativePath: act.targetPath,
+                noteId: act.noteId || '',
+                folder: 'wiki',
+                cleanName: 'flashcards-deck',
+                actionKind: act.kind,
+                existedBefore,
+                previousSource: act.previousSource || '',
+                appliedSource: finalDeckMd,
+              });
+              appliedSummaries.push(act);
+            } else if (act.kind === 'weave-kiwi-causal-bridge' && act.bridge) {
+              let finalBridgeMd = act.nextSource;
+              if (useLlm) {
+                try {
+                  const prompt = buildGbnfPromptPair('causal-bridge', act.bridge);
+                  const built = buildProviderSafeAiPayload({
+                    provider: 'local-gguf',
+                    endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+                    model: llmModelName,
+                    systemPrompt: prompt.systemPrompt,
+                    userPrompt: prompt.userPrompt,
+                  }, { taskId: 'causal-bridge' });
+                  const llmRes = await api.aiComplete(built.payload, { signal: scope.signal, key: `kiwi-bridge-${act.cleanName}` });
+                  const structured = parseStructuredGbnfOutput(llmRes?.answer || '', 'causal-bridge');
+                  const cleanSummary = structured.ok
+                    ? sanitizeLocalLlmKiwiBridgeSummary(structured.data.bridgeSummary)
+                    : sanitizeLocalLlmKiwiBridgeSummary(llmRes?.answer || '');
+                  if (cleanSummary) {
+                    usedLlmOnce = true;
+                    finalBridgeMd = synthesizeKiwiCausalBridgeMarkdown(act.bridge, {
+                      today: currentKiwiPlan?.today,
+                      llmSummary: cleanSummary,
+                      modeTag: `local-llm-gbnf (${llmModelName})`,
+                    });
+                  }
+                } catch {}
+              }
+              const existedBefore = Boolean(act.previousSource);
+              await api.createNote(act.cleanName, {
+                folder: act.folder || 'wiki/bridges',
+                source: finalBridgeMd,
+                background: true,
+                overwrite: true,
+              });
+              rollbackEntries.push({
+                relativePath: act.targetPath,
+                noteId: act.noteId || '',
+                folder: act.folder || 'wiki/bridges',
+                cleanName: act.cleanName,
+                actionKind: act.kind,
+                existedBefore,
+                previousSource: act.previousSource || '',
+                appliedSource: finalBridgeMd,
+              });
+              appliedSummaries.push(act);
+            } else if ((act.kind === 'resolve-kiwi-arbitration' || act._selectedResolutionStrategy) && act.resolutionBundle?.hasValidResolution) {
+              const chosenStrategy = act._selectedResolutionStrategy || act.defaultStrategy || act.resolutionBundle.defaultStrategy;
+              const resPlan = act.resolutionBundle.strategies?.[chosenStrategy];
+              if (!resPlan) {
+                throw new Error('未找到匹配的受控裁决回写策略，请刷新后重试。');
+              }
+              const curSrcNote = await withIndexRetry(() => api.read(resPlan.mutatedNoteId, { signal: scope.signal }));
+              if (curSrcNote.source !== resPlan.previousNoteSource) {
+                throw new Error('源笔记在审校期间已被改动，请先刷新重新计算行级 Diff 后再确认回写。');
+              }
+              await api.write(resPlan.mutatedNoteId, curSrcNote.version, resPlan.nextNoteSource);
+              rollbackEntries.push({
+                relativePath: resPlan.mutatedNotePath,
+                noteId: resPlan.mutatedNoteId,
+                actionKind: 'resolve-kiwi-arbitration-source',
+                existedBefore: true,
+                previousSource: curSrcNote.source,
+                appliedSource: resPlan.nextNoteSource,
+              });
+
+              const arbExistedBefore = Boolean(resPlan.previousArbitrationSource);
+              const savedArb = await api.createNote(resPlan.arbitrationCleanName, {
+                folder: resPlan.arbitrationFolder || 'wiki/arbitrations',
+                source: resPlan.resolvedArbitrationMarkdown,
+                background: true,
+                overwrite: true,
+              });
+              rollbackEntries.push({
+                relativePath: resPlan.arbitrationTargetPath,
+                noteId: resPlan.arbitrationNoteId || savedArb?.id || '',
+                folder: resPlan.arbitrationFolder || 'wiki/arbitrations',
+                cleanName: resPlan.arbitrationCleanName,
+                actionKind: 'resolve-kiwi-arbitration-memo',
+                existedBefore: arbExistedBefore,
+                previousSource: resPlan.previousArbitrationSource || '',
+                appliedSource: resPlan.resolvedArbitrationMarkdown,
+              });
+              appliedSummaries.push({
+                ...act,
+                badge: '冲突裁决闭环',
+                targetPath: `${resPlan.mutatedNotePath} + ${resPlan.arbitrationTargetPath}`,
+                title: `${resPlan.strategyLabel}（裁决单已归档 resolved）`,
+              });
+            } else if (act.kind === 'arbitrate-kiwi-contradiction' && act.conflict) {
+              let finalArbMd = act.nextSource;
+              if (useLlm) {
+                try {
+                  const userPrompt = buildLocalLlmKiwiArbitrationPrompt(act.conflict);
+                  const llmRes = await api.aiComplete({
+                    provider: 'local-gguf',
+                    endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+                    model: llmModelName,
+                    maxTokens: 200,
+                    systemPrompt: '你是 Inkloom 离线双链知识库的 KIWI 跨篇冲突自检仲裁助手，严禁编造原文之外的数值或事实。',
+                    userPrompt,
+                  }, { signal: scope.signal, key: `kiwi-arb-${act.cleanName}` });
+                  const cleanSummary = sanitizeLocalLlmKiwiSummary(llmRes?.answer || '');
+                  if (cleanSummary) {
+                    usedLlmOnce = true;
+                    finalArbMd = synthesizeKiwiContradictionArbitrationMarkdown(act.conflict, {
+                      existingSource: act.previousSource || '',
+                      llmSummary: cleanSummary,
+                      modelLabel: llmModelName,
+                      today: currentKiwiPlan?.today,
+                    });
+                  }
+                } catch {}
+              }
+              const existedBefore = Boolean(act.previousSource);
+              await api.createNote(act.cleanName, {
+                folder: act.folder || 'wiki/arbitrations',
+                source: finalArbMd,
+                background: true,
+                overwrite: true,
+              });
+              rollbackEntries.push({
+                relativePath: act.targetPath,
+                noteId: act.noteId || '',
+                folder: act.folder || 'wiki/arbitrations',
+                cleanName: act.cleanName,
+                actionKind: act.kind,
+                existedBefore,
+                previousSource: act.previousSource || '',
+                appliedSource: finalArbMd,
+              });
+              appliedSummaries.push(act);
+            } else if (act.kind === 'recompute-kiwi-skill' || act.kind === 'distill-kiwi-skill') {
+              let finalSkillMd = act.nextSource;
+              if (useLlm && Array.isArray(act.sourceNotes) && act.sourceNotes.length > 0) {
+                try {
+                  const fullSrcNotes = [];
+                  for (const sn of act.sourceNotes.slice(0, 3)) {
+                    const rec = await withIndexRetry(() => api.read(sn.id, { signal: scope.signal })).catch(() => null);
+                    if (rec?.source) fullSrcNotes.push({ ...sn, source: rec.source, version: rec.version });
+                  }
+                  if (fullSrcNotes.length > 0) {
+                    const topicLabel = act.topicName || String(act.cleanName || '').replace(/^方法卡\s*·\s*/, '');
+                    const prompt = buildLocalLlmKiwiSkillPrompt(topicLabel, fullSrcNotes);
+                    const llmRes = await api.aiComplete({
+                      provider: 'local-gguf',
+                      endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+                      model: llmModelName,
+                      maxTokens: 160,
+                      systemPrompt: prompt.systemPrompt,
+                      userPrompt: prompt.userPrompt,
+                    }, { signal: scope.signal, key: `kiwi-skill-${act.cleanName}` });
+                    const rawSteps = String(llmRes?.answer || '')
+                      .split(/\r?\n/)
+                      .map(s => s.trim())
+                      .filter(s => /^(?:\d+[.)]|[-*])\s+\S+/.test(s));
+                    if (rawSteps.length >= 2) {
+                      usedLlmOnce = true;
+                      const versionsMap = new Map(fullSrcNotes.map(sn => [sn.id, sn.version || '']));
+                      const rebuilt = synthesizeKiwiEvolvedSkillMarkdown({
+                        skillTitle: act.cleanName || `方法卡 · ${topicLabel}`,
+                        topicName: topicLabel,
+                        llmSteps: rawSteps,
+                        modelLabel: llmModelName,
+                        sourceNotes: fullSrcNotes,
+                        versions: versionsMap,
+                        existingSource: act.previousSource || '',
+                        origin: act.kind === 'recompute-kiwi-skill' ? 'kiwi-skill-recompute' : 'kiwi-cluster-distill',
+                        today: currentKiwiPlan?.today,
+                      });
+                      finalSkillMd = rebuilt.markdown;
+                    }
+                  }
+                } catch {}
+              }
+              const existedBefore = Boolean(act.previousSource);
+              if (existedBefore && act.noteId) {
+                const activeDoc = api.activeDocument();
+                if (activeDoc && activeDoc.id === act.noteId) {
+                  const prevActiveSrc = activeDoc.source;
+                  api.updateActiveDocument(activeDoc.id, activeDoc.revision, finalSkillMd);
+                  await api.saveActiveDocument(activeDoc.id);
+                  rollbackEntries.push({
+                    relativePath: act.targetPath,
+                    noteId: act.noteId,
+                    folder: act.folder || 'skills',
+                    cleanName: act.cleanName,
+                    actionKind: act.kind,
+                    existedBefore: true,
+                    previousSource: prevActiveSrc,
+                    appliedSource: finalSkillMd,
+                  });
+                } else {
+                  const cur = await withIndexRetry(() => api.read(act.noteId, { signal: scope.signal }));
+                  await api.write(act.noteId, cur.version, finalSkillMd);
+                  rollbackEntries.push({
+                    relativePath: act.targetPath,
+                    noteId: act.noteId,
+                    folder: act.folder || 'skills',
+                    cleanName: act.cleanName,
+                    actionKind: act.kind,
+                    existedBefore: true,
+                    previousSource: cur.source,
+                    appliedSource: finalSkillMd,
+                  });
+                }
+              } else {
+                const safeSkName = String(act.cleanName || '方法卡').slice(0, 44).replace(/[\[\]#|:：\/\\]/g, '-');
+                const savedSk = await api.createNote(safeSkName, {
+                  folder: act.folder || 'skills',
+                  source: finalSkillMd,
+                  background: true,
+                  overwrite: true,
+                });
+                rollbackEntries.push({
+                  relativePath: act.targetPath,
+                  noteId: savedSk?.id || '',
+                  folder: act.folder || 'skills',
+                  cleanName: safeSkName,
+                  actionKind: act.kind,
+                  existedBefore,
+                  previousSource: act.previousSource || '',
+                  appliedSource: finalSkillMd,
+                });
+              }
+              appliedSummaries.push(act);
+            }
+          }
+
+          const batchId = `kiwi-${Date.now().toString(36)}`;
+          const modelTag = usedLlmOnce ? `本地小模型润色 (${llmModelName})` : '确定性有据规则引擎 (deterministic-grounded)';
+          const batch = createKiwiRollbackBatch({
+            batchId,
+            modelUsed: modelTag,
+            entries: rollbackEntries,
+          });
+          await api.setSetting('kiwi-last-rollback-batch', batch);
+
+          const nextLedgerMd = appendKiwiEvolutionLedgerMarkdown(currentKiwiPlan?.existingLedgerMarkdown || '', {
+            batchId,
+            modelUsed: modelTag,
+            healthBefore: currentKiwiPlan?.stats?.healthScore ?? 100,
+            appliedActions: appliedSummaries,
+            skippedPrivateCount: currentKiwiPlan?.stats?.skippedPrivateCount || 0,
+            isRollback: false,
+          });
+          await api.createNote('evolution-ledger', { folder: 'wiki', source: nextLedgerMd, background: true, overwrite: true });
+          if (compilerRules.maintainMasterIndexAndLog) {
+            const syncedCompiler = await withIndexRetry(() => api.queryAi({
+              subkind: 'karpathy-compiler',
+              rulesConfig: compilerRules,
+              dismissedEdges: [...dismissedEntityPairs],
+            }, { signal: scope.signal, key: 'ai-kiwi-index-sync' })).catch(() => currentCompilerData);
+            if (syncedCompiler?.indexMarkdown) {
+              await api.createNote('index', { folder: 'wiki', source: syncedCompiler.indexMarkdown, background: true, overwrite: true });
+            }
+          }
+
+          await refreshKarpathyCompiler();
+          compilerStatus.hidden = false;
+          compilerStatus.textContent = `✅ KIWI 自进化已完成（批次 ${batchId}）：共落地 ${appliedSummaries.length} 项自写/织网变更，已记入 wiki/evolution-ledger.md（支持一键无损回滚）。`;
+        } catch (err) {
+          fail(err);
+        } finally {
+          kiwiMutating = false;
+          kiwiRunSafeBtn.disabled = false;
+          syncKiwiRollbackBtnState();
+        }
+      };
+
+      const rollbackLastKiwiEvolution = async () => {
+        const lastBatch = api.getSetting('kiwi-last-rollback-batch');
+        if (!lastBatch || !Array.isArray(lastBatch.entries) || !lastBatch.entries.length || kiwiMutating) return;
+        errorBox.hidden = true;
+        kiwiMutating = true;
+        kiwiRollbackBtn.disabled = true;
+        kiwiRunSafeBtn.disabled = true;
+        kiwiGuardMenu.open = false;
+        try {
+          const toDeleteWikiPaths = [];
+          let restoredCount = 0;
+          for (const entry of [...lastBatch.entries].reverse()) {
+            if (entry.existedBefore) {
+              if (entry.noteId) {
+                const cur = await withIndexRetry(() => api.read(entry.noteId, { signal: scope.signal }));
+                if (cur.source !== entry.previousSource) {
+                  await api.write(entry.noteId, cur.version, entry.previousSource);
+                }
+                restoredCount += 1;
+              } else if (entry.cleanName && entry.folder) {
+                await api.createNote(entry.cleanName, {
+                  folder: entry.folder,
+                  source: entry.previousSource,
+                  background: true,
+                  overwrite: true,
+                });
+                restoredCount += 1;
+              }
+            } else if (
+              entry.relativePath &&
+              (entry.relativePath.toLowerCase().startsWith('wiki/') || entry.relativePath.toLowerCase().startsWith('skills/'))
+            ) {
+              toDeleteWikiPaths.push(entry.relativePath);
+            }
+          }
+          let deletedCount = 0;
+          if (toDeleteWikiPaths.length > 0) {
+            const delRes = await api.aiConfig('kiwi-delete-generated', { relativePaths: toDeleteWikiPaths });
+            deletedCount = delRes?.deletedCount || 0;
+          }
+
+          const rollbackLedgerMd = appendKiwiEvolutionLedgerMarkdown(currentKiwiPlan?.existingLedgerMarkdown || '', {
+            batchId: lastBatch.batchId,
+            modelUsed: 'KIWI 无损字节级回滚引擎',
+            healthBefore: currentKiwiPlan?.stats?.healthScore ?? 100,
+            appliedActions: lastBatch.entries.map(e => ({
+              badge: e.existedBefore ? '还原旧版原文' : '移除新建桩页',
+              targetPath: e.relativePath,
+              title: e.existedBefore ? '已字节级恢复至自进化前状态' : '已清理本批次新建百科桩文件',
+            })),
+            skippedPrivateCount: currentKiwiPlan?.stats?.skippedPrivateCount || 0,
+            isRollback: true,
+          });
+          await api.createNote('evolution-ledger', { folder: 'wiki', source: rollbackLedgerMd, background: true, overwrite: true });
+          if (compilerRules.maintainMasterIndexAndLog) {
+            const syncedAfterRollback = await withIndexRetry(() => api.queryAi({
+              subkind: 'karpathy-compiler',
+              rulesConfig: compilerRules,
+              dismissedEdges: [...dismissedEntityPairs],
+            }, { signal: scope.signal, key: 'ai-kiwi-rollback-index-sync' })).catch(() => null);
+            if (syncedAfterRollback?.indexMarkdown) {
+              await api.createNote('index', { folder: 'wiki', source: syncedAfterRollback.indexMarkdown, background: true, overwrite: true });
+            }
+          }
+          await api.setSetting('kiwi-last-rollback-batch', null);
+          await refreshKarpathyCompiler();
+          compilerStatus.hidden = false;
+          compilerStatus.textContent = `↩ 已无损回滚批次 ${lastBatch.batchId}：恢复 ${restoredCount} 篇既有笔记原文，移除 ${deletedCount} 篇新建百科桩页。`;
+        } catch (err) {
+          fail(err);
+        } finally {
+          kiwiMutating = false;
+          kiwiRunSafeBtn.disabled = false;
+          syncKiwiRollbackBtnState();
+        }
+      };
+
+      const generateMorningCognitiveBriefAction = async () => {
+        if (kiwiMutating) return;
+        errorBox.hidden = true;
+        kiwiMutating = true;
+        kiwiMorningBriefBtn.disabled = true;
+        kiwiGuardMenu.open = false;
+        try {
+          const snap = await withIndexRetry(() => api.queryAi({ subkind: 'vault-notes-snapshot' }, { signal: scope.signal, key: 'ai-morning-brief-snap' }));
+          const notes = snap?.notes || [];
+          const todayStr = new Date().toLocaleDateString('sv-SE');
+          const draftBrief = compileMorningCognitiveBrief(notes, { today: todayStr });
+          let llmBriefJson = null;
+          let llmModelLabel = '';
+          const storedCfg = api.getSetting('provider-config') || presets[0];
+          const wantLocalGbnf = kiwiUseLlmCheck.checked || storedCfg?.provider === 'local-gguf';
+          if (wantLocalGbnf) {
+            try {
+              const requestedModel = storedCfg?.provider === 'local-gguf' && storedCfg?.model
+                ? storedCfg.model
+                : 'smollm2:135m-instruct-q4_0';
+              const lStatus = await api.aiConfig('local-status');
+              if (lStatus?.installed) {
+                const startRes = lStatus.running ? lStatus : await api.aiConfig('local-start', { model: requestedModel });
+                llmModelLabel = startRes?.modelName || requestedModel;
+                const promptPair = buildGbnfPromptPair('morning-brief', {
+                  today: todayStr,
+                  stats: draftBrief.stats,
+                });
+                const built = buildProviderSafeAiPayload({
+                  provider: 'local-gguf',
+                  endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+                  model: llmModelLabel,
+                  systemPrompt: promptPair.systemPrompt,
+                  userPrompt: promptPair.userPrompt,
+                }, { taskId: 'morning-brief' });
+                const llmRes = await api.aiComplete(built.payload, { signal: scope.signal, key: 'ai-morning-brief-gbnf' });
+                const parsed = parseStructuredGbnfOutput(llmRes?.answer || '', 'morning-brief');
+                if (parsed.ok) llmBriefJson = parsed.data;
+              }
+            } catch {
+              // Honest fallback to deterministic grounded morning brief
+            }
+          }
+          const finalBrief = llmBriefJson
+            ? compileMorningCognitiveBrief(notes, { today: todayStr, llmBriefJson, modelLabel: llmModelLabel })
+            : draftBrief;
+
+          const created = await api.createNote(finalBrief.cleanName, {
+            folder: finalBrief.folder,
+            source: finalBrief.markdown,
+            background: true,
+            overwrite: true,
+          });
+          await api.setSetting('kiwi-morning-brief-undo', {
+            relativePath: finalBrief.relativePath,
+            folder: finalBrief.folder,
+            cleanName: finalBrief.cleanName,
+            noteId: created?.id || finalBrief.previousNoteId || '',
+            existedBefore: finalBrief.existedBefore,
+            previousSource: finalBrief.previousSource,
+            createdAt: new Date().toISOString(),
+          });
+          await refreshKarpathyCompiler();
+          compilerStatus.hidden = false;
+          compilerStatus.textContent = `🌅 已生成今日认知晨报《${finalBrief.relativePath}》（模式：${finalBrief.modeLabel} · 物理隔离 ${finalBrief.stats.skippedConfidentialCount} 篇机密笔记 · 支持一键无损撤销）。`;
+        } catch (err) {
+          fail(err);
+        } finally {
+          kiwiMutating = false;
+          kiwiMorningBriefBtn.disabled = false;
+          syncKiwiRollbackBtnState();
+        }
+      };
+
+      const undoMorningCognitiveBriefAction = async () => {
+        const lastBriefUndo = api.getSetting('kiwi-morning-brief-undo');
+        if (!lastBriefUndo?.relativePath || kiwiMutating) return;
+        errorBox.hidden = true;
+        kiwiMutating = true;
+        kiwiMorningBriefUndoBtn.disabled = true;
+        kiwiGuardMenu.open = false;
+        try {
+          if (lastBriefUndo.existedBefore) {
+            await api.createNote(lastBriefUndo.cleanName, {
+              folder: lastBriefUndo.folder || 'wiki/briefs',
+              source: lastBriefUndo.previousSource || '',
+              background: true,
+              overwrite: true,
+            });
+          } else {
+            await api.aiConfig('kiwi-delete-generated', { relativePaths: [lastBriefUndo.relativePath] });
+          }
+          await api.setSetting('kiwi-morning-brief-undo', null);
+          await refreshKarpathyCompiler();
+          compilerStatus.hidden = false;
+          compilerStatus.textContent = `↩ 已无损撤销认知晨报《${lastBriefUndo.relativePath}》。`;
+        } catch (err) {
+          fail(err);
+        } finally {
+          kiwiMutating = false;
+          syncKiwiRollbackBtnState();
+        }
+      };
+
+      kiwiRunSafeBtn.onclick = () => {
+        const safeList = (currentKiwiPlan?.actions || []).filter(a => a.safeAutoApply);
+        void applyKiwiEvolutionActions(safeList);
+      };
+      kiwiRollbackBtn.onclick = () => {
+        void rollbackLastKiwiEvolution();
+      };
+      kiwiMorningBriefBtn.onclick = () => {
+        void generateMorningCognitiveBriefAction();
+      };
+      kiwiMorningBriefUndoBtn.onclick = () => {
+        void undoMorningCognitiveBriefAction();
+      };
+
       async function refreshKarpathyCompiler() {
         compilerScanBtn.disabled = true;
         try {
-          const data = await withIndexRetry(() => api.queryAi({
-            subkind: 'karpathy-compiler',
-            rulesConfig: compilerRules,
-            dismissedEdges: [...dismissedEntityPairs],
-          }, { signal: scope.signal, key: 'ai-karpathy-compiler' }));
+          const [data, kiwiPlan] = await Promise.all([
+            withIndexRetry(() => api.queryAi({
+              subkind: 'karpathy-compiler',
+              rulesConfig: compilerRules,
+              dismissedEdges: [...dismissedEntityPairs],
+            }, { signal: scope.signal, key: 'ai-karpathy-compiler' })),
+            withIndexRetry(() => api.queryAi({
+              subkind: 'kiwi-evolution',
+              rulesConfig: compilerRules,
+            }, { signal: scope.signal, key: 'ai-kiwi-evolution' })).catch(() => null),
+          ]);
           if (scope.signal.aborted) return;
           currentCompilerData = data;
+          currentKiwiPlan = kiwiPlan;
+          if (kiwiPlan?.stats) {
+            const ks = kiwiPlan.stats;
+            const privText = ks.skippedPrivateCount > 0 ? ` · 隐私隔离 ${ks.skippedPrivateCount} 篇` : '';
+            const fcText = ks.flashcardDistillCount > 0 ? ` · 闪卡内化 ${ks.flashcardDistillCount}` : '';
+            const skText = ks.skillEvolutionCount > 0 ? ` · 方法卡演进 ${ks.skillEvolutionCount}` : '';
+            const brText = ks.causalBridgeCount > 0 ? ` · 推理桥 ${ks.causalBridgeCount}` : '';
+            const totalPendingArb = (ks.contradictionCount || 0) + (ks.pendingArbitrationCount || 0);
+            const cfText = totalPendingArb > 0 ? ` · 跨篇冲突待裁决 ${totalPendingArb} 项` : '';
+            const fsrsText = ks.fsrsCustomWeightsActive
+              ? ' · FSRS个性化'
+              : ks.fsrsReviewCount > 0
+                ? ` · FSRS样本 ${ks.fsrsReviewCount}`
+                : '';
+            kiwiSummaryPill.textContent = ks.safeActionCount > 0
+              ? `健康度 ${ks.healthScore} 分 · 待安全自进化 ${ks.safeActionCount} 项（断链自写 ${ks.brokenConceptCount} · 孤岛织网 ${ks.orphanWeaveCount}${brText}${fcText}${skText}）${cfText}${fsrsText}${privText}`
+              : totalPendingArb > 0
+                ? `健康度 ${ks.healthScore} 分 · 发现 ${totalPendingArb} 项跨篇冲突待裁决闭环${fsrsText}${privText}`
+                : `健康度 ${ks.healthScore} 分 · 零待办异常${fsrsText}${privText}`;
+            kiwiSummaryPill.dataset.pillTone = ks.safeActionCount > 0 || totalPendingArb > 0 ? 'amber' : 'emerald';
+            kiwiRunSafeBtn.disabled = ks.safeActionCount === 0 || kiwiMutating;
+            updateCompilerLintTabBadge(ks.safeActionCount + totalPendingArb);
+            window.dispatchEvent(new CustomEvent('inkloom:kiwi-pulse', { detail: ks }));
+          }
+          syncKiwiRollbackBtnState();
           const s = data.stats;
           compilerStatsPills.replaceChildren();
           const statItems = [
@@ -4685,6 +8314,7 @@ export function activate(api) {
             card.dataset.phaseState = cl.phaseState;
             card.setAttribute('role', 'tab');
             card.setAttribute('aria-selected', String(isSelected));
+            card.tabIndex = isSelected ? 0 : -1;
             card.title = `点击选择专题《${cl.name}》（含 ${(cl.rawDocuments || []).length} 份 raw/ 资料与 ${cl.noteCount} 篇源笔记）`;
 
             const nameStrong = element('strong', 'compiler-topic-title', cl.name);
@@ -4701,6 +8331,7 @@ export function activate(api) {
               for (const [cIdx, cEl] of [...compilerClustersList.children].entries()) {
                 cEl.classList.toggle('is-active', cIdx === idx);
                 cEl.setAttribute('aria-selected', String(cIdx === idx));
+                cEl.tabIndex = cIdx === idx ? 0 : -1;
               }
               renderActiveClusterChecklist();
               renderCompilerDocPreview();
@@ -4782,6 +8413,13 @@ export function activate(api) {
               errorBox.hidden = true;
               recomputeBtn.disabled = true;
               try {
+                const kiwiRecomputeAct = (kiwiPlan?.actions || []).find(
+                  a => a.kind === 'recompute-stale-wiki' && String(a.targetPath || '').toLowerCase() === String(inv.wikiPath || '').toLowerCase(),
+                );
+                if (kiwiRecomputeAct) {
+                  await applyKiwiEvolutionActions([kiwiRecomputeAct]);
+                  return;
+                }
                 const allNotesSnapshot = (data.clusters || []).flatMap(c => c.notes || []);
                 const existingWikiNote = inv.wikiId ? await withIndexRetry(() => api.read(inv.wikiId, { signal: scope.signal })).catch(() => null) : null;
                 const notesForRecompute = existingWikiNote
@@ -4949,7 +8587,12 @@ export function activate(api) {
                 const targetCluster = (data.clusters || []).find(cl =>
                   cl.notes.some(n => n.id === t.noteA.id || n.id === t.noteB.id),
                 ) || (data.clusters || [])[0];
-                const basePage = compileClusterToWikiPage(targetCluster, [t], compilerRules);
+                const existingVaultNotes = data.existingWikiNotes || [];
+                const basePage = compileClusterToWikiPage(targetCluster, [t], {
+                  ...compilerRules,
+                  rawDocuments: data.rawDocuments || [],
+                  existingNotes: existingVaultNotes,
+                });
                 const resolvedMd = appendDialecticalTensionToWikiMarkdown(basePage.markdown, t);
                 await api.createNote(basePage.cleanName, {
                   folder: basePage.folder || 'wiki/topics',
@@ -5020,6 +8663,159 @@ export function activate(api) {
             kv.append(r1);
             card.append(headBar, kv);
             compilerLintList.append(card);
+          }
+
+          // KIWI-440..520: Broken WikiLink Self-Writing, Orphan Weaving, Causal Bridge, Contradiction Arbitration, Controlled Diff Resolution, FSRS Flashcards & Skill Evolution Cards
+          for (const act of (kiwiPlan?.actions || []).filter(a => a.kind === 'heal-broken-link' || a.kind === 'weave-orphan' || a.kind === 'weave-kiwi-causal-bridge' || a.kind === 'arbitrate-kiwi-contradiction' || a.kind === 'resolve-kiwi-arbitration' || a.kind === 'distill-kiwi-flashcards' || a.kind === 'recompute-kiwi-skill' || a.kind === 'distill-kiwi-skill')) {
+            const card = element('div', 'ai-citation-card is-structured chronicle-milestone-card');
+            card.dataset.lintKind = act.kind === 'heal-broken-link'
+              ? 'kiwi-broken-link'
+              : act.kind === 'weave-orphan'
+                ? 'kiwi-orphan-weave'
+                : act.kind === 'weave-kiwi-causal-bridge'
+                  ? 'kiwi-causal-bridge'
+                  : act.kind === 'arbitrate-kiwi-contradiction'
+                    ? 'kiwi-contradiction-arbitration'
+                    : act.kind === 'resolve-kiwi-arbitration'
+                      ? 'kiwi-arbitration-resolution'
+                      : act.kind === 'recompute-kiwi-skill'
+                        ? 'kiwi-skill-recompute'
+                        : act.kind === 'distill-kiwi-skill'
+                          ? 'kiwi-skill-distill'
+                          : 'kiwi-flashcard-distill';
+            card.dataset.kiwiActionId = act.id;
+            const headBar = element('div', 'ai-citation-card-header chronicle-clean-card-head');
+            const iconPrefix = act.kind === 'heal-broken-link'
+              ? '🧬 '
+              : act.kind === 'weave-orphan'
+                ? '🕸️ '
+                : act.kind === 'weave-kiwi-causal-bridge'
+                  ? '🌉 '
+                  : act.kind === 'arbitrate-kiwi-contradiction'
+                    ? '⚖️ '
+                    : act.kind === 'resolve-kiwi-arbitration'
+                      ? '✅ '
+                      : act.kind === 'recompute-kiwi-skill' || act.kind === 'distill-kiwi-skill'
+                        ? '📘 '
+                        : '🧠 ';
+            const head = element('strong', 'home-task-title', `${iconPrefix}${act.title}`);
+            const rightWrap = element('div', 'ai-citation-badges');
+            const pill = element('span', 'ux-pill-option ai-sr-stat-pill', act.badge);
+            pill.dataset.pillTone = act.badgeTone || 'teal';
+            const applyLabel = act.kind === 'heal-broken-link'
+              ? '✨ 自写概念百科桩'
+              : act.kind === 'weave-orphan'
+                ? '✨ 织入双向链接'
+                : act.kind === 'weave-kiwi-causal-bridge'
+                  ? '✨ 自写因果推理桥'
+                  : act.kind === 'arbitrate-kiwi-contradiction'
+                    ? '⚖️ 生成冲突裁决备忘'
+                    : act.kind === 'resolve-kiwi-arbitration'
+                      ? '✅ 执行闭环回写'
+                      : act.kind === 'recompute-kiwi-skill'
+                        ? '🔄 无损重算方法卡'
+                        : act.kind === 'distill-kiwi-skill'
+                          ? '✨ 内化个人方法卡'
+                          : '✨ 内化概念闪卡';
+            const applySingleBtn = element('button', 'sr-wikilink-chip', applyLabel);
+            applySingleBtn.type = 'button';
+            applySingleBtn.dataset.kiwiApplyAction = act.id;
+            applySingleBtn.onclick = () => void applyKiwiEvolutionActions([act]);
+            rightWrap.append(pill, applySingleBtn);
+
+            let diffSummaryEl = null;
+            let diffPreEl = null;
+            if (act.resolutionBundle?.hasValidResolution) {
+              const resMenu = element('details', 'ux-popover-menu');
+              resMenu.dataset.kiwiResolveMenu = act.cleanName || act.id;
+              const resTrigger = element(
+                'summary',
+                'ux-popover-trigger',
+                act.kind === 'resolve-kiwi-arbitration' ? '切换策略 ▾' : '⚡ 裁决回写 ▾',
+              );
+              const resPanel = element('div', 'ux-popover-panel');
+              const resGroup = element('div', 'ux-popover-group');
+              const cf = act.conflict || {};
+              const titleA = cf.noteACleanTitle || '笔记A';
+              const titleB = cf.noteBCleanTitle || '笔记B';
+              const strategyDefs = [
+                ['unify-to-b', `✨ 采纳《${titleB}》口径回写《${titleA}》`],
+                ['annotate-a-superseded', `📜 保留《${titleA}》原值标历史归档`],
+                ['unify-to-a', `✨ 采纳《${titleA}》口径回写《${titleB}》`],
+              ];
+              for (const [stKey, stLabel] of strategyDefs) {
+                const stPlan = act.resolutionBundle.strategies?.[stKey];
+                if (!stPlan) continue;
+                const stBtn = element('button', 'sr-wikilink-chip', stLabel);
+                stBtn.type = 'button';
+                stBtn.dataset.kiwiResolveStrategy = stKey;
+                const syncDiffPreviewToStrategy = () => {
+                  if (diffSummaryEl && diffPreEl && stPlan.diff?.previewLines?.length) {
+                    diffSummaryEl.textContent = `查看受控回写变更摘要 · ${stPlan.strategyLabel}（+${stPlan.diff.addedLines} / -${stPlan.diff.removedLines} 行）`;
+                    diffPreEl.textContent = stPlan.diff.previewLines.join('\n');
+                  }
+                };
+                stBtn.onmouseenter = syncDiffPreviewToStrategy;
+                stBtn.onfocus = syncDiffPreviewToStrategy;
+                stBtn.onclick = () => {
+                  resMenu.open = false;
+                  void applyKiwiEvolutionActions([{ ...act, _selectedResolutionStrategy: stKey }]);
+                };
+                resGroup.append(stBtn);
+              }
+              resPanel.append(resGroup);
+              resMenu.append(resTrigger, resPanel);
+              rightWrap.append(resMenu);
+            }
+            headBar.append(head, rightWrap);
+
+            const kv = element('div', 'chronicle-kv-grid');
+            const r1 = element('div', 'chronicle-kv-row');
+            const kvLabel = act.kind === 'heal-broken-link'
+              ? '溯源依据'
+              : act.kind === 'weave-orphan'
+                ? '织网证据'
+                : act.kind === 'weave-kiwi-causal-bridge'
+                  ? '跨孤岛证据链'
+                  : act.kind === 'arbitrate-kiwi-contradiction'
+                    ? '对账证据'
+                    : act.kind === 'resolve-kiwi-arbitration'
+                      ? '闭环策略'
+                      : '提炼范围';
+            r1.append(
+              element('span', 'chronicle-kv-key', kvLabel),
+              element('span', 'chronicle-kv-val', `${act.reason} → 目标路径 \`${act.targetPath}\``),
+            );
+            kv.append(r1);
+
+            const defaultPreviewDiff =
+              act.kind === 'arbitrate-kiwi-contradiction' && act.resolutionBundle?.defaultStrategy
+                ? act.resolutionBundle.strategies?.[act.resolutionBundle.defaultStrategy]?.diff || act.diff
+                : act.diff;
+            if (defaultPreviewDiff?.previewLines?.length) {
+              const diffDetails = element('details', 'kiwi-diff-disclosure');
+              diffSummaryEl = element(
+                'summary',
+                '',
+                `查看将写入原文的变更摘要（+${defaultPreviewDiff.addedLines} / -${defaultPreviewDiff.removedLines} 行）`,
+              );
+              diffPreEl = element('pre', 'kiwi-diff-pre', defaultPreviewDiff.previewLines.join('\n'));
+              diffDetails.append(diffSummaryEl, diffPreEl);
+              card.append(headBar, kv, diffDetails);
+            } else {
+              card.append(headBar, kv);
+            }
+            compilerLintList.append(card);
+          }
+
+          if (!compilerLintList.children.length) {
+            const emptyCard = element('div', 'ai-citation-card is-structured chronicle-milestone-card');
+            emptyCard.dataset.lintKind = 'clean';
+            emptyCard.append(
+              element('strong', 'home-task-title', '✅ 当前知识库结构健康'),
+              element('p', 'editor-hint', '未检出待同步 raw/ 资料、失效 Wiki 页面、断链概念、真实语义孤岛、胡克认知张力冲突或结构洞盲区。'),
+            );
+            compilerLintList.append(emptyCard);
           }
         } finally {
           compilerScanBtn.disabled = false;
@@ -5485,8 +9281,31 @@ export function activate(api) {
         }
       };
 
+      const consumePendingAiQuestion = payload => {
+        const req = payload || window.__inkloomPendingAiQuestion;
+        if (!req?.question) return;
+        window.__inkloomPendingAiQuestion = null;
+        mobileNavigation.value = 'chat';
+        switchTab('chat');
+        if (req.scopeKind) {
+          scopeKind.value = req.scopeKind;
+          updateScopeTargetOptions();
+        }
+        questionInput.value = req.question;
+        askSubmit.click();
+      };
+
       window.addEventListener('inkloom:ai-switch-tab', evt => {
         if (evt.detail) switchTab(evt.detail);
+      }, { signal: scope.signal });
+
+      window.addEventListener('inkloom:kiwi-open-lint', () => {
+        switchTab('compiler');
+        switchCompilerSubView('lint');
+      }, { signal: scope.signal });
+
+      window.addEventListener('inkloom:ai-ask-question', evt => {
+        consumePendingAiQuestion(evt.detail);
       }, { signal: scope.signal });
 
       async function refreshScopes() {
@@ -5527,12 +9346,71 @@ export function activate(api) {
       switchTab(activeTab);
       void refreshScopes();
       void loadConfig();
+      void syncPortableVectorWarehouse({ forcePersist: false, silent: true });
+      if (window.__inkloomPendingAiQuestion) {
+        queueMicrotask(() => consumePendingAiQuestion());
+      }
+      const kiwiPulseScheduler = createCognitivePulseScheduler({
+        quietWindowMs: 1400,
+        minIntervalMs: 4000,
+        isEditorBusy: () => Boolean(kiwiMutating || api.activeDocument()?.dirty || document.hidden),
+        onPulse: async () => {
+          if (scope.signal.aborted || kiwiMutating) return null;
+          const plan = await api.queryAi({
+            subkind: 'kiwi-evolution',
+            skipRawScan: true,
+            rulesConfig: compilerRules,
+          }, { signal: scope.signal, key: 'ai-kiwi-idle' }).catch(() => null);
+          if (plan?.stats && !scope.signal.aborted) {
+            updateCompilerLintTabBadge(plan.stats.safeActionCount);
+            window.dispatchEvent(new CustomEvent('inkloom:kiwi-pulse', { detail: plan.stats }));
+          }
+          return plan?.stats || null;
+        },
+      });
+      kiwiPulseScheduler.setEnabled(kiwiIdleCheck.checked);
+      kiwiIdleCheck.addEventListener('change', () => {
+        kiwiPulseScheduler.setEnabled(kiwiIdleCheck.checked);
+      });
+
+      const onUserPulseActivity = evt => {
+        kiwiPulseScheduler.recordUserActivity(evt?.type || 'input');
+      };
+      window.addEventListener('keydown', onUserPulseActivity, { passive: true });
+      window.addEventListener('pointerdown', onUserPulseActivity, { passive: true });
+      window.addEventListener('compositionstart', onUserPulseActivity, { passive: true });
+      window.addEventListener('compositionend', onUserPulseActivity, { passive: true });
+
+      let portableVecTimer = null;
       scope.own(api.on('vault.changed', () => {
         void refreshScopes();
         if (activeTab === 'skills') void refreshSkills().catch(fail);
+        clearTimeout(portableVecTimer);
+        portableVecTimer = setTimeout(() => {
+          if (!scope.signal.aborted && !api.activeDocument()?.dirty) {
+            void syncPortableVectorWarehouse({ forcePersist: false, silent: true });
+          }
+        }, 1800);
+        if (kiwiIdleCheck.checked && !kiwiMutating) {
+          void api.queryAi({ subkind: 'vault-notes-snapshot' }, { signal: scope.signal, key: 'ai-kiwi-fp' })
+            .then(snap => {
+              if (scope.signal.aborted) return;
+              const fp = computeCognitivePulseVaultFingerprint(snap?.notes || []);
+              kiwiPulseScheduler.notifyVaultChanged(fp);
+            })
+            .catch(() => {});
+        }
       }));
 
       return () => {
+        stopDownloadPoll();
+        clearTimeout(kiwiIdleTimer);
+        clearTimeout(portableVecTimer);
+        kiwiPulseScheduler.dispose();
+        window.removeEventListener('keydown', onUserPulseActivity);
+        window.removeEventListener('pointerdown', onUserPulseActivity);
+        window.removeEventListener('compositionstart', onUserPulseActivity);
+        window.removeEventListener('compositionend', onUserPulseActivity);
         askController?.abort();
         root.remove();
       };

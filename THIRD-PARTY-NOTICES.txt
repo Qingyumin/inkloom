@@ -1,4 +1,4 @@
-Inkloom 墨图 (v3.1.0) — Third-Party Software Notices & Open-Source Acknowledgments
+Inkloom 墨图 (v4.1.1) — Third-Party Software Notices & Open-Source Acknowledgments
 ====================================================================================
 
 Inkloom 墨图 is licensed under the MIT License (see LICENSE).

@@ -1,7 +1,10 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.IO.Compression;
 using System.Linq;
+using System.Net.Sockets;
+using System.Security.Cryptography;
 using System.Text;
 using Inklet;
 using Inkloom;
@@ -260,6 +263,15 @@ public static class VaultStoreTests {
             VerifyRecoveryManager(root);
             VerifyStartupPreferences(root);
             VerifyPortableIdentity(root);
+            VerifyPortableVectorSqlite(root);
+            VerifyVaultAssetMediaRoundTrip(root);
+            VerifyMcpClientConfigRoundTrip(root);
+            VerifyReleaseDeltaUpgraderRoundTrip(root);
+            VerifyLoopbackClipperGatewayRoundTrip(root);
+            VerifyZeroKnowledgeCasStoreRoundTrip(root);
+            VerifyCompanionPwaBundleRoundTrip(root);
+            VerifyPublishGardenBundleRoundTrip(root);
+            VerifyTeamCanonBundleRoundTrip(root);
             VerifyAclDenial(root);
             VerifyCrashRecovery(root);
             if (arguments.Length > 0) VerifyCrossVolumeIdentity(root, arguments[0]);
@@ -270,6 +282,7 @@ public static class VaultStoreTests {
             integrityVault.DescribeVault(); DateTime stamp = File.GetLastWriteTimeUtc(integrityNote);
             File.WriteAllText(integrityNote, "# After!\n", new UTF8Encoding(false)); File.SetLastWriteTimeUtc(integrityNote, stamp);
             Require(integrityStore.Json.Serialize(integrityVault.DescribeVault()).Contains("After!"), "Same-size same-timestamp external edit was hidden by the scan cache");
+            Require(integrityStore.Json.Serialize(integrityVault.DescribeVault(false, true)).Contains("After!") && VaultStore.DefaultSourceByteLimit == 192L * 1024L * 1024L, "Trusted scan cache or 192MB sourceByteLimit failed");
             Console.WriteLine("INKLOOM_SCAN_PASS same-size-same-timestamp");
             Console.WriteLine("INKLOOM_NATIVE_STORAGE_PASS stale-write, boundary, BOM, CRLF, batch-conflict, rename, journal");
             return 0;
@@ -290,6 +303,492 @@ public static class VaultStoreTests {
         var malformed = first.ExportIdentity(); malformed.notes.Add(malformed.notes[0]); Require(!second.PreviewIdentity(firstStore.Json.Serialize(malformed)).canImport, "Duplicate portable identity was accepted");
         malformed = first.ExportIdentity(); malformed.notes[0].relativePath = "../outside.md"; Require(!second.PreviewIdentity(firstStore.Json.Serialize(malformed)).canImport, "Portable identity escaped vault boundary");
         Console.WriteLine("INKLOOM_MIGRATION_PASS copied-vault, cross-profile, hash-match, stale-preview, stable-id, stars, startup, duplicate, boundary");
+    }
+
+    static void VerifyPortableVectorSqlite(string root) {
+        var store = new FileStore(Path.Combine(root, "sqlite-vec-profile"));
+        var vault = new VaultStore(store);
+        string folder = Path.Combine(root, "sqlite-vec-vault");
+        Directory.CreateDirectory(folder);
+        File.WriteAllText(Path.Combine(folder, "Topic.md"), "# Topic\n\nPortable vector note.\n", new UTF8Encoding(false));
+        vault.SetVaultDirectory(folder);
+
+        // Reject invalid non-SQLite3 header
+        Reject(() => vault.WritePortableVectorSqlite(Convert.ToBase64String(new byte[128])));
+
+        // Build valid 4096-byte SQLite format 3 header payload
+        byte[] sqliteBytes = new byte[4096];
+        byte[] magic = Encoding.ASCII.GetBytes("SQLite format 3\0");
+        Array.Copy(magic, 0, sqliteBytes, 0, magic.Length);
+        sqliteBytes[16] = 0x10; sqliteBytes[17] = 0x00; // 4096 page size
+
+        vault.WritePortableVectorSqlite(Convert.ToBase64String(sqliteBytes));
+        Require(File.Exists(Path.Combine(folder, ".inkloom", "vector-index.sqlite")), "Portable SQLite vector file was not written");
+
+        // Ensure .inkloom directory is ignored during Vault folder/note enumeration
+        string stateJson = store.Json.Serialize(vault.DescribeVault(true));
+        Require(!stateJson.Contains(".inkloom"), ".inkloom hidden directory leaked into vault folder/note tree");
+
+        var readRes = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(vault.ReadPortableVectorSqlite()));
+        Require((bool)readRes["exists"] && Convert.FromBase64String((string)readRes["base64Data"]).SequenceEqual(sqliteBytes), "Portable SQLite vector round-trip altered bytes");
+        Console.WriteLine("INKLOOM_PORTABLE_SQLITE_PASS atomic-write, magic-guard, hidden-folder-ignored, roundtrip");
+    }
+
+    static void VerifyVaultAssetMediaRoundTrip(string root) {
+        var store = new FileStore(Path.Combine(root, "anki-media-profile"));
+        var vault = new VaultStore(store);
+        string folder = Path.Combine(root, "anki-media-vault");
+        Directory.CreateDirectory(folder);
+        vault.SetVaultDirectory(folder);
+
+        byte[] pngBytes = new byte[] { 137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82 };
+        byte[] wavBytes = Encoding.ASCII.GetBytes("RIFF\x24\x00\x00\x00WAVEfmt \x10\x00\x00\x00\x01\x00\x01\x00");
+        byte[] oggBytes = Encoding.ASCII.GetBytes("OggS\x00\x02\x00\x00\x00\x00\x00\x00\x00\x00");
+
+        var savedPng = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(
+            vault.SaveVaultAsset("assets/anki-media/diagram.png", Convert.ToBase64String(pngBytes))));
+        var savedWav = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(
+            vault.SaveVaultAsset("assets/anki-media/pronounce.wav", Convert.ToBase64String(wavBytes))));
+        var savedOgg = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(
+            vault.SaveVaultAsset("assets/anki-media/voice.ogg", Convert.ToBase64String(oggBytes))));
+
+        Require(((string)savedPng["sha256"]).Length == 64 && (string)savedWav["ext"] == ".wav" && (string)savedOgg["ext"] == ".ogg",
+            "SaveVaultAsset failed to return SHA-256 or audio extension");
+        Require(vault.ScanVaultAssets().Length == 3, "ScanVaultAssets did not index image + wav + ogg media files");
+
+        var readPng = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(vault.ReadVaultAsset("assets/anki-media/diagram.png")));
+        var readOgg = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(vault.ReadVaultAsset("assets/anki-media/voice.ogg")));
+        Require(Convert.FromBase64String((string)readPng["base64Data"]).SequenceEqual(pngBytes) && (string)readPng["mimeType"] == "image/png",
+            "ReadVaultAsset altered PNG bytes or MIME");
+        Require(Convert.FromBase64String((string)readOgg["base64Data"]).SequenceEqual(oggBytes) && (string)readOgg["mimeType"] == "audio/ogg",
+            "ReadVaultAsset altered OGG bytes or MIME");
+
+        Reject(() => vault.ReadVaultAsset("../outside.png"));
+        Reject(() => vault.ReadVaultAsset("assets/anki-media/../../outside.png"));
+        Reject(() => vault.ReadVaultAsset("assets/anki-media/evil.exe"));
+        Reject(() => vault.SaveVaultAsset("assets/anki-media/evil.js", Convert.ToBase64String(new byte[] { 1, 2 })));
+
+        var del = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(
+            vault.DeleteVaultAssets(new[] { "assets/anki-media/diagram.png", "assets/anki-media/pronounce.wav" })));
+        Require((int)del["deletedCount"] == 2 && vault.ScanVaultAssets().Length == 1, "DeleteVaultAssets atomic cleanup failed");
+        Console.WriteLine("INKLOOM_ANKI_MEDIA_NATIVE_PASS save, read-bytes, sha256, audio-exts, boundary, delete");
+    }
+
+    static void VerifyMcpClientConfigRoundTrip(string root) {
+        var store = new FileStore(Path.Combine(root, "mcp-client-profile"));
+        var vault = new VaultStore(store);
+        string folder = Path.Combine(root, "mcp-client-vault");
+        Directory.CreateDirectory(folder);
+        vault.SetVaultDirectory(folder);
+
+        // 1. Fresh creation + rollback removes created file cleanly
+        var initStatus = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(vault.ReadMcpClientConfigStatus("vscode", "vault")));
+        Require(!(bool)initStatus["exists"], "Initial MCP client config fabricated file");
+        string firstJson = "{\n  \"servers\": {\n    \"inkloom-vault\": { \"type\": \"stdio\", \"command\": \"node\", \"args\": [\"server.mjs\"] }\n  }\n}";
+        var writeNew = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(vault.WriteMergedMcpClientConfig("vscode", "vault", firstJson, "")));
+        Require((bool)writeNew["saved"] && !(bool)writeNew["existedBefore"], "Fresh MCP config write failed");
+        var rollNew = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(vault.RollbackMcpClientConfig("vscode", "vault")));
+        Require((bool)rollNew["rolledBack"] && (string)rollNew["mode"] == "deleted-created" && !File.Exists(Path.Combine(folder, ".vscode", "mcp.json")),
+            "Rollback of newly created MCP config did not remove created file");
+
+        // 2. Existing third-party config backup + stale sha256 guard + rollback restores exact bytes
+        string claudeDir = Path.Combine(store.DataDirectory, "mcp-clients", "Claude");
+        Directory.CreateDirectory(claudeDir);
+        string claudeFile = Path.Combine(claudeDir, "claude_desktop_config.json");
+        string origClaude = "{\n  \"mcpServers\": {\n    \"filesystem\": { \"command\": \"npx\", \"args\": [\"fs\"] }\n  }\n}\n";
+        File.WriteAllText(claudeFile, origClaude, new UTF8Encoding(false));
+        byte[] origBytes = File.ReadAllBytes(claudeFile);
+
+        var statusBefore = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(vault.ReadMcpClientConfigStatus("claude", "profile")));
+        string beforeSha = (string)statusBefore["sha256"];
+        Reject(() => vault.WriteMergedMcpClientConfig("claude", "profile", "not-json", beforeSha));
+        Reject(() => vault.WriteMergedMcpClientConfig("claude", "profile", firstJson, "0000000000000000000000000000000000000000000000000000000000000000"));
+
+        string mergedClaude = "{\n  \"mcpServers\": {\n    \"filesystem\": { \"command\": \"npx\", \"args\": [\"fs\"] },\n    \"inkloom-vault\": { \"command\": \"node\", \"args\": [\"mcp.mjs\"] }\n  }\n}";
+        var writeExisting = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(vault.WriteMergedMcpClientConfig("claude", "profile", mergedClaude, beforeSha)));
+        Require((bool)writeExisting["saved"] && (bool)writeExisting["existedBefore"] && File.ReadAllText(claudeFile).Contains("inkloom-vault"),
+            "Merged MCP config write did not persist");
+
+        var rollExisting = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(vault.RollbackMcpClientConfig("claude", "profile")));
+        Require((bool)rollExisting["rolledBack"] && (string)rollExisting["mode"] == "restored-backup" && File.ReadAllBytes(claudeFile).SequenceEqual(origBytes),
+            "Rollback of existing MCP config did not restore exact original bytes");
+
+        Reject(() => vault.ReadMcpClientConfigStatus("vscode", "../escape"));
+        Console.WriteLine("INKLOOM_MCP_CONFIG_NATIVE_PASS create-rollback, backup-restore, stale-sha-guard, invalid-json-reject, scope-boundary");
+    }
+
+    static string Sha256HexLower(byte[] bytes) {
+        using (var sha = SHA256.Create()) {
+            return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+        }
+    }
+
+    static string BuildTestManifestJson(FileStore store, string version, Tuple<string, byte[]>[] files) {
+        var sorted = files.OrderBy(f => f.Item1, StringComparer.Ordinal).ToArray();
+        var lines = new List<string> {
+            "schema=inkloom.release-manifest/v1",
+            "version=" + version,
+            "releaseName=Inkloom-" + version,
+            "fileCount=" + sorted.Length
+        };
+        var entries = new List<Dictionary<string, object>>();
+        foreach (var item in sorted) {
+            string sha = Sha256HexLower(item.Item2);
+            lines.Add(item.Item1 + "|" + item.Item2.Length + "|" + sha);
+            entries.Add(new Dictionary<string, object> {
+                { "path", item.Item1 },
+                { "bytes", item.Item2.Length },
+                { "sha256", sha }
+            });
+        }
+        string payloadSha = Sha256HexLower(Encoding.UTF8.GetBytes(String.Join("\n", lines)));
+        var manifest = new Dictionary<string, object> {
+            { "schema", "inkloom.release-manifest/v1" },
+            { "version", version },
+            { "releaseName", "Inkloom-" + version },
+            { "fileCount", sorted.Length },
+            { "payloadSha256", payloadSha },
+            { "files", entries.ToArray() }
+        };
+        return store.Json.Serialize(manifest);
+    }
+
+    static byte[] BuildZipArchiveBytes(Tuple<string, byte[]>[] entries) {
+        using (var ms = new MemoryStream()) {
+            using (var zip = new ZipArchive(ms, ZipArchiveMode.Create, true)) {
+                foreach (var entry in entries) {
+                    var ze = zip.CreateEntry(entry.Item1, CompressionLevel.Optimal);
+                    using (var s = ze.Open()) {
+                        s.Write(entry.Item2, 0, entry.Item2.Length);
+                    }
+                }
+            }
+            return ms.ToArray();
+        }
+    }
+
+    static void VerifyReleaseDeltaUpgraderRoundTrip(string root) {
+        var store = new FileStore(Path.Combine(root, "release-upgrade-profile"));
+        var vault = new VaultStore(store);
+        string vaultDir = Path.Combine(root, "release-upgrade-vault");
+        Directory.CreateDirectory(vaultDir);
+        string userNote = Path.Combine(vaultDir, "UserNote.md");
+        byte[] origNoteBytes = Encoding.UTF8.GetBytes("# My Private Vault Note\nDo not touch.\n");
+        File.WriteAllBytes(userNote, origNoteBytes);
+        vault.SetVaultDirectory(vaultDir);
+
+        // Prepare simulated local-llm/models/*.gguf warehouse
+        string localLlmRoot = Path.Combine(root, "release-local-llm");
+        string modelsDir = Path.Combine(localLlmRoot, "models");
+        Directory.CreateDirectory(modelsDir);
+        string ggufPath = Path.Combine(modelsDir, "qwen2.5-0.5b-instruct-q4_k_m.gguf");
+        byte[] origGgufBytes = Encoding.ASCII.GetBytes("GGUF\x00\x03-SIMULATED-LOCAL-WEIGHTS-DO-NOT-TOUCH");
+        File.WriteAllBytes(ggufPath, origGgufBytes);
+
+        // Prepare initial v5.7.0 install staging folder
+        string stageDir = Path.Combine(root, "release-stage-target");
+        Directory.CreateDirectory(stageDir);
+        byte[] exe570 = Encoding.ASCII.GetBytes("MZ-INKLOOM-5.7.0");
+        byte[] dllShared = Encoding.ASCII.GetBytes("WEBVIEW2-LOADER-UNCHANGED-BINARY-PAYLOAD");
+        byte[] obsoleteDoc = Encoding.UTF8.GetBytes("Old 5.7.0 file");
+        File.WriteAllBytes(Path.Combine(stageDir, "Inkloom.exe"), exe570);
+        File.WriteAllBytes(Path.Combine(stageDir, "WebView2Loader.dll"), dllShared);
+        File.WriteAllBytes(Path.Combine(stageDir, "OLD-NOTE.txt"), obsoleteDoc);
+        string manifest570 = BuildTestManifestJson(store, "5.7.0", new[] {
+            Tuple.Create("Inkloom.exe", exe570),
+            Tuple.Create("OLD-NOTE.txt", obsoleteDoc),
+            Tuple.Create("WebView2Loader.dll", dllShared)
+        });
+        File.WriteAllText(Path.Combine(stageDir, "release-manifest.json"), manifest570, new UTF8Encoding(false));
+
+        // 1. Inspect Authenticode on unsigned test binary + Windows signed system binary
+        var unsignedAuth = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(
+            VaultStore.InspectBinaryAuthenticodeStatus(Path.Combine(stageDir, "Inkloom.exe"))));
+        Require(!(bool)unsignedAuth["hasCertificate"] && (string)unsignedAuth["authenticodeStatus"] == "NotSigned",
+            "Unsigned test binary was misclassified as signed");
+        string kernel32 = Path.Combine(Environment.SystemDirectory, "kernel32.dll");
+        if (File.Exists(kernel32)) {
+            var sysAuth = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(
+                VaultStore.InspectBinaryAuthenticodeStatus(kernel32)));
+            Require((bool)sysAuth["exists"], "System binary probe failed");
+        }
+
+        // 2. Build compact v5.8.0 delta bundle (omitting unchanged WebView2Loader.dll)
+        byte[] exe580 = Encoding.ASCII.GetBytes("MZ-INKLOOM-5.8.0-UPGRADED");
+        byte[] guide580 = Encoding.UTF8.GetBytes("# Upgrade Guide 5.8.0\n");
+        string manifest580 = BuildTestManifestJson(store, "5.8.0", new[] {
+            Tuple.Create("Inkloom.exe", exe580),
+            Tuple.Create("WebView2Loader.dll", dllShared),
+            Tuple.Create("docs/UPGRADE.md", guide580)
+        });
+        byte[] deltaZip = BuildZipArchiveBytes(new[] {
+            Tuple.Create("release-manifest.json", Encoding.UTF8.GetBytes(manifest580)),
+            Tuple.Create("delta-meta.json", Encoding.UTF8.GetBytes("{\"schema\":\"inkloom.release-delta/v1\"}")),
+            Tuple.Create("payload/Inkloom.exe", exe580),
+            Tuple.Create("payload/docs/UPGRADE.md", guide580)
+        });
+
+        var applied = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(
+            vault.ApplyStagedOfflineDeltaZip(deltaZip, stageDir, localLlmRoot)));
+        Require((bool)applied["applied"] && (string)applied["bundleKind"] == "delta", "Delta zip apply did not report applied");
+        Require(Convert.ToInt32(applied["unchangedCount"]) == 1 &&
+                Convert.ToInt32(applied["updatedCount"]) == 1 &&
+                Convert.ToInt32(applied["addedCount"]) == 1 &&
+                Convert.ToInt32(applied["obsoleteRemovedCount"]) == 1,
+                "Delta file counts mismatch");
+        Require(File.ReadAllBytes(Path.Combine(stageDir, "Inkloom.exe")).SequenceEqual(exe580), "Updated Inkloom.exe bytes mismatch");
+        Require(File.ReadAllBytes(Path.Combine(stageDir, "WebView2Loader.dll")).SequenceEqual(dllShared), "Unchanged WebView2Loader.dll altered");
+        Require(File.Exists(Path.Combine(stageDir, "docs", "UPGRADE.md")), "Added docs/UPGRADE.md missing");
+        Require(!File.Exists(Path.Combine(stageDir, "OLD-NOTE.txt")), "Obsolete file was not cleaned");
+        Require(File.ReadAllBytes(ggufPath).SequenceEqual(origGgufBytes) && File.ReadAllBytes(userNote).SequenceEqual(origNoteBytes),
+            "GGUF weights or user vault note was modified during delta apply");
+
+        // 3. Reject malicious package attempting to overwrite models/*.gguf or tampered SHA-256
+        byte[] badPayload = Encoding.ASCII.GetBytes("TAMPERED");
+        byte[] tamperedZip = BuildZipArchiveBytes(new[] {
+            Tuple.Create("release-manifest.json", Encoding.UTF8.GetBytes(manifest580)),
+            Tuple.Create("delta-meta.json", Encoding.UTF8.GetBytes("{\"schema\":\"inkloom.release-delta/v1\"}")),
+            Tuple.Create("payload/Inkloom.exe", badPayload),
+            Tuple.Create("payload/docs/UPGRADE.md", guide580)
+        });
+        Reject(() => vault.ApplyStagedOfflineDeltaZip(tamperedZip, Path.Combine(root, "tampered-stage"), localLlmRoot));
+
+        // 4. Atomic rollback restores exact v5.7.0 bytes including obsolete file and removes v5.8.0 added file
+        var rolled = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(
+            vault.RollbackStagedOfflineDelta(stageDir, localLlmRoot)));
+        Require((bool)rolled["rolledBack"] && (bool)rolled["ggufIntact"], "Rollback failed");
+        Require(File.ReadAllBytes(Path.Combine(stageDir, "Inkloom.exe")).SequenceEqual(exe570), "Rollback did not restore v5.7.0 Inkloom.exe");
+        Require(File.ReadAllBytes(Path.Combine(stageDir, "OLD-NOTE.txt")).SequenceEqual(obsoleteDoc), "Rollback did not restore obsolete v5.7.0 file");
+        Require(!File.Exists(Path.Combine(stageDir, "docs", "UPGRADE.md")), "Rollback left newly added v5.8.0 file");
+        Require(File.ReadAllBytes(ggufPath).SequenceEqual(origGgufBytes), "GGUF weights altered during rollback");
+
+        Console.WriteLine("INKLOOM_RELEASE_DELTA_NATIVE_PASS authenticode-probe, delta-apply, tamper-reject, atomic-rollback, gguf-preserved");
+    }
+
+    static string SendRawLoopbackHttp(int port, string rawRequest) {
+        using (var client = new TcpClient("127.0.0.1", port))
+        using (var stream = client.GetStream()) {
+            byte[] reqBytes = Encoding.UTF8.GetBytes(rawRequest);
+            stream.Write(reqBytes, 0, reqBytes.Length);
+            stream.Flush();
+            using (var ms = new MemoryStream()) {
+                byte[] buf = new byte[4096];
+                int n;
+                while ((n = stream.Read(buf, 0, buf.Length)) > 0) {
+                    ms.Write(buf, 0, n);
+                }
+                return Encoding.UTF8.GetString(ms.ToArray());
+            }
+        }
+    }
+
+    static void VerifyLoopbackClipperGatewayRoundTrip(string root) {
+        var store = new FileStore(Path.Combine(root, "clipper-profile"));
+        var vault = new VaultStore(store);
+        string vaultDir = Path.Combine(root, "clipper-vault");
+        Directory.CreateDirectory(vaultDir);
+        vault.SetVaultDirectory(vaultDir);
+
+        // Verify DeleteRawFile boundary & clean removal
+        vault.ImportRawFile("arxiv-clip-test.md", "", "# Test Clip\n");
+        Require(File.Exists(Path.Combine(vaultDir, "raw", "arxiv-clip-test.md")), "ImportRawFile did not write raw/arxiv-clip-test.md");
+        Reject(() => vault.DeleteRawFile("../outside.md"));
+        Reject(() => vault.DeleteRawFile("notes/inside.md"));
+        var delRaw = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(vault.DeleteRawFile("raw/arxiv-clip-test.md")));
+        Require((bool)delRaw["deleted"] && !File.Exists(Path.Combine(vaultDir, "raw", "arxiv-clip-test.md")), "DeleteRawFile did not delete raw/arxiv-clip-test.md");
+
+        using (var gateway = new LoopbackClipperGateway(store)) {
+            var init = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(gateway.GetStatus()));
+            Require(!(bool)init["running"] && (string)init["bindAddress"] == "127.0.0.1", "Gateway must default to stopped 127.0.0.1");
+
+            var started = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(gateway.Start(0, false)));
+            Require((bool)started["running"], "Gateway failed to start on loopback dynamic port");
+            int port = Convert.ToInt32(started["port"]);
+            string token = Convert.ToString(started["token"]);
+            Require(port > 0 && token.StartsWith("ikl_clip_"), "Invalid bound port or token prefix");
+
+            // 1. Health check
+            string healthResp = SendRawLoopbackHttp(port,
+                "GET /api/v1/health HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nConnection: close\r\n\r\n");
+            Require(healthResp.StartsWith("HTTP/1.1 200") && healthResp.Contains("\"readAccess\":false"), "Health endpoint failed");
+
+            // 2. DNS rebinding Host spoofing -> 403
+            string hostSpoofResp = SendRawLoopbackHttp(port,
+                "POST /api/v1/clip HTTP/1.1\r\nHost: evil-rebind.invalid:" + port + "\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{}");
+            Require(hostSpoofResp.StartsWith("HTTP/1.1 403") && hostSpoofResp.Contains("INVALID_HOST_HEADER"), "DNS rebinding Host was not rejected with 403");
+
+            // 3. Unauthorized Bearer token -> 401
+            string badTokenBody = "{\"title\":\"Unauth\",\"html\":\"<p>No</p>\"}";
+            int badLen = Encoding.UTF8.GetByteCount(badTokenBody);
+            string unauthResp = SendRawLoopbackHttp(port,
+                "POST /api/v1/clip HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nAuthorization: Bearer ikl_clip_000000000000000000000000000000000000\r\nContent-Type: application/json\r\nContent-Length: " + badLen + "\r\nConnection: close\r\n\r\n" + badTokenBody);
+            Require(unauthResp.StartsWith("HTTP/1.1 401") && unauthResp.Contains("INVALID_TOKEN"), "Wrong Bearer token was not rejected with 401");
+
+            // 4. Vault read attempt -> 404 (zero read exposure)
+            string readProbeResp = SendRawLoopbackHttp(port,
+                "GET /api/v1/notes HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nAuthorization: Bearer " + token + "\r\nConnection: close\r\n\r\n");
+            Require(readProbeResp.StartsWith("HTTP/1.1 404"), "Vault read endpoint was not blocked with 404");
+
+            // 5. CORS preflight OPTIONS -> 204
+            string optionsResp = SendRawLoopbackHttp(port,
+                "OPTIONS /api/v1/clip HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nConnection: close\r\n\r\n");
+            Require(optionsResp.StartsWith("HTTP/1.1 204") && optionsResp.Contains("Access-Control-Allow-Private-Network: true"), "CORS preflight OPTIONS failed");
+
+            // 6. Valid authorized arXiv clip -> 200 + queued + drained cleanly
+            string clipBody = "{\"title\":\"arXiv 2604.01928\",\"url\":\"https://arxiv.org/abs/2604.01928\",\"html\":\"<article><h1>arXiv Test</h1><p>Body</p></article>\"}";
+            int clipLen = Encoding.UTF8.GetByteCount(clipBody);
+            string okResp = SendRawLoopbackHttp(port,
+                "POST /api/v1/clip HTTP/1.1\r\nHost: 127.0.0.1:" + port + "\r\nAuthorization: Bearer " + token + "\r\nContent-Type: application/json\r\nContent-Length: " + clipLen + "\r\nConnection: close\r\n\r\n" + clipBody);
+            Require(okResp.StartsWith("HTTP/1.1 200") && okResp.Contains("\"ok\":true"), "Authorized loopback clip POST failed: " + okResp);
+
+            var drained = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(gateway.DrainQueue()));
+            var items = ((System.Collections.IEnumerable)drained["items"]).Cast<Dictionary<string, object>>().ToArray();
+            Require(items.Length == 1 && (string)items[0]["url"] == "https://arxiv.org/abs/2604.01928", "Drained clip queue missed expected payload");
+
+            var stopped = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(gateway.Stop()));
+            Require(!(bool)stopped["running"], "Gateway failed to stop cleanly");
+        }
+
+        Console.WriteLine("INKLOOM_CLIPPER_GATEWAY_NATIVE_PASS loopback-127.0.0.1, host-guard, csrf-token-401, zero-read-404, cors-pna, queue-drain, raw-delete");
+    }
+
+    static void VerifyZeroKnowledgeCasStoreRoundTrip(string root) {
+        var store = new FileStore(Path.Combine(root, "zkcas-profile"));
+        var cas = new ZeroKnowledgeCasStore(store);
+
+        // 1. Plaintext leakage boundary must be rejected
+        string leakedJson = "{\"salt\":\"dGVzdA==\",\"encryptedManifest\":\"Y2lwaGVy\",\"notes\":[{\"source\":\"plain\"}]}";
+        Reject(() => cas.PushBundle(leakedJson, "chan1", "local-cas", ""));
+
+        // 2. Tampered chunk SHA-256 must be rejected
+        string tamperedChunkJson = "{\"salt\":\"dGVzdA==\",\"encryptedManifest\":\"Y2lwaGVy\",\"manifestSha256\":\"1111\",\"cdcChunks\":{\"cdc-aaa111\":{\"chunkId\":\"cdc-aaa111\",\"iv\":\"aXY=\",\"ct\":\"Y3Qx\",\"cipherSha256\":\"0000000000000000000000000000000000000000000000000000000000000000\"}}}";
+        Reject(() => cas.PushBundle(tamperedChunkJson, "chan1", "local-cas", ""));
+
+        // 3. Valid FastCDC chunked bundle push + incremental chunk deduplication on 2nd push
+        string ct1 = "Y2lwaGVydGV4dC1jaHVuay0x";
+        string ct2 = "Y2lwaGVydGV4dC1jaHVuay0y";
+        string sha1;
+        string sha2;
+        using (var sha = SHA256.Create()) {
+            sha1 = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(ct1))).Replace("-", "").ToLowerInvariant();
+            sha2 = BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(ct2))).Replace("-", "").ToLowerInvariant();
+        }
+
+        string validBundle1 = "{\"schema\":\"inkloom.sync-e2ee-cdc/v1\",\"salt\":\"dGVzdA==\",\"encryptedManifest\":\"bWFuaWZlc3Qtenc=\",\"manifestSha256\":\"aaaa1111\",\"cdcChunks\":{\"cdc-1001\":{\"chunkId\":\"cdc-1001\",\"iv\":\"aXYx\",\"ct\":\"" + ct1 + "\",\"cipherSha256\":\"" + sha1 + "\"}}}";
+        var push1 = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(cas.PushBundle(validBundle1, "vault-alpha", "webdav", "")));
+        Require((bool)push1["ok"] && Convert.ToInt32(push1["newlyWrittenChunks"]) == 1 && Convert.ToInt32(push1["deduplicatedChunks"]) == 0, "First CAS push did not write 1 new chunk");
+
+        string validBundle2 = "{\"schema\":\"inkloom.sync-e2ee-cdc/v1\",\"salt\":\"dGVzdA==\",\"encryptedManifest\":\"bWFuaWZlc3QtenctMg==\",\"manifestSha256\":\"bbbb2222\",\"cdcChunks\":{\"cdc-1001\":{\"chunkId\":\"cdc-1001\",\"iv\":\"aXYx\",\"ct\":\"" + ct1 + "\",\"cipherSha256\":\"" + sha1 + "\"},\"cdc-1002\":{\"chunkId\":\"cdc-1002\",\"iv\":\"aXYy\",\"ct\":\"" + ct2 + "\",\"cipherSha256\":\"" + sha2 + "\"}}}";
+        var push2 = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(cas.PushBundle(validBundle2, "vault-alpha", "s3-sigv4", "")));
+        Require((bool)push2["ok"] && Convert.ToInt32(push2["newlyWrittenChunks"]) == 1 && Convert.ToInt32(push2["deduplicatedChunks"]) == 1 && Convert.ToInt32(push2["totalStoredChunks"]) == 2, "Second CAS push did not deduplicate cdc-1001");
+
+        var pulled = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(cas.PullBundle("vault-alpha")));
+        Require((bool)pulled["ok"] && (bool)pulled["exists"] && Convert.ToInt32(pulled["storedChunkCount"]) == 2, "PullBundle failed to rehydrate 2 stored CDC chunks");
+
+        Console.WriteLine("INKLOOM_E2EE_CDC_CAS_NATIVE_PASS zero-plaintext-gate, sha256-tamper-reject, cdc-chunk-dedup, pull-rehydrate");
+    }
+
+    static void VerifyCompanionPwaBundleRoundTrip(string root) {
+        var store = new FileStore(Path.Combine(root, "companion-pwa-profile"));
+        var cas = new ZeroKnowledgeCasStore(store);
+
+        // 1. Missing core files or path traversal must be rejected
+        Reject(() => cas.ExportCompanionPwaBundle(new Dictionary<string, object> { { "index.html", "<html/>" } }));
+        Reject(() => cas.ExportCompanionPwaBundle(new Dictionary<string, object> {
+            { "index.html", "<html/>" },
+            { "manifest.webmanifest", "{}" },
+            { "sw.js", "//" },
+            { "../escape.js", "evil" }
+        }));
+
+        // 2. PRIV-001 confidential note leakage must be rejected
+        Reject(() => cas.ExportCompanionPwaBundle(new Dictionary<string, object> {
+            { "index.html", "<html>privacy: confidential</html>" },
+            { "manifest.webmanifest", "{}" },
+            { "sw.js", "//" }
+        }));
+
+        // 3. Valid offline-first Companion PWA bundle export & status check
+        var files = new Dictionary<string, object> {
+            { "index.html", "<!doctype html><html><body>Inkloom Companion PWA v6.4.0</body></html>" },
+            { "manifest.webmanifest", "{\"name\":\"Inkloom Companion PWA\",\"display\":\"standalone\"}" },
+            { "sw.js", "const CACHE_NAME = 'inkloom-companion-pwa-v6.4.0';" }
+        };
+        var exported = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(cas.ExportCompanionPwaBundle(files, new Dictionary<string, object> { { "commuteCardCount", 3 } })));
+        Require((bool)exported["ok"] && Convert.ToInt32(exported["writtenFiles"]) == 3, "ExportCompanionPwaBundle did not write 3 PWA files");
+
+        var status = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(cas.GetCompanionPwaStatus()));
+        Require((bool)status["ok"] && (bool)status["exists"], "GetCompanionPwaStatus did not report existing PWA bundle");
+
+        Console.WriteLine("INKLOOM_COMPANION_PWA_NATIVE_PASS bundle-export, priv001-confidential-gate, path-boundary, status-check");
+    }
+
+    static void VerifyPublishGardenBundleRoundTrip(string root) {
+        var store = new FileStore(Path.Combine(root, "publish-garden-profile"));
+        var cas = new ZeroKnowledgeCasStore(store);
+
+        // 1. Missing core files or path traversal must be rejected
+        Reject(() => cas.ExportPublishGardenBundle(new Dictionary<string, object> { { "index.html", "<html/>" } }));
+        Reject(() => cas.ExportPublishGardenBundle(new Dictionary<string, object> {
+            { "index.html", "<html/>" },
+            { "search-index.json", "{}" },
+            { "garden-manifest.json", "{}" },
+            { "../escape.html", "evil" }
+        }));
+
+        // 2. PRIV-001 confidential note leakage must be rejected
+        Reject(() => cas.ExportPublishGardenBundle(new Dictionary<string, object> {
+            { "index.html", "<html>privacy: confidential</html>" },
+            { "search-index.json", "{}" },
+            { "garden-manifest.json", "{}" }
+        }));
+
+        // 3. Valid multi-page static Digital Garden export, status & clean roundtrip
+        var files = new Dictionary<string, object> {
+            { ".nojekyll", "" },
+            { "index.html", "<!doctype html><html><body>Inkloom Digital Garden v6.5.0</body></html>" },
+            { "hover-cards.json", "{\"wiki--fsrs\":{\"title\":\"FSRS-5\"}}" },
+            { "search-index.json", "{\"schema\":\"inkloom.publish-garden-search/v1\",\"docCount\":1}" },
+            { "garden-manifest.json", "{\"schema\":\"inkloom.publish-garden-bundle/v1\",\"publishedPageCount\":1}" },
+            { "notes/wiki--fsrs.html", "<!doctype html><html><body><h1>FSRS-5</h1></body></html>" }
+        };
+        var exported = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(cas.ExportPublishGardenBundle(files, new Dictionary<string, object> { { "publishedPageCount", 1 } })));
+        Require((bool)exported["ok"] && Convert.ToInt32(exported["writtenFiles"]) == 6, "ExportPublishGardenBundle did not write 6 garden files");
+
+        var status = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(cas.GetPublishGardenStatus()));
+        Require((bool)status["ok"] && (bool)status["exists"], "GetPublishGardenStatus did not report existing garden bundle");
+
+        var cleaned = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(cas.CleanPublishGardenBundle()));
+        Require((bool)cleaned["ok"] && (bool)cleaned["cleaned"], "CleanPublishGardenBundle failed");
+
+        Console.WriteLine("INKLOOM_PUBLISH_GARDEN_NATIVE_PASS multi-page-export, priv001-confidential-gate, path-boundary, clean-roundtrip");
+    }
+
+    static void VerifyTeamCanonBundleRoundTrip(string root) {
+        var store = new FileStore(Path.Combine(root, "team-canon-profile"));
+        var cas = new ZeroKnowledgeCasStore(store);
+
+        // 1. Missing schema or non-readOnly must be rejected
+        Reject(() => cas.ExportTeamCanonBundle("{\"schema\":\"invalid\"}"));
+        Reject(() => cas.ExportTeamCanonBundle("{\"schema\":\"inkloom.team-canon/v1\",\"readOnly\":false}"));
+
+        // 2. PRIV-001 confidential note leakage must be rejected
+        Reject(() => cas.ExportTeamCanonBundle("{\"schema\":\"inkloom.team-canon/v1\",\"readOnly\":true,\"entries\":[{\"source\":\"privacy: confidential\"}]}"));
+
+        // 3. Valid signed read-only Team Canon export, status & unmount roundtrip
+        string validBundle = "{\"schema\":\"inkloom.team-canon/v1\",\"canonVaultId\":\"team-canon-main\",\"canonTitle\":\"墨图团队标准知识母库\",\"canonVersion\":\"6.6.0\",\"readOnly\":true,\"entryCount\":1,\"entries\":[{\"canonId\":\"arch-spec\",\"title\":\"架构规范\",\"version\":\"2.1.0\",\"source\":\"# 架构规范\"}]}";
+        var exported = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(
+            cas.ExportTeamCanonBundle(validBundle, new Dictionary<string, object> { { "entryCount", 1 } })));
+        Require((bool)exported["ok"] && (bool)exported["mounted"] && (bool)exported["readOnly"], "ExportTeamCanonBundle failed");
+        Require(((string)exported["bundleSha256"]).Length == 64, "ExportTeamCanonBundle missing 64-char SHA-256");
+
+        var status = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(cas.GetTeamCanonStatus()));
+        Require((bool)status["ok"] && (bool)status["mounted"] && (bool)status["readOnly"], "GetTeamCanonStatus did not report mounted read-only canon");
+
+        var unmounted = store.Json.Deserialize<Dictionary<string, object>>(store.Json.Serialize(cas.UnmountTeamCanonBundle()));
+        Require((bool)unmounted["ok"] && (bool)unmounted["unmounted"], "UnmountTeamCanonBundle failed");
+
+        Console.WriteLine("INKLOOM_TEAM_CANON_NATIVE_PASS signed-bundle-export, priv001-confidential-gate, readonly-enforced, unmount-roundtrip");
     }
 
     static void VerifyAclDenial(string root) {

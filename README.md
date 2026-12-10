@@ -2,14 +2,14 @@
 
 <div align="center">
   <img src="assets/inkloom-transparent.png" width="88" height="88" alt="Inkloom 墨图标志">
-  <h2>Inkloom 墨图 · v3.1.0</h2>
+  <h2>Inkloom 墨图 · v6.6.0</h2>
   <p><strong>“一念落笔，万象成图”</strong></p>
   <p>
     一款<strong>免费、MIT 开源、本地优先（Local-First）</strong>的个人知识与深度创作桌面工作台。<br>
-    以纯文本 Markdown 文件夹为唯一数据真源，融合<strong>双栏书卷写作、全维双链星图、空间手绘白板、多维属性数据库、PDF/EPUB 原件框选研读、Karpathy <code>raw/ → wiki/</code> 知识编译、SM-2 / Anki 记忆闪卡、周期手记日历与 EPUB 3.0 / DOCX / PDF 多格式出版</strong>，无需注册账号，解压即用。
+    以纯文本 Markdown 文件夹为唯一数据真源，融合<strong>团队签名只读知识母库与个人库联邦挂载引擎（<code>TEAM-CANON</code>：在「智识 → 文件夹增量同步 → 🔐 零知识E2EE与跨平台 ▾」菜单内零表面膨胀收纳 Ed25519 数字签名只读知识母库签发、挂载与联邦检索，支持 <code>[[@canon/词条#章节|别名]]</code> 跨库只读双链引用与 <code>KIWI-510</code> 规范版本过期/数值偏离实时巡检，100% 物理隔离个人私密笔记与团队母库）、静态数字花园多页站点编译器与双链微图谱发布引擎（<code>PUBLISH-GARDEN</code>：在「智识 → 文件夹增量同步 → 🔐 零知识E2EE与跨平台 ▾」菜单内零表面膨胀收纳多页静态知识站点编译，基于复合 SHA-256 指纹实现未改动页面 O(1) 增量缓存复用，一键产出带 <code>.nojekyll</code>、<code>index.html</code>、<code>notes/*.html</code>、<code>hover-cards.json</code> 双链悬停预览卡、每页 1 跳局部双链微星图 SVG、<code>search-index.json</code> 客户端零外网倒排秒搜及可选 <code>PBKDF2 + AES-256-GCM</code> 访问口令门禁的静态站点，100% 物理剥离 <code>private/confidential</code> 私密笔记并脱敏指向私密笔记的断裂双链）、端到端零知识加密与 FastCDC 内容定义分块多端增量同步引擎（<code>SYNC-E2EE</code>：通过 <code>PBKDF2-HMAC-SHA256</code> 派生隔离的 <code>AES-256-GCM</code> 密文密钥与 <code>HMAC-SHA256</code> <code>cdc-*</code> 盲化块标识并绑定块级 AAD 防调包，基于 SplitMix32 Gear 滚动哈希实现子文件级增量分块去重——修改长文局部段落仅重传受影响的 1~2 个分块，原生适配自托管 WebDAV、S3/MinIO <code>AWS Signature V4</code> 与 <code>Inkloom Relay</code> 协议栈，并配备 <code>diff3MergeLines</code> 祖先感知三方行级无冲突合并与一键无损回退）、受控 <code>127.0.0.1</code> 网页/论文净室剪藏网关与 PDF 双向坐标定位（<code>INGEST-CLIPPER</code>：内置零提权、严格仅绑定环回地址且配备 Bearer 口令与 DNS Rebinding 防护的本地剪藏网关，一键接收浏览器选中网页或 arXiv 论文净化落盘至 <code>raw/</code> 并自动联动 KIWI 生成文献摘要卡且支持一键无损撤回；打通 <code>[[raw/*.pdf#page=N&amp;bbox=x,y,w,h]]</code> 从笔记正向瞬跳阅读器高亮框选、以及从 PDF 画布/反向坐标面板一键跳回笔记精确 <code>#L行号</code> 的双向坐标闭环）、原位双向可写同步块与空间白板 Canvas DAG 拓扑编译器（<code>LIVE-BLOCK &amp; CANVAS-DAG</code>：在书卷视图对任意 <code>![[笔记#^block-id]]</code> 或 <code>![[笔记#章节]]</code> 点击「✎ 原位同步」即可就地编辑并通过 FNV-1a 乐观锁、循环引用守卫与 <code>PRIV-001</code> 隔离无损原子回写源笔记且支持一键撤销；在空间白板以「DAG 编译成稿 ▾」极简菜单收纳基于空间坐标优先 Kahn 拓扑排序与确定性 DFS 破环的长稿/幻灯片编译器，一键产出带 <code>#L行号</code> 溯源的 <code>wiki/canvas/</code> 推演长稿与幻灯片大纲）、本地小模型 GBNF 语法约束解码与空闲认知晨报（<code>KIWI-GBNF</code>：为本机 <code>llama-server</code> 注入六大 GBNF 结构化语法契约，使 135M~1.5B 免费离线小模型 100% 零幻觉输出合法 JSON/YAML 断链百科、原子闪卡与因果推理桥，配备避让打字与中文 IME 的空闲认知脉冲调度器，并在知识编译器与工作台支持生成带精确 <code>#L行号</code> 出处、严格遵循 <code>PRIV-001</code> 机密物理隔离且支持一键无损撤销的每日认知晨报 <code>wiki/briefs/YYYY-MM-DD-morning-brief.md</code>）、声明式关系计算引擎、跨双链 Rollup 聚合与沙箱公式列（<code>CORE-BASES</code>：零 <code>eval</code> 递归下降 AST 沙箱公式求值器、跨 <code>backlinks/outlinks/both</code> 八类双链聚合且严格隔离 <code>PRIV-001</code> 机密笔记，在多维视图以「计算与汇总 ▾」极简菜单收纳并在书卷正文支持 <code>```inkloom-query</code> 动态交互表格/卡片与乐观锁 YAML 单元格无损回写）、版本证书验签引导与保留本地 GGUF 模型仓的应用内离线差分升级器（<code>RELEASE-001</code>：内置确定性 SHA-256 / RSA-SHA256 / Ed25519 签名清单核验、Windows Authenticode 诚实信任分级与 SmartScreen 排障指引，支持离线 <code>.inkloom-delta.zip</code> / <code>.zip</code> 增量暂存升级与 <code>.inkloom-upgrade-backup</code> 一键原子回滚，100% 物理保护本地已下载 <code>models/*.gguf</code> 权重、DPAPI 密钥与全部知识库零触碰）、MCP 桌面客户端一键配置诊断与 OneNote 环境探针联调工作台（<code>AI-007 / ONENOTE</code>：支持 VS Code Copilot、Claude Desktop、Cursor、Windsurf 与 DeepSeek Harness 五端配置生成、保留第三方服务的无损 JSON 合并与 <code>.inkloom-bak</code> 一键原子回滚、真实 Node Stdio 子进程回环与 <code>PRIV-001</code> 六维协议自检，以及 Windows 本机 OneNote COM 注册表/进程只读环境探针）、真实中文输入法（IME 组合态）防冲突与屏幕阅读器 WAI-ARIA 1.2 无障碍深度矩阵（<code>UX-003 / QA-002</code>：在双栏写作、<code>[[双链]]</code> 补全、<code>/</code> 斜杠菜单、<code>Ctrl+K</code> 快速跳转与智识问答中配备 <code>compositionstart/end</code> + <code>48ms</code> 尾随键防抢焦护栏，全站语义地标、<code>combobox / tree / tablist</code> 方向键纯键盘游走与弹窗焦点确定性归还）、Anki <code>.apkg</code> 内嵌本地图片与音频媒体字节双向无损同步（<code>ANKI-MEDIA</code>：闪卡正反面直接渲染高清内嵌配图与原生交互音频播放器；导出标准 SQLite3 <code>.apkg</code> 自动打包引用的图片与音频附件并执行 SHA-256 去重与 <code>PRIV-001</code> 私密隔离；导入 <code>.apkg</code> 自动解包媒体至 <code>assets/anki-media/</code> 并重写相对路径零断链，且配备一键含媒体原子回滚）、万篇知识星图 WebGL 硬件加速批量渲染引擎与无损 2D 降级（<code>GRAPH-001</code>：GPU SDF 节点/抗锯齿边点批次绘制、Liang-Barsky 视锥裁剪、均匀空间网格 O(1) 拾取、重整化群星团水泡与 Hodge 能级分层加速及上下文丢失零黑屏自愈）、随库便携 SQLite 3 二进制向量仓与受控多步 ReAct 跨跳检索（<code>KIWI-530 / ALGO-014</code>：向量索引直接编码为随 Vault 复制迁移的 <code>.inkloom/vector-index.sqlite</code> 标准 SQLite 3 B-Tree 二进制仓，跨设备基于 <code>relative_path + content_sha256</code> 零重算即刻复用；笔记问答内置上限 3 步只读循环 <code>search_vault → expand_bilinks/read_section → verify_facts</code>，自动穿透中间概念页、对账事实口径并渲染可折叠推理轨迹抽屉）、清透书卷渐进聚焦双栏写作（含双栏原位实时事实与双链冲突护栏 <code>KIWI-510</code>：写作停顿期实时比对全库公开数值/极性断言、<code>wiki/arbitrations/</code> 已裁决口径与近似双链并渲染波浪下划线与一键对齐浮窗；CM6 源码栏可选双链/任务/高亮/块锚点轻量预览、双模无损往返、单行属性摘要抽屉与侧边栏 6 项精密阻尼微交互 <code>UX-500</code>：高对比莹白/珠光白 GPU <code>translate3d</code> 滑动激活胶囊 / <code>180ms</code> 阻尼收起展开与星图重绘门禁 / <code>0fr→1fr</code> 平滑手风琴展开 / 收起态边缘悬停快览抽屉与笔记视图快跳浮层 / <code>1.5px</code> 锐利调宽导轨线与双击恢复默认宽度 / 活动栏与星标书签原位指针拖拽排序及 FLIP 平滑让位）、Skill 方法卡与问答反哺自进化闭环（<code>KIWI-520</code>：个人修订轨迹脱敏蒸馏风格卡、方法卡 <code>skill_enabled</code> 主动挂载实时约束问答与原位副驾驶、高价值循证回答反哺 <code>wiki/qa/</code> 专页及过期方法卡保留手写批注无损重算）、KIWI 自写·自检·跨篇冲突受控回写闭环·因果推理桥·知识内化引擎（断链概念自动建卡 / 失效百科保留手写批注无损重算 / 防幻觉孤岛双链织网 / 量纲归一化跨笔记数值·极性·过期断言冲突自检与裁决备忘 <code>wiki/arbitrations/</code> + 三策略逐行受控 Diff 回写源笔记与 <code>verification: resolved</code> 闭环归档 / 跨孤岛 2-Hop 隐含因果推理桥自动自写 <code>wiki/bridges/</code> / 公开百科概念闪卡自动提炼入库 / <code>wiki/evolution-ledger.md</code> 可追溯总账与多文件原子回滚）、零外网 2-Hop 双向双链阻尼激活扩散与滑窗紧密度重排循证检索（自动召回多跳支撑段落并标注 <code>1-Hop / 2-Hop 经由《中介笔记》</code>）、零依赖 FSRS-5 幂律遗忘曲线及本地零外网个性化 19 维权重拟合器（基于 <code>wiki/fsrs-review-log.md</code> 匿名复习流水与经验贝叶斯对数损失优化，支持 SM-2 / SQLite3 Anki 双向互通）、多档位免费中文 GGUF 本地小模型端到端 SSE 流式增量推理中枢（SmolLM2-135M / Qwen2.5-0.5B / Qwen2.5-1.5B 断点续传、首字耗时 TTFT 实时遥测与中途随时停止）、正文 Dataview DQL 原位动态渲染、非模态右侧伴随检索与文献引文坞、空间手绘白板、多列并排多维属性数据库、守护与体检中心（YAML 规范器 / 附件瘦身管家 / 内嵌巡检 / 全库替换 / 便携归档）、外部 MCP Stdio 受控安全沙箱服务端、OneNote 多层级导出包离线高保真迁入（含 OMML 公式转 LaTeX / 合并表格展平 / SHA-256 附件去重与真字节门禁）、PDF/EPUB 原件框选研读、Zotero CSL-JSON 题录互通、离线网页剪藏净化、周期手记日历与复杂语法四格式往返认证出版（EPUB 3.0 / 微站与离线 HTML / DOCX / PDF）</strong>，无需注册账号，解压即用。
   </p>
   <p>
-    <a href="https://github.com/Qingyumin/inkloom/releases/tag/v3.1.0"><img src="https://img.shields.io/badge/Release-v3.1.0%20Windows%20x64-0f766e.svg" alt="Release v3.1.0"></a>
+    <a href="https://github.com/Qingyumin/inkloom/releases/tag/v6.6.0"><img src="https://img.shields.io/badge/Release-v6.6.0%20Windows%20x64-0f766e.svg" alt="Release v6.6.0"></a>
     <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-059669.svg" alt="MIT License"></a>
     <img src="https://img.shields.io/badge/Platform-Windows%2010%2F11%20x64-2563eb.svg" alt="Windows 10/11 x64">
     <a href="docs/USER-MANUAL.md"><img src="https://img.shields.io/badge/Manual-%E5%85%A8%E7%95%8C%E9%9D%A2%E6%93%8D%E4%BD%9C%E6%89%8B%E5%86%8C%20(F1)-d97706.svg" alt="全界面操作手册"></a>
@@ -81,7 +81,7 @@
 ### 2. 多级目录树、全维双链与全库受控重构
 - **深层多级目录管理**：支持 8 层以上嵌套文件夹、**选中目录一键递归展开至最底层 / 一键全部收起**、鼠标拖拽移动文件或整个目录（悬停自动展开折叠目录并自动批量重写全库路径双链）、四维排序（名称正逆序 / 最近日期 / 星标优先）及删除前反向引用影响预览。
 - **全维双链与动态块内嵌巡检**：支持 `[[目标笔记#章节|显示别名]]` 自动补全、悬停毛玻璃预览卡、`^block-id` 段落块引用与 `![[笔记#章节]]` / `![[笔记#^block-id]]` 动态只读内嵌；内置**跨笔记块/章节内嵌健康巡检台**，自动识别源章节改名或块锚点升级并提供一键批量对齐修复。
-- **全库受控正则查找替换与 YAML 属性改名**：支持纯文本、大小写敏感、正则表达式分组（`$1`）与子目录限定范围扫描，默认跳过代码块并自动保护 `[[双链]]` 目标路径；先展示逐行红绿 Diff 预览，执行后保留内存安全回退点支持**一键整批无损撤销**，同时支持全库 YAML Frontmatter 属性键名批量重命名。
+- **全库受控正则查找替换、YAML 属性模式规范器与本地附件管家**：支持跨文件正则分组替换（默认隔离代码块并保护 `[[双链]]` 目标路径）；内置**全库 YAML 属性模式规范器**，自动推断属性类型分布，统一 `YYYY-MM-DD` 日期、规范化 `tags/aliases` 数组、对齐 `status` 枚举并清理空白冗余键（保留 YAML 注释与 BOM/CRLF 且支持**一键整批无损撤销**）；内置**本地图片与附件管家**，精准识别孤立未引用附件、失效路径，并支持将笔记内嵌大体积 Base64 图片一键无损转存至本地 `assets/` 目录。
 
 ### 3. 万象知识星图与空间手绘白板（JSON Canvas 1.0 互通）
 - **局部与全局知识图谱**：右侧关联栏实时渲染 1~2 跳局部星图；全屏万象星图在独立 Web Worker 中运行力导向/环形/目录分组/Hodge 纵向能级分层（`L1 基石 → L2 晶体 → L3 综合`）与重整化群星团水泡布局。
@@ -98,8 +98,8 @@
 - **日 / 周 / 月 / 季周期性手记模板中心**：在工作台 `📅 周期手记 ▾` 菜单、活动栏「今日手记」悬停菜单与 `Ctrl+K` 中一键打开或创建今日手记（`YYYY-MM-DD`）、ISO 周报（`YYYY-Www`）、月度复盘（`YYYY-MM`）与季度规划（`YYYY-Qn`），创建时自动汇总本周期活跃笔记 `[[双链]]`、已完成/待推进任务与待温习闪卡数。
 - **写作字数冲刺里程碑与 RFC 5545 `.ics` 日程互通**：实时追踪今日产出字数、每日/全库目标达成率与连续创作天数（Streak），一键生成近 7 日写作热力报告；三态任务（`- [ ] / - [/] / - [x]`）支持 `@due`、`@time`、`@priority` 与 RRule 重复规则，并支持与系统日历 / Outlook / Apple Calendar **双向导入导出标准 `.ics` 日历文件**。
 
-### 6. 学术文献研读、PDF/EPUB 原件框选批注与多格式长稿出版
-- **学术文献库与国标引文快切**：支持粘贴或导入 `.bib`（BibTeX）/ `.ris` 文献自动生成 `sources/` 资料卡（严格遵循不编造铁律，缺失年份或作者绝不虚构）；支持在 **双链引文 / 国标 `GB/T 7714-2015` / `APA 7th` / `BibTeX`** 四种引文格式间一键切换。
+### 6. 学术文献研读、Zotero CSL-JSON 互通、PDF/EPUB 框选批注与多格式长稿出版
+- **学术文献库、Zotero CSL-JSON 双向互通与 `[@citekey]` 引文键巡检**：支持粘贴或导入 `.bib`（BibTeX）/ `.ris` / **Zotero `CSL-JSON (.json)`** 题录按 `cite_key / DOI / 同名同年` 自动去重生成 `sources/` 资料卡（严格遵循不编造铁律，缺失年份、作者或 DOI 绝不虚构），亦支持一键将全库资料逆向导出为标准 `.csl.json` 或 `.bib`；内置**全库文内 `[@citekey]` 引文键巡检台**（自动隔离代码块与任务标签，定位缺失题录断链、重复引文键、未引用题录及 `[1][2]` 紧邻括号隐患，并支持一键补齐确定性 `cite_key`）；支持在 **双链引文 / 国标 `GB/T 7714-2015` / `APA 7th` / `BibTeX`** 四种引文格式间一键切换。
 - **PDF 原生版面双页阅读与画布框选批注**：支持单页/双页并排阅读 `raw/` 下的 PDF 与 EPUB 原件；按住鼠标在 PDF 页面上拖拽框选即可提取区域文本、生成离线矢量区域快照缩略图，并将归一化坐标 `source_bbox` 与 64 位 SHA-256 指纹写入 `excerpts/` 摘录卡；支持右侧分屏边看 PDF 边写笔记一键插入引文，原件更新导致哈希漂移时自动弹出琥珀色核对同步提醒。
 - **多级目录长稿总控台与五格式净化导出**：支持将任意多级文件夹递归汇编为带分卷进度与章节字数表的长稿总控台（Folder Manuscript Binder），提供跨章节「人物·概念·时间线」追踪矩阵与设定冲突核查；支持一键净化双链语法导出 **纯净 HTML、A4 PDF、可编辑 Word (`.docx`)、标准 EPUB 3.0 电子书 (`.epub`) 以及带交互搜索与大纲的单文件离线知识微站**。
 
@@ -114,12 +114,12 @@
 
 ### 9. SM-2 间隔重复记忆闪卡与 Anki（`.apkg` / TSV）双向同步
 - **原位制卡与科学温习**：支持从任意笔记中的 `Q: ... / A: ...` 或 `概念 :: 定义` 语法自动提取闪卡（亦可一键扫描加粗定义对预览勾选生成闪卡），基于 SuperMemo SM-2 算法将 `@sr(due=...,interval=...,ease=...,reps=...)` 复习元数据直接写回原笔记行尾；提供 14 天到期负荷预测柱状图、按目录/`#标签`/🔥难点错题本筛选，以及右侧关联栏底部的今日 3 张到期微闪卡折叠抽屉。
-- **Anki 生态无缝往返**：在 `牌组与制卡 ▾` 菜单中支持一键导出标准 **Anki TSV** 与离线 **`.apkg` 牌组包**，并支持导入外部 `.apkg`（含原生 SQLite `collection.anki21` 字段解析）或 `.tsv` 牌组，自动去重并 100% 保留加粗、行内代码、`[[双链]]` 与 SM-2 复习进度参数。
+- **Anki 生态无缝往返（标准 SQLite3 `collection.anki2`）**：在 `牌组与制卡 ▾` 菜单中支持一键导出标准 **Anki TSV** 与内含真实 **SQLite3 `collection.anki2` B-Tree 数据库（`col / notes / cards / revlog / graves` 五表与 SHA-1 校验和）的 `.apkg` 牌组包**，并支持通过精确 B-Tree 与 Overflow 页解析导入外部 `.apkg`（`collection.anki21` / `collection.anki2`）或 `.tsv` 牌组，自动去重并无损往返加粗、行内代码、`[[双链]]` 与 SM-2 复习进度参数。
 
 ### 10. 书籍朗读、跨原生多屏协同、多源迁入与全库便携归档
 - **Markdown 书籍朗读与中文防拆词管线**：支持整篇、从光标处或划词即读，具备当前朗读段落高亮跟随、上下段跳转、`0.75x ~ 2.0x` 倍速、按章或定时停止；经过中文注音剥离与短词引号防断词预处理，支持本机离线 `System.Speech` 语音、16 款在线自然音色（含中英混读模型）及自建 OpenAI `/v1/audio/speech` 兼容语音接口。
 - **跨原生窗口多屏协同（Tear-Off Multi-Window）**：将顶部笔记水泡页签向下拖出顶栏（或通过 `⋯` 菜单 / 目录右键菜单），即可将笔记、万象知识星图、Excalidraw 白板或 PDF/EPUB 阅读器拆分为独立的 Windows WebView2 原生副窗口；主副窗口共享单实例 `VaultStore` 写入锁与跨窗实时同步总线，并自动保护未保存本地草稿免遭覆盖。
-- **多源无损迁入、零知识 E2EE 同步与 `.inkloom-vault.zip` 便携归档**：支持 **Notion 导出**（剥离 32 位 UUID 后缀 + 顶部属性转 YAML）、**Logseq 大纲**（`key:: value` 提取 + `TODO/DOING/DONE` 转换）、**Obsidian 配色与语法净化**及 **OneNote XML 迁入**（含 `<one:InkDrawing>` 手写墨迹离线 SVG 矢量还原）；支持本地双目录 SHA-256 增量合并、零知识 E2EE 加密同步仓，以及带 **FIPS 180-4 64 位 SHA-256 签名清单的 `.inkloom-vault.zip` 全库便携归档与防篡改无损还原**。
+- **离线网页剪藏净化、多源无损迁入、零知识 E2EE 同步与 `.inkloom-vault.zip` 便携归档**：内置**网页剪藏与剪贴板富文本无损净化器**（自动剥离脚本、导航与广告横幅，将系统剪贴板富文本或本地 `.html` 网页精准还原为带溯源 YAML、表格与代码块的纯净 Markdown）；支持 **Notion 导出**（剥离 32 位 UUID 后缀 + 顶部属性转 YAML）、**Logseq 大纲**（`key:: value` 提取 + `TODO/DOING/DONE` 转换）、**Obsidian 配色与语法净化**及 **OneNote 多层级导出包高保真迁入**（支持 `.zip` 多分区包、嵌套分区组、L1~L3 子页面、OMML/MathML 数学公式转 LaTeX、`colspan/rowspan` 合并表格对齐展平、`<one:InkDrawing>` 手写墨迹离线 SVG 矢量还原、多格式附件 SHA-256 去重落盘与真字节完整性阻断门禁）；支持本地双目录 SHA-256 增量合并、零知识 E2EE 加密同步仓，以及带 **FIPS 180-4 64 位 SHA-256 签名清单的 `.inkloom-vault.zip` 全库便携归档与防篡改无损还原**。
 
 ---
 
@@ -147,7 +147,7 @@
 
 ### 1. 直接下载 Windows 便携版（免安装、无需配置开发环境）
 
-1. 前往 **[GitHub Releases 发布页](https://github.com/Qingyumin/inkloom/releases/tag/v3.1.0)** 下载 **`Inkloom-3.1.0-Windows-x64.zip`**（约 `35.7 MB`，已内置全部离线前端引擎、数学公式、图表与 8 套白板开源字体）。
+1. 前往 **[GitHub Releases 发布页](https://github.com/Qingyumin/inkloom/releases/tag/v4.5.0)** 下载 **`Inkloom-4.5.0-Windows-x64.zip`**（约 `35.8 MB`，已内置全部离线前端引擎、数学公式、图表与 8 套白板开源字体）。
 2. 将压缩包**完整解压**到本地文件夹（请保留目录内的 `Inkloom.exe`、`Inkloom.resources`、`WebView2` 组件与 `licenses/`，不要只将 `Inkloom.exe` 单独移出目录运行）。
 3. 双击 **`Inkloom.exe`** 即可启动。首次运行会在 `%LOCALAPPDATA%\Inkloom\StarterVault` 自动创建包含 **`Inkloom使用方法/`** 互动实操教程的示例知识库；你也可以随时通过顶栏「文件 → 打开知识库」打开本地任意 Markdown 文件夹。
 
@@ -163,7 +163,7 @@
 下载后可在 PowerShell 中对照 Release 页附带的 `SHA256SUMS.txt` 核验压缩包哈希一致性：
 
 ```powershell
-Get-FileHash .\Inkloom-3.1.0-Windows-x64.zip -Algorithm SHA256
+Get-FileHash .\Inkloom-4.5.0-Windows-x64.zip -Algorithm SHA256
 ```
 
 ### 3. 核心快捷键与内置手册速查
@@ -189,7 +189,7 @@ Get-FileHash .\Inkloom-3.1.0-Windows-x64.zip -Algorithm SHA256
 3. **存储规模与原子保护**：桌面端文件保存采用版本比对与临时文件原子替换机制，批量重命名与全库替换均保留恢复日志或回退快照；首次全库扫描默认上限为 `20,000` 篇笔记、单篇 Markdown 上限 `24 MiB`、目录深度 `64` 层。任何软件恢复机制均不能替代独立多副本备份，处理重要正式库前建议先用内置 `.inkloom-vault.zip` 归档备份。
 4. **生态兼容与实验特性边界**：
    - **Obsidian / Notion / Logseq 互通**：支持标准 Markdown 双链、JSON Canvas `.canvas` 1.0、声明式 Dataview DQL（`TABLE / LIST / TASK`，不执行任意 `dataviewjs` 代码）与 Obsidian 主题安全颜色变量映射，**不是**第三方闭源二进制插件的直接运行兼容层。
-   - **OneNote 迁入与外部 MCP**：支持标准导出的 OneNote XML（含 `<one:InkDrawing>` 手写墨迹 SVG 还原）三步核对迁入，缺少原始附件字节时会主动阻断以防假迁入；本机实时桌面 OneNote COM 直连与跨第三方 MCP 客户端权限边界受具体本机办公环境影响，建议先在测试副本上验证。
+   - **OneNote 迁入与外部 MCP**：支持标准导出的 OneNote `.zip` 多分区包、XML、MHT/HTML（含嵌套分区组、子页面、OMML/MathML 公式转 LaTeX、`colspan/rowspan` 合并表格展平、`<one:InkDrawing>` 手写墨迹 SVG 还原及 SHA-256 附件去重）三步核对迁入，对缺失原始附件字节、损坏 XML 节点或超 16 MiB 媒体主动阻断以防假迁入；本机实时桌面 OneNote COM 直连与跨第三方 MCP 客户端权限边界受具体本机办公环境影响，建议先在测试副本上验证。
    - **图表与算法指标**：首页活动热力图如实统计笔记有效记录日期（不伪造编辑次数），知识图谱中心度与能级指标用于辅助结构梳理，不冒充对个人认知质量的绝对评判。
 
 ---
@@ -236,7 +236,7 @@ inkloom/
 │   ├── index.html           # 前端应用入口模板
 │   └── package.json         # 锁定版本的前端构建与运行依赖清单 (MIT)
 ├── assets/                  # 多尺寸 Windows 应用图标 (.ico) 与高分辨率透明品牌标志
-├── core/                    # 26 个零 DOM 耦合核心算法与领域模块 + 28 套 Node TAP 单元测试 (164 项用例)
+├── core/                    # 30 个零 DOM 耦合核心算法与领域模块 + 39 套 Node TAP 单元测试 (172 项用例)
 ├── docs/
 │   ├── images/              # README 实录动态 GIF 与实机界面截图
 │   ├── USER-MANUAL.md       # 全界面从上到下、从左到右图文操作手册
@@ -266,19 +266,19 @@ git clone https://github.com/Qingyumin/inkloom.git
 cd inkloom
 npm --prefix app ci
 
-# 2. 校验共享底座哈希锁并运行 164 项核心算法单元测试
+# 2. 校验共享底座哈希锁并运行 172 项核心算法单元测试
 node tools/shared-source.mjs
 node --test --test-reporter=tap core/*.test.mjs
 
 # 3. 运行 19 项 C# 原生存储、事务回滚与故障注入测试
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\test-native.ps1 -ProjectRoot $PWD.Path
 
-# 4. 构建前端离线资源包并编译 Windows x64 原生客户端 (输出至 release/Inkloom-3.1.0/)
-powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1 -ProjectRoot $PWD.Path -ReleaseName Inkloom-3.1.0
+# 4. 构建前端离线资源包并编译 Windows x64 原生客户端 (输出至 release/Inkloom-3.7.0/)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\build.ps1 -ProjectRoot $PWD.Path -ReleaseName Inkloom-3.7.0
 
 # 5. 运行浏览器与隔离 Windows WebView2 EXE 端到端回归测试 (含 UX / 创作 / 规划 / 工作台 / 外观 / 核心 / 朗读)
 node tools/verify-phase2.mjs --ux
-node tools/verify-phase2.mjs --ux --exe release/Inkloom-3.1.0/Inkloom.exe
+node tools/verify-phase2.mjs --ux --exe release/Inkloom-3.7.0/Inkloom.exe
 node tools/verify-phase2.mjs --creation
 node tools/verify-phase2.mjs --phase3
 

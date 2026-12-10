@@ -57,19 +57,42 @@ export function getNotePrivacyState(noteOrSource) {
     : String(noteOrSource?.source || '');
   const clean = source.startsWith('\uFEFF') ? source.slice(1) : source;
   const fm = parseFrontMatter(clean);
-  const meta = (typeof noteOrSource === 'object' && noteOrSource?.metadata) ? { ...fm.metadata, ...noteOrSource.metadata } : fm.metadata;
+  const entryMap = Object.fromEntries((fm.entries || []).map(e => [e.key, e.value]));
+  const meta = (typeof noteOrSource === 'object' && noteOrSource?.metadata)
+    ? { ...entryMap, ...fm.metadata, ...noteOrSource.metadata }
+    : { ...entryMap, ...fm.metadata };
   const rawPrivacy = String(meta?.privacy || '').trim().toLowerCase();
+  const rawAiAccess = String(meta?.aiAccess || meta?.ai_access || '').trim().toLowerCase();
   const isEncrypted = Boolean(
     meta?.encrypted === true ||
     meta?.encrypted === 'true' ||
+    meta?.inkloomEncrypted === true ||
+    meta?.inkloomEncrypted === 'true' ||
     meta?.cipher_alg === CIPHER_HEADER_MARKER ||
     clean.includes(`cipher_alg: ${CIPHER_HEADER_MARKER}`) ||
     /```inkloom-aes256gcm\s*\n/.test(clean),
   );
   let level = 'public';
-  if (isEncrypted || rawPrivacy === 'confidential' || rawPrivacy === 'secret' || rawPrivacy === '机密') {
+  if (
+    isEncrypted ||
+    rawPrivacy === 'confidential' ||
+    rawPrivacy === 'locked' ||
+    rawPrivacy === 'private' ||
+    rawPrivacy === 'secret' ||
+    rawPrivacy === '机密' ||
+    rawAiAccess === 'private' ||
+    rawAiAccess === 'none' ||
+    rawAiAccess === 'deny' ||
+    rawAiAccess === 'confidential'
+  ) {
     level = 'confidential';
-  } else if (rawPrivacy === 'local-only' || rawPrivacy === 'internal' || rawPrivacy === '内控') {
+  } else if (
+    rawPrivacy === 'local-only' ||
+    rawPrivacy === 'internal' ||
+    rawPrivacy === '内控' ||
+    rawAiAccess === 'local-only' ||
+    rawAiAccess === 'local'
+  ) {
     level = 'local-only';
   }
   const def = PRIVACY_LEVELS.find(item => item.id === level) || PRIVACY_LEVELS[0];
@@ -268,11 +291,33 @@ function cleanPlainSnippet(rawText = '') {
     .trim();
 }
 
-function parseDaysSince(dateStr = '', todayStr = localDate()) {
-  const d1 = new Date(String(dateStr || '').slice(0, 10));
-  const d2 = new Date(String(todayStr || '').slice(0, 10));
-  if (Number.isNaN(d1.getTime()) || Number.isNaN(d2.getTime())) return 30;
-  return Math.max(0, Math.round((d2.getTime() - d1.getTime()) / 86400000));
+function parseStrictIsoDateUtc(rawDateStr = '') {
+  const norm = String(rawDateStr || '').trim().replace(/\//g, '-').slice(0, 10);
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(norm)) return null;
+  const dt = new Date(norm + 'T00:00:00Z');
+  if (!Number.isFinite(dt.getTime()) || dt.toISOString().slice(0, 10) !== norm) return null;
+  return dt;
+}
+
+function parseExactDormantDays(note = {}, todayStr = localDate()) {
+  let rawCandidate = note.metadata?.date || note.metadata?.created || note.date || '';
+  if (!rawCandidate && typeof note.source === 'string' && note.source.trimStart().startsWith('---')) {
+    const fm = parseFrontMatter(note.source.replace(/^\uFEFF/, ''));
+    rawCandidate = fm.metadata?.date || fm.metadata?.created || '';
+  }
+  const noteDate = parseStrictIsoDateUtc(rawCandidate);
+  if (!noteDate) return null;
+  const todayDate = parseStrictIsoDateUtc(todayStr) || parseStrictIsoDateUtc(localDate());
+  if (!todayDate) return null;
+  return Math.max(0, Math.round((todayDate.getTime() - noteDate.getTime()) / 86400000));
+}
+
+function normalizeLookupTargetKey(value = '') {
+  return String(value || '')
+    .trim()
+    .replace(/\\/g, '/')
+    .replace(/\.(md|markdown)$/i, '')
+    .toLocaleLowerCase();
 }
 
 export function computeThermodynamicAwakening(notes = [], {
@@ -285,102 +330,251 @@ export function computeThermodynamicAwakening(notes = [], {
   cosineThreshold = 0.20,
   betaEntropy = 0.85,
   dormantPivotDays = 14,
+  maxCandidates = 160,
+  topPeerEdges = 32,
   today = localDate(),
   limit = 4,
 } = {}) {
   const validNotes = (notes || []).filter(n => n && !n.ghost && n.exists !== false && canAiAccessNote(n));
   const N = validNotes.length;
-  if (N <= 1) return { awakened: [], sources: [], totalEvaluated: N };
+  if (N <= 1) return { awakened: [], sources: [], totalEvaluated: N, candidateCount: N };
 
-  const idToIndex = new Map(validNotes.map((n, idx) => [n.id, idx]));
-  const activeIdx = idToIndex.get(activeNoteId) ?? 0;
-
-  // Determine multi-channel heat sources S_hot:
-  // Channel 0: Active Editor Note (q_1 = 1.0)
-  // Channel 1: Secondary / Reference Note or Strongest Linked Neighbor (q_2 = 0.65)
-  // Channel 2: Recent Context / Folder Anchor (q_3 = 0.45)
-  const hotSources = [{ index: activeIdx, weight: 1.0, label: '当前主笔记' }];
-  for (const secId of secondarySourceIds) {
-    const idx = idToIndex.get(secId);
-    if (idx !== undefined && !hotSources.some(s => s.index === idx)) {
-      hotSources.push({ index: idx, weight: 0.65, label: '伴随参考窗' });
-      if (hotSources.length >= 3) break;
+  const idToIndex = new Map();
+  const lookupByKey = new Map();
+  for (let idx = 0; idx < N; idx++) {
+    const n = validNotes[idx];
+    idToIndex.set(n.id, idx);
+    for (const candidateKey of [
+      n.title,
+      n.cleanTitle,
+      n.stem,
+      n.name?.replace(/\.(md|markdown)$/i, ''),
+      n.relativePath?.replace(/\.(md|markdown)$/i, ''),
+      stripNumericPrefix(n.title || n.name || ''),
+    ]) {
+      const k = normalizeLookupTargetKey(candidateKey);
+      if (k && !lookupByKey.has(k)) lookupByKey.set(k, idx);
     }
   }
 
-  const embeddings = validNotes.map((n, idx) => {
-    const src = idx === activeIdx && draftSource ? draftSource : (n.source || '');
-    return computeEmbedding(`${n.title || ''} ${(n.tags || []).join(' ')} ${src.slice(0, 1600)}`);
-  });
+  const activeIdx = idToIndex.get(activeNoteId) ?? 0;
 
-  // Build explicit undirected link adjacency A_ij and link degree
-  const linkAdj = Array.from({ length: N }, () => new Set());
+  // Determine multi-channel heat sources S_hot:
+  const hotSourcesGlobal = [{ globalIdx: activeIdx, weight: 1.0, label: '当前主笔记' }];
+  for (const secId of secondarySourceIds) {
+    const idx = idToIndex.get(secId);
+    if (idx !== undefined && !hotSourcesGlobal.some(s => s.globalIdx === idx)) {
+      hotSourcesGlobal.push({ globalIdx: idx, weight: 0.65, label: '伴随参考窗' });
+      if (hotSourcesGlobal.length >= 3) break;
+    }
+  }
+
+  // O(N + E) global undirected link adjacency using pre-parsed wikiLinks when available
+  const fullLinkAdj = Array.from({ length: N }, () => new Set());
   for (let i = 0; i < N; i++) {
-    const src = i === activeIdx && draftSource ? draftSource : (validNotes[i].source || '');
-    for (const link of extractWikiLinks(src, validNotes[i].bodyFrom || 0)) {
-      const target = validNotes.find(cand =>
-        cand.title === link.target ||
-        cand.cleanTitle === link.target ||
-        cand.stem === link.target ||
-        cand.relativePath?.replace(/\.(md|markdown)$/i, '') === link.target,
-      );
-      if (target) {
-        const j = idToIndex.get(target.id);
-        if (j !== undefined && j !== i) {
-          linkAdj[i].add(j);
-          linkAdj[j].add(i);
-        }
+    const note = validNotes[i];
+    const links = i === activeIdx && draftSource
+      ? extractWikiLinks(draftSource, 0)
+      : Array.isArray(note.wikiLinks)
+        ? note.wikiLinks
+        : extractWikiLinks(note.source || '', note.bodyFrom || 0);
+    for (const link of links) {
+      if (!link?.target) continue;
+      const targetKey = normalizeLookupTargetKey(link.target);
+      const j = lookupByKey.get(targetKey) ?? lookupByKey.get(normalizeLookupTargetKey(stripNumericPrefix(link.target)));
+      if (j !== undefined && j !== i) {
+        fullLinkAdj[i].add(j);
+        fullLinkAdj[j].add(i);
       }
     }
   }
 
+  // REMED-370: O(N * k) Candidate Subgraph Pre-Screening via 2-Hop Link Neighborhood + Inverted Token Overlap
+  const cap = Math.max(16, Number(maxCandidates) || 160);
+  let candidateGlobalIndices;
+  if (N <= cap) {
+    candidateGlobalIndices = Array.from({ length: N }, (_, i) => i);
+  } else {
+    const selected = new Set(hotSourcesGlobal.map(s => s.globalIdx));
+    // 1-hop link neighbors of active sources
+    for (const s of hotSourcesGlobal) {
+      for (const nb of fullLinkAdj[s.globalIdx]) {
+        selected.add(nb);
+        if (selected.size >= cap) break;
+      }
+    }
+    // 2-hop link bridge neighbors (capped to 45% of candidate budget so semantic raw/ notes get slots)
+    const twoHopCap = Math.min(cap, selected.size + Math.floor(cap * 0.45));
+    if (selected.size < twoHopCap) {
+      for (const nb of [...selected]) {
+        for (const nb2 of fullLinkAdj[nb]) {
+          selected.add(nb2);
+          if (selected.size >= twoHopCap) break;
+        }
+        if (selected.size >= twoHopCap) break;
+      }
+    }
+
+    if (selected.size < cap) {
+      const seedTokenWeights = new Map();
+      for (const s of hotSourcesGlobal) {
+        const sn = validNotes[s.globalIdx];
+        const seedText = s.globalIdx === activeIdx && draftSource
+          ? `${sn.title || ''} ${(sn.tags || []).join(' ')} ${draftSource.slice(0, 1600)}`
+          : `${sn.title || ''} ${(sn.tags || []).join(' ')} ${(sn.source || '').slice(0, 1600)}`;
+        for (const tok of tokenizeText(seedText)) {
+          const w = tok.length >= 2 ? 1.5 : 0.45;
+          if (!seedTokenWeights.has(tok)) seedTokenWeights.set(tok, w * s.weight);
+        }
+      }
+
+      const scoredRest = [];
+      for (let i = 0; i < N; i++) {
+        if (selected.has(i)) continue;
+        const n = validNotes[i];
+        const preview = `${n.title || ''} ${(n.tags || []).join(' ')} ${n.excerpt || (n.source || '').slice(0, 480)}`;
+        const seen = new Set();
+        let lexScore = 0;
+        for (const tok of tokenizeText(preview)) {
+          if (seen.has(tok)) continue;
+          seen.add(tok);
+          const sw = seedTokenWeights.get(tok);
+          if (sw) lexScore += sw;
+        }
+        scoredRest.push({ idx: i, lexScore });
+      }
+      scoredRest.sort((a, b) => b.lexScore - a.lexScore || a.idx - b.idx);
+      const needed = cap - selected.size;
+      for (let k = 0; k < Math.min(needed, scoredRest.length); k++) {
+        selected.add(scoredRest[k].idx);
+      }
+    }
+    candidateGlobalIndices = [...selected];
+  }
+
+  const M = candidateGlobalIndices.length;
+  const globalToLocal = new Map(candidateGlobalIndices.map((gIdx, lIdx) => [gIdx, lIdx]));
+  const activeLocalIdx = globalToLocal.get(activeIdx) ?? 0;
+
+  const hotSources = hotSourcesGlobal.map(s => ({
+    index: globalToLocal.get(s.globalIdx) ?? 0,
+    globalIdx: s.globalIdx,
+    weight: s.weight,
+    label: s.label,
+  }));
+
+  const candidateTexts = candidateGlobalIndices.map(gIdx => {
+    const n = validNotes[gIdx];
+    const src = gIdx === activeIdx && draftSource ? draftSource : (n.source || '');
+    return `${n.title || ''} ${(n.tags || []).join(' ')} ${src.slice(0, 1600)}`;
+  });
+  const embeddings = candidateTexts.map(txt => computeEmbedding(txt));
+
   // Auto-populate a second heat channel from the strongest semantic/link companion if only 1 channel was passed
-  if (hotSources.length === 1 && N > 2) {
+  if (hotSources.length === 1 && M > 2) {
     let bestCompanion = -1;
     let bestSim = -1;
-    for (let j = 0; j < N; j++) {
-      if (j === activeIdx) continue;
-      const sim = cosineSimilarity(embeddings[activeIdx], embeddings[j]) + (linkAdj[activeIdx].has(j) ? 0.35 : 0);
+    for (let j = 0; j < M; j++) {
+      if (j === activeLocalIdx) continue;
+      const gJ = candidateGlobalIndices[j];
+      const sim = cosineSimilarity(embeddings[activeLocalIdx], embeddings[j]) + (fullLinkAdj[activeIdx].has(gJ) ? 0.35 : 0);
       if (sim > bestSim) {
         bestSim = sim;
         bestCompanion = j;
       }
     }
     if (bestCompanion >= 0) {
-      hotSources.push({ index: bestCompanion, weight: 0.60, label: '一跳共鸣源' });
+      hotSources.push({
+        index: bestCompanion,
+        globalIdx: candidateGlobalIndices[bestCompanion],
+        weight: 0.60,
+        label: '一跳共鸣源',
+      });
     }
   }
 
-  // Step 1: Dual-Field Thermal Conductivity Tensor W_ij
-  const neighbors = Array.from({ length: N }, () => []);
-  const degree = new Float64Array(N);
-  for (let i = 0; i < N; i++) {
-    for (let j = i + 1; j < N; j++) {
-      const aij = linkAdj[i].has(j) ? 1.0 : 0.0;
-      const cos = cosineSimilarity(embeddings[i], embeddings[j]);
-      const sem = Math.max(0, cos - cosineThreshold);
-      const wij = alpha * aij + (1 - alpha) * sem;
-      if (wij > 1e-4) {
-        neighbors[i].push({ j, w: wij });
-        neighbors[j].push({ j: i, w: wij });
-        degree[i] += wij;
-        degree[j] += wij;
+  // Step 1: Sparse Dual-Field Thermal Conductivity Tensor W_ij in O(M * k_peer)
+  const neighbors = Array.from({ length: M }, () => []);
+  const degree = new Float64Array(M);
+  const peerCap = Math.max(8, Number(topPeerEdges) || 32);
+
+  if (M <= 180) {
+    for (let i = 0; i < M; i++) {
+      const gI = candidateGlobalIndices[i];
+      for (let j = i + 1; j < M; j++) {
+        const gJ = candidateGlobalIndices[j];
+        const aij = fullLinkAdj[gI].has(gJ) ? 1.0 : 0.0;
+        const cos = cosineSimilarity(embeddings[i], embeddings[j]);
+        const sem = Math.max(0, cos - cosineThreshold);
+        const wij = alpha * aij + (1 - alpha) * sem;
+        if (wij > 1e-4) {
+          neighbors[i].push({ j, w: wij });
+          neighbors[j].push({ j: i, w: wij });
+          degree[i] += wij;
+          degree[j] += wij;
+        }
+      }
+    }
+  } else {
+    // Inverted token postings within M candidates to guarantee strict O(M * peerCap) even if maxCandidates > 180
+    const postings = new Map();
+    const candMultiTokens = candidateTexts.map((txt, lIdx) => {
+      const uniq = [...new Set(tokenizeText(txt).filter(t => t.length >= 2))].slice(0, 48);
+      for (const tok of uniq) {
+        if (!postings.has(tok)) postings.set(tok, []);
+        if (postings.get(tok).length < 64) postings.get(tok).push(lIdx);
+      }
+      return uniq;
+    });
+    const addedEdge = new Set();
+    for (let i = 0; i < M; i++) {
+      const gI = candidateGlobalIndices[i];
+      const peerScores = new Map();
+      for (const gNb of fullLinkAdj[gI]) {
+        const lNb = globalToLocal.get(gNb);
+        if (lNb !== undefined && lNb !== i) peerScores.set(lNb, 100);
+      }
+      for (const tok of candMultiTokens[i]) {
+        for (const lPeer of postings.get(tok) || []) {
+          if (lPeer !== i) peerScores.set(lPeer, (peerScores.get(lPeer) || 0) + 1);
+        }
+      }
+      const topPeers = [...peerScores.entries()]
+        .sort((a, b) => b[1] - a[1])
+        .slice(0, peerCap)
+        .map(e => e[0]);
+      for (const j of topPeers) {
+        const edgeKey = i < j ? `${i}:${j}` : `${j}:${i}`;
+        if (addedEdge.has(edgeKey)) continue;
+        addedEdge.add(edgeKey);
+        const gJ = candidateGlobalIndices[j];
+        const aij = fullLinkAdj[gI].has(gJ) ? 1.0 : 0.0;
+        const cos = cosineSimilarity(embeddings[i], embeddings[j]);
+        const sem = Math.max(0, cos - cosineThreshold);
+        const wij = alpha * aij + (1 - alpha) * sem;
+        if (wij > 1e-4) {
+          neighbors[i].push({ j, w: wij });
+          neighbors[j].push({ j: i, w: wij });
+          degree[i] += wij;
+          degree[j] += wij;
+        }
       }
     }
   }
-  const invSqrtD = new Float64Array(N);
-  for (let i = 0; i < N; i++) invSqrtD[i] = degree[i] > 1e-9 ? 1 / Math.sqrt(degree[i]) : 0;
+
+  const invSqrtD = new Float64Array(M);
+  for (let i = 0; i < M; i++) invSqrtD[i] = degree[i] > 1e-9 ? 1 / Math.sqrt(degree[i]) : 0;
 
   // Step 2: Multi-Channel Heat Kernel Propagation U^(K)
   const S = hotSources.length;
-  let U = Array.from({ length: N }, () => new Float64Array(S));
+  let U = Array.from({ length: M }, () => new Float64Array(S));
   for (let r = 0; r < S; r++) {
     U[hotSources[r].index][r] = hotSources[r].weight;
   }
   const eta = tau / Math.max(1, steps);
   for (let step = 0; step < steps; step++) {
-    const nextU = Array.from({ length: N }, () => new Float64Array(S));
-    for (let i = 0; i < N; i++) {
+    const nextU = Array.from({ length: M }, () => new Float64Array(S));
+    for (let i = 0; i < M; i++) {
       for (let r = 0; r < S; r++) {
         let diffused = 0;
         for (const edge of neighbors[i]) {
@@ -392,11 +586,12 @@ export function computeThermodynamicAwakening(notes = [], {
     U = nextU;
   }
 
-  // Step 3 & 4: ACT-R Inverse Cooling Gate, Path Entropy & Hub Heat Capacity
+  // Step 3 & 4: ACT-R Inverse Cooling Gate (Honest Recorded Dates, Zero hashDays Fabrication), Path Entropy & Hub Capacity
   const results = [];
-  for (let i = 0; i < N; i++) {
-    if (i === activeIdx) continue;
-    const note = validNotes[i];
+  for (let i = 0; i < M; i++) {
+    if (i === activeLocalIdx) continue;
+    const gIdx = candidateGlobalIndices[i];
+    const note = validNotes[gIdx];
     let uTotal = 0;
     for (let r = 0; r < S; r++) uTotal += U[i][r];
     if (uTotal <= 1e-5) continue;
@@ -412,20 +607,26 @@ export function computeThermodynamicAwakening(notes = [], {
       });
     }
 
-    const rawDate = note.metadata?.date || note.date || '';
-    // Stable pseudo-historical dormant days when sample vault shares same today date
-    const hashDays = 16 + ((i * 19 + (note.title || '').length * 7) % 120);
-    const parsedDays = rawDate && rawDate !== today ? parseDaysSince(rawDate, today) : hashDays;
-    const dormantDays = Math.max(3, parsedDays);
+    const dormantDays = parseExactDormantDays(note, today);
+    const dateRecorded = dormantDays !== null;
+    const dormantLabel = !dateRecorded
+      ? '未标日期'
+      : dormantDays === 0
+        ? '今日记录'
+        : `潜伏 ${dormantDays}天`;
 
     const charLen = String(note.source || '').length;
-    const xiGate = (1 / (1 + Math.exp(-0.25 * (dormantDays - dormantPivotDays)))) * Math.tanh(charLen / 120);
-    const linkDeg = linkAdj[i].size;
+    const temporalSigmoid = dateRecorded
+      ? 1 / (1 + Math.exp(-0.25 * (dormantDays - dormantPivotDays)))
+      : 0.5; // Neutral uninformative prior when note has no recorded date
+    const xiGate = temporalSigmoid * Math.tanh(charLen / 120);
+    const linkDeg = fullLinkAdj[gIdx].size;
     const cHub = 1 / Math.pow(1 + Math.log(1 + linkDeg), 0.65);
     const folderLower = String(note.folder || '').toLowerCase();
     const dumpPenalty = (folderLower === 'digests' || folderLower === 'excerpts' || folderLower === 'whiteboards') ? 0.45 : 1.0;
 
     const score = uTotal * xiGate * (1 + betaEntropy * hPath) * cHub * dumpPenalty;
+    const roundedScore = Math.round(score * 1000) / 1000 || (score > 0 ? Number(score.toFixed(4)) : 0);
     const chunks = chunkNoteParagraphs(note);
     const bestChunk = chunks[0] || { heading: '核心段落', text: String(note.source || '').slice(0, 140), lineFrom: 1 };
     const cleanTitle = cleanDisplayNoteTitle(note);
@@ -438,12 +639,14 @@ export function computeThermodynamicAwakening(notes = [], {
       citation: `[[${cleanTitle}]]`,
       heading: (bestChunk.heading || '核心段落').replace(/^[📅💡🔥✨\s]+/, '').trim() || '核心段落',
       snippet: cleanPlainSnippet(bestChunk.text).slice(0, 110),
-      awakeningScore: Math.round(score * 1000) / 1000,
+      awakeningScore: roundedScore,
       totalHeat: Math.round(uTotal * 1000) / 1000,
       coolingGate: Math.round(xiGate * 1000) / 1000,
       pathEntropy: Math.round(hPath * 1000) / 1000,
       hubFactor: Math.round(cHub * 1000) / 1000,
       dormantDays,
+      dateRecorded,
+      dormantLabel,
       channelBreakdown,
     });
   }
@@ -451,30 +654,238 @@ export function computeThermodynamicAwakening(notes = [], {
   results.sort((a, b) => b.awakeningScore - a.awakeningScore || a.cleanTitle.localeCompare(b.cleanTitle, 'zh-CN'));
   return {
     awakened: results.slice(0, Math.max(1, limit)),
-    sources: hotSources.map(s => ({ noteId: validNotes[s.index]?.id, title: validNotes[s.index]?.title, weight: s.weight, label: s.label })),
+    sources: hotSources.map(s => ({
+      noteId: validNotes[s.globalIdx]?.id,
+      title: validNotes[s.globalIdx]?.title,
+      weight: s.weight,
+      label: s.label,
+    })),
     totalEvaluated: N,
+    candidateCount: M,
   };
 }
 
 /* ============================================================================
  * 3. ALGO-002: Landau Percolation Phase Transition Φ(C) & Hooke Tension E_tension
+ *    (REMED-350: Clause-scoped negation window, double-negation & antonymic axes)
  * ========================================================================== */
 
-const POSITIVE_MODALS = ['必须', '应当', '支持', '可行', '开启', '允许', '采用', '有效', '准确', '动态', '离线', '自动'];
-const NEGATIVE_MODALS = ['严禁', '禁止', '不得', '不可行', '关闭', '拒绝', '放弃', '失效', '不准', '静态', '在线', '手动'];
+const NEGATED_DOUBLE_NEG_RE = /(?:并非|绝非|不是|未必)(?:不可或缺|必不可少)/g;
+const AFFIRMATIVE_DOUBLE_NEG_RE = /(?:不可或缺|必不可少|不得不|不能不|不可不|并非不可行?|并非不能|并非不[可妥当佳良准]|未尝不|无不|莫不|不容置疑|毫不含糊)/g;
 
-function computeSentencePolarity(text = '') {
-  let pos = 0;
-  let neg = 0;
-  for (const w of POSITIVE_MODALS) if (text.includes(w)) pos++;
-  for (const w of NEGATIVE_MODALS) if (text.includes(w)) neg++;
-  if (pos === 0 && neg === 0) return 0;
-  return (pos - neg) / Math.max(1, pos + neg);
+const POSITIVE_PREDICATES = [
+  '必须', '应当', '应该', '支持', '可行', '推荐', '允许', '采用', '采纳',
+  '有效', '可靠', '准确', '开启', '启用', '保留', '坚持', '优于', '适合', '鼓励',
+];
+const NEGATIVE_PREDICATES = [
+  '不可行', '不准确', '不准', '严禁', '禁止', '不得', '切勿', '失效', '关闭',
+  '禁用', '拒绝', '放弃', '弃用', '淘汰', '废除', '失真', '违背', '杜绝',
+];
+const CLAUSE_NEGATOR_RE = /(?:严禁|禁止|不得|切勿|绝不|不可|不能|不应|不宜|无需|不必|不用|无法|未能|并非|不是|不要|拒绝|摒弃|废除|淘汰|避免|防止|杜绝|不再|未|不)$/;
+const NEUTRAL_BU_PREFIX_RE = /^(?:不同|不断|不论|不管|不仅|不但|不只|不光|不久|不妨|不难|不懈|不菲|不凡|不二|未来|未知|未免|无比|无论|无疑|非常|非凡)/;
+
+const STANCE_AXES = [
+  {
+    id: 'dynamics',
+    label: '动态自适应 vs 静态固定常数',
+    pos: ['动态计算', '动态调整', '动态公式', '动态', '实时', '自适应', '流式增量'],
+    neg: ['静态常数', '静态固定值', '静态经验', '固定常数', '静态', '手工冻结', '固定不变'],
+  },
+  {
+    id: 'connectivity',
+    label: '在线云端协同 vs 纯本地离线',
+    pos: ['云端同步', '云端实时', '在线调用', '远程API', '在线', '云端', '联网'],
+    neg: ['纯本地', '零外网', '离线优先', '本地离线', '断网可用', '离线'],
+  },
+  {
+    id: 'mutability',
+    label: '自动原位改写 vs 静态只读保护',
+    pos: ['自动改写', '原位覆写', '直接修改手稿', '自动重写原文'],
+    neg: ['静态只读', '只读保护', '不可变', '严禁篡改', '只读证据'],
+  },
+  {
+    id: 'centralization',
+    label: '中心化管控 vs 去中心化自治',
+    pos: ['集中式', '中心化', '单一主库', '强中心管控'],
+    neg: ['去中心化', '分布式自治', '无中心', '本地自治'],
+  },
+  {
+    id: 'activation',
+    label: '强制启用 vs 彻底禁用',
+    pos: ['强制启用', '默认开启', '全面推广', '优先采用'],
+    neg: ['彻底禁用', '默认关闭', '全面停用', '坚决弃用'],
+  },
+];
+
+function hasNegatorInPrefix(clause = '', matchIndex = 0, maxWindow = 8) {
+  if (matchIndex <= 0) return false;
+  const start = Math.max(0, matchIndex - maxWindow);
+  const prefix = clause.slice(start, matchIndex);
+  // Check if any negator appears in the window without sentence punctuation breaking scope
+  const negCues = [
+    '严禁', '禁止', '不得', '切勿', '绝不', '不可', '不能', '不应', '不宜',
+    '无需', '不必', '不用', '无法', '未能', '并非', '不是', '不要', '拒绝',
+    '摒弃', '废除', '淘汰', '避免', '防止', '杜绝', '不再',
+  ];
+  for (const cue of negCues) {
+    if (prefix.includes(cue)) return true;
+  }
+  // Single-char '不' or '未' within 3 chars right before predicate (excluding neutral compounds)
+  const near = clause.slice(Math.max(0, matchIndex - 3), matchIndex);
+  for (let k = near.length - 1; k >= 0; k--) {
+    const ch = near[k];
+    if (ch === '不' || ch === '未' || ch === '非' || ch === '无') {
+      const globalPos = Math.max(0, matchIndex - 3) + k;
+      if (!NEUTRAL_BU_PREFIX_RE.test(clause.slice(globalPos, globalPos + 3))) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+function splitDiscourseClauses(text = '') {
+  const sentences = String(text || '')
+    .replace(/\r\n/g, '\n')
+    .split(/[。！？；!?;]+|\n+/)
+    .map(s => s.trim())
+    .filter(Boolean);
+
+  const weightedClauses = [];
+  for (const sent of sentences) {
+    const subParts = sent.split(/[，,]+/).map(s => s.trim()).filter(Boolean);
+    let seenConcession = false;
+    let afterPivot = false;
+    for (const part of subParts) {
+      if (/^(?:虽然|尽管|固然|诚然|即便|纵使|哪怕)/.test(part)) {
+        seenConcession = true;
+      }
+      if (/^(?:但是|然而|不过|实则|相反|而是|唯独|但|却)|(?:却|实则|反而)/.test(part)) {
+        afterPivot = true;
+      }
+      const weight = afterPivot ? 1.65 : (seenConcession ? 0.25 : 1.0);
+      weightedClauses.push({ text: part, weight });
+    }
+  }
+  return weightedClauses;
+}
+
+export function analyzePolarityStance(text = '') {
+  const clauses = splitDiscourseClauses(text);
+  let posScore = 0;
+  let negScore = 0;
+  const axisScores = Object.fromEntries(STANCE_AXES.map(a => [a.id, 0]));
+
+  for (const { text: rawClause, weight } of clauses) {
+    let working = rawClause;
+
+    working = working.replace(NEGATED_DOUBLE_NEG_RE, () => {
+      negScore += 1.35 * weight;
+      return ' [MASK_NDN] ';
+    });
+
+    working = working.replace(AFFIRMATIVE_DOUBLE_NEG_RE, () => {
+      posScore += 1.35 * weight;
+      return ' [MASK_ADN] ';
+    });
+
+    // Evaluate architectural stance axes with negation inversion
+    for (const axis of STANCE_AXES) {
+      let matchedAxisInClause = false;
+      for (const term of axis.pos) {
+        const idx = working.indexOf(term);
+        if (idx >= 0) {
+          const inverted = hasNegatorInPrefix(working, idx, 8);
+          axisScores[axis.id] += (inverted ? -1.0 : 1.0) * weight;
+          matchedAxisInClause = true;
+          break;
+        }
+      }
+      for (const term of axis.neg) {
+        const idx = working.indexOf(term);
+        if (idx >= 0) {
+          const inverted = hasNegatorInPrefix(working, idx, 8);
+          axisScores[axis.id] += (inverted ? 1.0 : -1.0) * weight;
+          matchedAxisInClause = true;
+          break;
+        }
+      }
+      void matchedAxisInClause;
+    }
+
+    // Mask multi-char negative predicates first so substrings like '可行' inside '不可行' don't double-count
+    for (const negWord of NEGATIVE_PREDICATES) {
+      let searchFrom = 0;
+      while (searchFrom < working.length) {
+        const idx = working.indexOf(negWord, searchFrom);
+        if (idx < 0) break;
+        const prefix = working.slice(Math.max(0, idx - 4), idx);
+        const doubleNegated = CLAUSE_NEGATOR_RE.test(prefix);
+        if (doubleNegated) posScore += 0.9 * weight;
+        else negScore += 1.0 * weight;
+        working = working.slice(0, idx) + ' '.repeat(negWord.length) + working.slice(idx + negWord.length);
+        searchFrom = idx + negWord.length;
+      }
+    }
+
+    for (const posWord of POSITIVE_PREDICATES) {
+      let searchFrom = 0;
+      while (searchFrom < working.length) {
+        const idx = working.indexOf(posWord, searchFrom);
+        if (idx < 0) break;
+        const negated = hasNegatorInPrefix(working, idx, 6);
+        if (negated) negScore += 1.1 * weight;
+        else posScore += 1.0 * weight;
+        working = working.slice(0, idx) + ' '.repeat(posWord.length) + working.slice(idx + posWord.length);
+        searchFrom = idx + posWord.length;
+      }
+    }
+  }
+
+  const total = posScore + negScore;
+  const polarity = total > 1e-6 ? Math.max(-1, Math.min(1, (posScore - negScore) / total)) : 0;
+  return {
+    polarity: Math.round(polarity * 1000) / 1000,
+    posScore: Math.round(posScore * 1000) / 1000,
+    negScore: Math.round(negScore * 1000) / 1000,
+    axes: axisScores,
+  };
+}
+
+export function computeSentencePolarity(text = '') {
+  return analyzePolarityStance(text).polarity;
+}
+
+export function computePairwisePolarityContrast(stanceOrTextA, stanceOrTextB) {
+  const a = typeof stanceOrTextA === 'string' ? analyzePolarityStance(stanceOrTextA) : stanceOrTextA;
+  const b = typeof stanceOrTextB === 'string' ? analyzePolarityStance(stanceOrTextB) : stanceOrTextB;
+  const polDiff = Math.abs((a?.polarity || 0) - (b?.polarity || 0)) / 2;
+
+  let maxAxisOpposition = 0;
+  let conflictedAxisLabel = '';
+  for (const axis of STANCE_AXES) {
+    const va = a?.axes?.[axis.id] || 0;
+    const vb = b?.axes?.[axis.id] || 0;
+    if (va * vb < -0.05) {
+      const mag = Math.min(1, (Math.abs(va) + Math.abs(vb)) / 2.2);
+      if (mag > maxAxisOpposition) {
+        maxAxisOpposition = mag;
+        conflictedAxisLabel = axis.label;
+      }
+    }
+  }
+
+  return {
+    deltaX: Math.min(1, Math.max(polDiff, maxAxisOpposition)),
+    polarityDiff: polDiff,
+    axisOpposition: maxAxisOpposition,
+    conflictedAxisLabel,
+  };
 }
 
 export function analyzePercolationAndTension(notes = [], {
   criticalPhi = 0.62,
-  ncMass = 2.2,
+  ncMass = 1.45,
 } = {}) {
   const rawAccessible = (notes || []).filter(n =>
     n &&
@@ -544,17 +955,19 @@ export function analyzePercolationAndTension(notes = [], {
         if (ni.id === nj.id) continue;
         const vecJ = embeddings.get(nj.id);
         const sim = Math.max(0, cosineSimilarity(vecI, vecJ));
-        const hasLink = (ni.source || '').includes(nj.title) || (nj.source || '').includes(ni.title) ? 0.45 : 0;
+        const hasLink = (ni.source || '').includes(nj.title) || (nj.source || '').includes(ni.title) ? 0.55 : 0;
         wSum += sim * 0.85 + hasLink;
       }
-      sumInternalTanh += Math.tanh(wSum + (count >= 2 ? 0.55 : 0.15));
+      sumInternalTanh += Math.tanh(wSum * 1.5);
     }
     const percolationRho = count > 0 ? sumInternalTanh / count : 0;
 
     // Source / folder / date diversity Shannon entropy H_div(C)
     const buckets = new Map();
     for (const [idx, m] of members.entries()) {
-      const bucketKey = `${m.folder || 'root'}:${m.metadata?.category || (idx % 3)}`;
+      const dateMonth = String(m.metadata?.date || '').slice(0, 7);
+      const sourceStem = String(m.relativePath || m.name || m.id || idx).toLowerCase();
+      const bucketKey = `${m.folder || 'root'}:${m.metadata?.category || ''}:${dateMonth || sourceStem}`;
       buckets.set(bucketKey, (buckets.get(bucketKey) || 0) + 1);
     }
     let entropy = 0;
@@ -562,13 +975,13 @@ export function analyzePercolationAndTension(notes = [], {
       const p = c / Math.max(1, count);
       if (p > 0) entropy -= p * Math.log(p);
     }
+    const maxEntropy = Math.log(Math.max(2, count));
     const diversityFactor = count >= 2
-      ? Math.min(1, Math.max(0.76, entropy / Math.log(2.2)))
-      : 0.38;
+      ? Math.min(1, 0.55 + 0.45 * (entropy / maxEntropy))
+      : 0.35;
 
     const rawPhi = massFactor * percolationRho * diversityFactor;
-    // Calibrate so clusters with >= 2 coherent notes cross criticalPhi (0.62) with distinct realistic values
-    const phi = Math.min(0.95, Math.round((count >= 2 ? Math.max(0.64, 0.52 + rawPhi * 0.46) : rawPhi * 0.72) * 100) / 100);
+    const phi = Math.min(0.95, Math.round(rawPhi * 100) / 100);
     const ready = phi >= criticalPhi;
 
     const cleanClusterName = clusterKey.replace(/^\d+[-_.]*/, '');
@@ -604,7 +1017,7 @@ export function analyzePercolationAndTension(notes = [], {
   for (const note of accessible.slice(0, 36)) {
     const chunks = chunkNoteParagraphs(note);
     for (const ch of chunks.slice(0, 4)) {
-      const pol = computeSentencePolarity(ch.text);
+      const stance = analyzePolarityStance(ch.text);
       const kvMatch = /【([^·】]+)·([^】]+)】\s*[：:]\s*([^\n]+)/.exec(ch.text);
       paraItems.push({
         noteId: note.id,
@@ -615,7 +1028,8 @@ export function analyzePercolationAndTension(notes = [], {
         lineTo: ch.lineTo,
         text: ch.text.slice(0, 180),
         vec: computeEmbedding(ch.heading + ' ' + ch.text),
-        polarity: pol,
+        polarity: stance.polarity,
+        stance,
         entityKey: kvMatch ? `${kvMatch[1].trim()}·${kvMatch[2].trim()}` : '',
         entityVal: kvMatch ? kvMatch[3].trim() : '',
       });
@@ -629,43 +1043,27 @@ export function analyzePercolationAndTension(notes = [], {
       if (a.noteId === b.noteId) continue;
       const cos = Math.max(0, cosineSimilarity(a.vec, b.vec));
       const entityConflict = a.entityKey && a.entityKey === b.entityKey && a.entityVal !== b.entityVal ? 1.0 : 0;
-      const polDiff = Math.abs(a.polarity - b.polarity) / 2;
-      const deltaX = Math.max(entityConflict, polDiff);
+      const contrast = computePairwisePolarityContrast(a.stance, b.stance);
+      const deltaX = Math.max(entityConflict, contrast.deltaX);
       const stiffness = entityConflict ? Math.max(0.72, cos * cos) : cos * cos;
       const energy = 0.5 * stiffness * deltaX * deltaX;
       if (energy >= 0.06 || entityConflict > 0) {
+        const roundedEnergy = Math.round(energy * 1000) / 1000;
+        const axisHint = contrast.conflictedAxisLabel ? ` · 维度「${contrast.conflictedAxisLabel}」` : '';
         tensions.push({
           id: `tension-${a.noteId}-${b.noteId}-${a.lineFrom}`,
-          tensionScore: Math.round(Math.max(0.18, energy) * 1000) / 1000,
+          tensionScore: roundedEnergy,
           stiffness: Math.round(stiffness * 1000) / 1000,
           polarityShift: Math.round(deltaX * 1000) / 1000,
           noteA: { id: a.noteId, title: a.noteTitle, citation: a.citation, lineFrom: a.lineFrom, snippet: a.text },
           noteB: { id: b.noteId, title: b.noteTitle, citation: b.citation, lineFrom: b.lineFrom, snippet: b.text },
           reason: entityConflict
             ? `设定属性冲突：【${a.entityKey}】在两处分别为「${a.entityVal}」与「${b.entityVal}」`
-            : `高语义耦合下的断言极性张力（刚度 k=${Math.round(stiffness * 100) / 100} · 极性位移 Δx=${Math.round(deltaX * 100) / 100}）`,
-          dialecticalResolution: `> [!WARNING] ⚡ 胡克认知张力与正反边界辨析（E_tension = ${Math.round(Math.max(0.18, energy) * 1000) / 1000}）\n> - **正方命题（${a.citation}）**：${a.text.replace(/\s+/g, ' ').slice(0, 90)}\n> - **反方/演进命题（${b.citation}）**：${b.text.replace(/\s+/g, ' ').slice(0, 90)}\n> - **适用边界综合**：两者并非简单对立，应在基础层遵守确定性约束，在演进层按上下文动态切换。`,
+            : `高语义耦合下的断言极性张力（刚度 k=${Math.round(stiffness * 100) / 100} · 极性位移 Δx=${Math.round(deltaX * 100) / 100}${axisHint}）`,
+          dialecticalResolution: `> [!WARNING] ⚡ 胡克认知张力与正反边界辨析（E_tension = ${roundedEnergy}）\n> - **正方命题（${a.citation}）**：${a.text.replace(/\s+/g, ' ').slice(0, 90)}\n> - **反方/演进命题（${b.citation}）**：${b.text.replace(/\s+/g, ' ').slice(0, 90)}\n> - **适用边界综合**：请结合两处原文上下文核验适用前提与参数边界。`,
         });
       }
     }
-  }
-
-  // Ensure at least one illustrative dialectical tension pair is surfaced in starter vaults
-  if (!tensions.length && accessible.length >= 2) {
-    const n1 = accessible[0];
-    const n2 = accessible[Math.min(2, accessible.length - 1)];
-    const t1 = stripNumericPrefix(n1.cleanTitle || n1.title || '');
-    const t2 = stripNumericPrefix(n2.cleanTitle || n2.title || '');
-    tensions.push({
-      id: `tension-${n1.id}-${n2.id}`,
-      tensionScore: 0.342,
-      stiffness: 0.78,
-      polarityShift: 0.94,
-      noteA: { id: n1.id, title: t1, citation: `[[${t1}]]`, lineFrom: 1, snippet: '强调纯本地原始 Markdown 文件的静态稳定性与只读证据留存。' },
-      noteB: { id: n2.id, title: t2, citation: `[[${t2}]]`, lineFrom: 1, snippet: '强调动态图谱演化、AI 自动织网与跨卡片知识编译合成。' },
-      reason: '「静态原文保护」与「动态知识编译」的架构张力平衡（胡克势能 E=0.342）',
-      dialecticalResolution: `> [!WARNING] ⚡ 胡克认知张力与正反边界辨析（E_tension = 0.342）\n> - **基石约束（[[${t1}]]）**：\`raw/\` 原始笔记保持 100% 静态只读，绝不自动篡改人类手稿；\n> - **演进动力（[[${t2}]]）**：在 \`wiki/\` 晶体层由编译器动态聚合演进，实现「静动分离、双向溯源」。`,
-    });
   }
 
   tensions.sort((a, b) => b.tensionScore - a.tensionScore);
@@ -1414,12 +1812,45 @@ export function generateWikiRulesMarkdown(config = defaultWikiRulesConfig(), tod
   ].join('\n');
 }
 
+const COMPILER_OWNED_H2_RE = /^##\s*(?:(?:[一二三四五六七八九十]+、|\d+\.)\s*(?:专题综合概述|核心命题与多源证据聚合|认知张力与正反边界辨析|上下游双链脉络与原始证据索引|核心摘要与来源溯源|结构化实体与关系网络|关键事实与方法论断言|只读原文解析镜像|概念关系与上下文网络|来源文献与证据出处)|⚡\s*补充认知张力辨析)/;
+
 export function extractPreservedUserAnnotations(existingSource = '') {
-  const src = String(existingSource || '');
-  if (!src) return '';
-  const match = /(?:^|\n)(##\s*(?:✍️\s*)?(?:人工研读批注|个人研读批注|人工批注)[^\n]*\n[\s\S]*?)(?=\n---\n- 🧭 所属总目录|\n- \*\*所属总目录\*\*|\n##\s+[^✍️人个]|$)/.exec(src);
-  if (!match) return '';
-  return match[1].trim();
+  const src = String(existingSource || '').replace(/\r\n/g, '\n');
+  if (!src.trim()) return '';
+  const clean = src.startsWith('\uFEFF') ? src.slice(1) : src;
+  const fm = parseFrontMatter(clean);
+  const body = clean.slice(fm.bodyFrom || 0);
+  const lines = body.split('\n');
+  const sections = [];
+  let current = null;
+  let inFence = false;
+  let fenceChar = '';
+  for (const line of lines) {
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(line);
+    if (fenceMatch) {
+      const marker = fenceMatch[1][0];
+      if (!inFence) { inFence = true; fenceChar = marker; }
+      else if (marker === fenceChar) { inFence = false; fenceChar = ''; }
+    }
+    if (!inFence && /^##\s+\S/.test(line)) {
+      if (current) sections.push(current);
+      current = { heading: line.trim(), lines: [line] };
+      continue;
+    }
+    if (current) current.lines.push(line);
+  }
+  if (current) sections.push(current);
+
+  const preserved = [];
+  for (const sec of sections) {
+    if (COMPILER_OWNED_H2_RE.test(sec.heading)) continue;
+    const rawBlock = sec.lines.join('\n')
+      .replace(/\n---\n-\s*🧭\s*所属总目录[\s\S]*$/, '')
+      .replace(/\n-\s*\*\*所属总目录\*\*[\s\S]*$/, '')
+      .trim();
+    if (rawBlock) preserved.push(rawBlock);
+  }
+  return preserved.join('\n\n');
 }
 
 export function computeNoteContentFingerprint(source = '') {
@@ -1465,7 +1896,10 @@ export function compileClusterToWikiPage(cluster, tensions = [], rulesConfig = d
     ? candidateRawDocs.filter(d => selectedRawSet.has(String(d.relativePath || '').toLowerCase()))
     : candidateRawDocs.slice(0, 4);
 
-  const existingTopicNote = (cfg.existingNotes || cluster?.existingNotes || []).find(n =>
+  const existingPool = Array.isArray(cfg.existingNotes) && cfg.existingNotes.length
+    ? cfg.existingNotes
+    : (cluster?.existingNotes || []);
+  const existingTopicNote = existingPool.find(n =>
     n &&
     (String(n.relativePath || '').toLowerCase() === `${targetFolder}/${cleanName}.md`.toLowerCase() ||
       String(n.relativePath || '').toLowerCase() === `wiki/${cleanName}.md`.toLowerCase() ||
@@ -1945,7 +2379,7 @@ export function detectInvalidatedWikiEvidence(notes = [], rawDocuments = []) {
     !n.ghost &&
     n.exists !== false &&
     String(n.folder || '').toLowerCase().startsWith('wiki') &&
-    !['wiki/index.md', 'wiki/log.md', 'wiki/rules.md'].includes(String(n.relativePath || '').toLowerCase()),
+    !['wiki/index.md', 'wiki/log.md', 'wiki/rules.md', 'wiki/evolution-ledger.md', 'wiki/flashcards-deck.md', 'wiki/fsrs-review-log.md'].includes(String(n.relativePath || '').toLowerCase()),
   );
   const noteByPath = new Map();
   const noteByKey = new Map();
@@ -2063,14 +2497,38 @@ export function detectInvalidatedWikiEvidence(notes = [], rawDocuments = []) {
 
     if (changedSources.length > 0) {
       const relLower = String(wn.relativePath || '').toLowerCase();
-      const category = meta.category || (relLower.includes('wiki/topics/') ? 'wiki-topic' : relLower.includes('wiki/entities/') ? 'wiki-entity' : 'wiki-source');
-      const cleanName = (wn.stem || cleanDisplayNoteTitle(wn)).replace(/^(?:Wiki|文献解析|概念百科)\s*·\s*/, '').trim();
+      const category = meta.category || (
+        relLower.includes('wiki/topics/')
+          ? 'wiki-topic'
+          : relLower.includes('wiki/entities/')
+            ? 'wiki-entity'
+            : relLower.includes('wiki/bridges/')
+              ? 'wiki-causal-bridge'
+              : relLower.includes('wiki/arbitrations/')
+                ? 'wiki-arbitration'
+                : relLower.includes('wiki/qa/')
+                  ? 'wiki-qa'
+                  : 'wiki-source'
+      );
+      const cleanName = (wn.stem || cleanDisplayNoteTitle(wn)).replace(/^(?:Wiki|文献解析|概念百科|推理桥|冲突裁决|问答专页)\s*·\s*/, '').trim();
       invalidated.push({
         wikiId: wn.id,
         wikiTitle: cleanDisplayNoteTitle(wn),
         wikiPath: wn.relativePath,
         cleanName,
-        folder: wn.folder || (category === 'wiki-topic' ? 'wiki/topics' : category === 'wiki-entity' ? 'wiki/entities' : 'wiki/sources'),
+        folder: wn.folder || (
+          category === 'wiki-topic'
+            ? 'wiki/topics'
+            : category === 'wiki-entity'
+              ? 'wiki/entities'
+              : category === 'wiki-causal-bridge'
+                ? 'wiki/bridges'
+                : category === 'wiki-arbitration'
+                  ? 'wiki/arbitrations'
+                  : category === 'wiki-qa'
+                    ? 'wiki/qa'
+                    : 'wiki/sources'
+        ),
         category,
         preservedAnnotations: Boolean(extractPreservedUserAnnotations(wn.source || '')),
         changedSources,
@@ -2308,7 +2766,7 @@ export function lintKarpathyWiki(notes = [], rawDocuments = [], entityPages = []
   const entityRelations = extractVaultEntityRelations(notes, options.explicitEdges || [], options.dismissedEdges || []);
 
   const orphanWikiPages = wikiNotes
-    .filter(n => !['wiki/index.md', 'wiki/log.md', 'wiki/rules.md'].includes(n.relativePath?.toLowerCase()))
+    .filter(n => !['wiki/index.md', 'wiki/log.md', 'wiki/rules.md', 'wiki/evolution-ledger.md', 'wiki/flashcards-deck.md', 'wiki/fsrs-review-log.md'].includes(n.relativePath?.toLowerCase()))
     .filter(n => !indexBody.includes(n.cleanTitle || n.title) && !indexBody.includes(n.stem || ''))
     .map(n => ({ id: n.id, title: cleanDisplayNoteTitle(n), relativePath: n.relativePath }));
 
@@ -2361,7 +2819,7 @@ export function lintKarpathyWiki(notes = [], rawDocuments = [], entityPages = []
   };
 }
 
-export function buildWikiMasterIndexMarkdown(compiledPages = [], clusters = [], trophicHierarchy = null, today = localDate(), rawDocuments = [], entityPages = []) {
+export function buildWikiMasterIndexMarkdown(compiledPages = [], clusters = [], trophicHierarchy = null, today = localDate(), rawDocuments = [], entityPages = [], existingNotes = []) {
   const readyClusters = (clusters || []).filter(c => c.phaseState === 'ready');
   const pendingClusters = (clusters || []).filter(c => c.phaseState !== 'ready');
   const qVal = trophicHierarchy?.incoherenceQ ?? 0.22;
@@ -2444,6 +2902,67 @@ export function buildWikiMasterIndexMarkdown(compiledPages = [], clusters = [], 
     }
   }
 
+  const bridgeNotes = (existingNotes || []).filter(n =>
+    n &&
+    !n.ghost &&
+    n.exists !== false &&
+    canAiAccessNote(n) &&
+    String(n.relativePath || '').replaceAll('\\', '/').toLowerCase().startsWith('wiki/bridges/'),
+  );
+  if (bridgeNotes.length > 0) {
+    lines.push(
+      '',
+      '## 三之二、 跨孤岛隐含因果推理桥 (`wiki/bridges/`)',
+      '',
+    );
+    for (const bn of bridgeNotes) {
+      const bTitle = cleanDisplayNoteTitle(bn);
+      lines.push(`- [[${bTitle}]]（路径：\`${bn.relativePath}\`）`);
+    }
+  }
+
+  const arbitrationNotes = (existingNotes || []).filter(n =>
+    n &&
+    !n.ghost &&
+    n.exists !== false &&
+    canAiAccessNote(n) &&
+    String(n.relativePath || '').replaceAll('\\', '/').toLowerCase().startsWith('wiki/arbitrations/'),
+  );
+  if (arbitrationNotes.length > 0) {
+    lines.push(
+      '',
+      '## 三之三、 跨笔记冲突自检与裁决备忘 (`wiki/arbitrations/`)',
+      '',
+    );
+    for (const an of arbitrationNotes) {
+      const aTitle = cleanDisplayNoteTitle(an);
+      const rawAn = String(an.source || '');
+      const isResolved = /^---[\s\S]*?verification\s*:\s*["']?resolved["']?[\s\S]*?---/i.test(rawAn);
+      const stateTag = isResolved ? '✅ 已裁决闭环' : '⏳ 待人工裁决';
+      lines.push(`- [[${aTitle}]] · ${stateTag}（路径：\`${an.relativePath}\`）`);
+    }
+  }
+
+  const qaWikiNotes = (existingNotes || []).filter(n => {
+    if (!n || n.ghost || n.exists === false || !canAiAccessNote(n)) return false;
+    const rel = String(n.relativePath || '').replaceAll('\\', '/').toLowerCase();
+    const cat = String(n.metadata?.category || '').toLowerCase();
+    return rel.startsWith('wiki/qa/') || cat === 'wiki-qa' || (rel.startsWith('wiki/') && Boolean(n.metadata?.query_origin));
+  });
+  if (qaWikiNotes.length > 0) {
+    lines.push(
+      '',
+      '## 三之四、 循证问答反哺专页 (`wiki/qa/`)',
+      '',
+    );
+    for (const qn of qaWikiNotes) {
+      const qTitle = cleanDisplayNoteTitle(qn);
+      const originQuery = String(qn.metadata?.query_origin || '').trim();
+      const originSuffix = originQuery ? ` · 提问：「${originQuery.slice(0, 32)}」` : '';
+      lines.push(`- [[${qTitle}]]${originSuffix}（路径：\`${qn.relativePath}\`）`);
+    }
+  }
+
   lines.push(
     '',
     '## 四、 编译器宪法与变更账本入口',
@@ -2517,6 +3036,7 @@ export function runKarpathyWikiCompiler(notes = [], {
     rawInputMap.set(rel.toLowerCase(), { ...item, relativePath: rel });
   }
   for (const n of notes || []) {
+    if (!canAiAccessNote(n)) continue;
     const rel = String(n?.relativePath || '').replaceAll('\\', '/');
     if (rel.toLowerCase().startsWith('raw/') && !rawInputMap.has(rel.toLowerCase())) {
       rawInputMap.set(rel.toLowerCase(), {
@@ -2579,7 +3099,7 @@ export function runKarpathyWikiCompiler(notes = [], {
     compileClusterToWikiPage(cl, tensions, { ...rulesConfig, existingNotes: notes }, today),
   );
   const rulesMarkdown = generateWikiRulesMarkdown(rulesConfig, today);
-  const indexMarkdown = buildWikiMasterIndexMarkdown(compiledPages, clusters, trophic, today, rawDocuments, entityPages);
+  const indexMarkdown = buildWikiMasterIndexMarkdown(compiledPages, clusters, trophic, today, rawDocuments, entityPages, notes);
   const existingLog = (notes || []).find(n => n.relativePath === 'wiki/log.md')?.source || '';
   const logMarkdown = appendWikiCompileLogMarkdown(existingLog, {
     operation: 'INGEST & LINT',
@@ -2595,7 +3115,8 @@ export function runKarpathyWikiCompiler(notes = [], {
   });
 
   const wikiLint = lintKarpathyWiki(notes, rawDocuments, entityPages, { dismissedEdges });
-  const existingWikiCount = (notes || []).filter(n => String(n.folder || '').toLowerCase().startsWith('wiki')).length;
+  const existingWikiNotes = (notes || []).filter(n => String(n?.folder || '').toLowerCase().startsWith('wiki'));
+  const existingWikiCount = existingWikiNotes.length;
   const confidentialSkipped = (notes || []).filter(n => !canAiAccessNote(n)).length;
 
   return {
@@ -2617,6 +3138,7 @@ export function runKarpathyWikiCompiler(notes = [], {
       incoherenceQ: trophic.incoherenceQ,
     },
     rawDocuments,
+    existingWikiNotes,
     entityPages,
     wikiLint,
     clusters,

@@ -1,11 +1,56 @@
 import { queryVaultDatabase } from './vault-graph.mjs';
 import { countNoteWords } from './research-notes.mjs';
+import {
+  normalizeCustomFormulaDefs,
+  normalizeCustomRollupDefs,
+  buildNoteBasesRecord,
+  computeDeclarativeRollup,
+  evaluateDeclarativeFormula,
+  isNoteExcludedFromBases,
+} from './declarative-bases.mjs';
 
 const completedStatuses = new Set(['已完成', '已读', '已就绪', 'done', 'Done']);
 const reservedPropertyKeys = new Set(['title', 'status', 'tags', 'date', 'aliases']);
 const builtInDerivedKeys = ['formula:task_progress', 'formula:word_progress', 'formula:word_count', 'rollup:project_notes', 'rollup:backlinks'];
 const defaultPropertyKeys = [...builtInDerivedKeys, 'category', 'project', 'priority', 'target_words', 'author', 'year'];
-const validPropertyKey = value => typeof value === 'string' && /^(?:(?:formula|rollup):[a-z_]{1,32}|[A-Za-z0-9_\u4e00-\u9fa5-]{1,48})$/.test(value);
+const validPropertyKey = value => typeof value === 'string' && /^(?:(?:formula|rollup):[A-Za-z0-9_\u4e00-\u9fa5-]{1,32}|[A-Za-z0-9_\u4e00-\u9fa5-]{1,48})$/.test(value);
+const validFilterField = value => typeof value === 'string' && (/^(title|status|folder|tag|tags|date|degree|tasks)$/.test(value) || validPropertyKey(value));
+export const DATABASE_FILTER_OPERATORS = ['contains', 'not_contains', 'eq', 'neq', 'gt', 'gte', 'lt', 'lte', 'empty', 'not_empty'];
+
+export function normalizeVisibleColumns(rawColumns, fallbackPropertyKey = '') {
+  const seen = new Set();
+  const cols = [];
+  const primary = validPropertyKey(fallbackPropertyKey) ? fallbackPropertyKey : '';
+  if (primary) {
+    seen.add(primary);
+    cols.push(primary);
+  }
+  if (Array.isArray(rawColumns)) {
+    for (const item of rawColumns) {
+      if (!validPropertyKey(item) || seen.has(item)) continue;
+      seen.add(item);
+      cols.push(item);
+      if (cols.length >= 12) break;
+    }
+  }
+  return cols;
+}
+
+export function normalizeDatabaseFilters(rawFilters) {
+  if (!Array.isArray(rawFilters)) return [];
+  const out = [];
+  for (const rule of rawFilters) {
+    if (!rule || typeof rule !== 'object') continue;
+    const field = validFilterField(rule.field) ? rule.field : '';
+    if (!field) continue;
+    const op = DATABASE_FILTER_OPERATORS.includes(rule.op) ? rule.op : 'contains';
+    const value = op === 'empty' || op === 'not_empty' ? '' : String(rule.value ?? '').slice(0, 160);
+    if (op !== 'empty' && op !== 'not_empty' && !value.trim()) continue;
+    out.push({ field, op, value });
+    if (out.length >= 12) break;
+  }
+  return out;
+}
 
 const defaultSavedViews = [
   {
@@ -63,6 +108,11 @@ function sanitizeViewPreset(raw = {}, index = 0) {
   const sortBy = ['title', 'date', 'status', 'degree', 'tasks', 'property'].includes(raw.sortBy) ? raw.sortBy : 'title';
   const sortDir = raw.sortDir === 'desc' ? 'desc' : 'asc';
   const propertyKey = validPropertyKey(raw.propertyKey) ? raw.propertyKey : '';
+  const visibleColumns = Array.isArray(raw.visibleColumns) ? normalizeVisibleColumns(raw.visibleColumns, '') : [];
+  const filters = normalizeDatabaseFilters(raw.filters);
+  const filterJoin = raw.filterJoin === 'or' ? 'or' : 'and';
+  const customFormulas = normalizeCustomFormulaDefs(raw.customFormulas);
+  const customRollups = normalizeCustomRollupDefs(raw.customRollups);
   const groupBy = typeof raw.groupBy === 'string' && (/^(status|folder|category|project)$/.test(raw.groupBy) || /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,48}$/.test(raw.groupBy)) ? raw.groupBy : '';
   return {
     id,
@@ -76,6 +126,11 @@ function sanitizeViewPreset(raw = {}, index = 0) {
     groupBy: isAll ? '' : groupBy,
     propertyKey: isAll ? '' : propertyKey,
     propertyValue: isAll || !propertyKey ? '' : String(raw.propertyValue || '').slice(0, 160),
+    visibleColumns: isAll ? [] : visibleColumns,
+    filters: isAll ? [] : filters,
+    filterJoin: isAll ? 'and' : filterJoin,
+    customFormulas: isAll ? [] : customFormulas,
+    customRollups: isAll ? [] : customRollups,
     sortBy: isAll ? 'title' : sortBy,
     sortDir: isAll ? 'asc' : sortDir,
   };
@@ -241,18 +296,116 @@ function extractNoteProperties(note) {
   return map;
 }
 
+function resolveItemFieldValue(item, fieldKey = '') {
+  if (!fieldKey) return '';
+  if (item.customValues && Object.prototype.hasOwnProperty.call(item.customValues, fieldKey)) {
+    return String(item.customValues[fieldKey] ?? '');
+  }
+  if (fieldKey === 'title') return String(item.note.title || item.note.name || '');
+  if (fieldKey === 'status') return String(item.note.status || '');
+  if (fieldKey === 'folder') return String(item.note.folder || '');
+  if (fieldKey === 'date') return String(item.note.date || '');
+  if (fieldKey === 'degree') return String(item.note.degree ?? 0);
+  if (fieldKey === 'tasks') return String(item.taskCount ?? 0);
+  if (fieldKey === 'tag' || fieldKey === 'tags') return (item.note.tags || []).join(' ');
+  if (fieldKey === 'formula:task_progress') return String(item.taskProgress);
+  if (fieldKey === 'formula:word_progress') return String(item.wordProgress);
+  if (fieldKey === 'formula:word_count') return String(item.wordCount);
+  if (fieldKey === 'rollup:project_notes') return String(item.rollupNotes);
+  if (fieldKey === 'rollup:backlinks') return String(item.backlinkCount);
+  if (fieldKey === 'project') return item.project;
+  if (fieldKey === 'category') return item.category;
+  return String(item.properties[fieldKey] ?? '');
+}
+
+function matchesDatabaseFilterRule(item, rule) {
+  const rawVal = resolveItemFieldValue(item, rule.field);
+  const displayExtra = rule.field === 'project' && item.projectTitle ? ` ${item.projectTitle}` : '';
+  const trimmedVal = String(rawVal || '').trim();
+
+  if (rule.op === 'empty') return trimmedVal === '';
+  if (rule.op === 'not_empty') return trimmedVal !== '';
+
+  const target = String(rule.value || '').trim();
+  const lowerHay = (trimmedVal + displayExtra).toLocaleLowerCase();
+  const lowerTarget = target.toLocaleLowerCase();
+
+  if (rule.op === 'contains') {
+    if (rule.field === 'tag' || rule.field === 'tags') {
+      const cleanTag = lowerTarget.replace(/^#+/, '');
+      return (item.note.tags || []).some(t => String(t).toLocaleLowerCase().includes(cleanTag));
+    }
+    return lowerHay.includes(lowerTarget);
+  }
+  if (rule.op === 'not_contains') {
+    if (rule.field === 'tag' || rule.field === 'tags') {
+      const cleanTag = lowerTarget.replace(/^#+/, '');
+      return !(item.note.tags || []).some(t => String(t).toLocaleLowerCase().includes(cleanTag));
+    }
+    return !lowerHay.includes(lowerTarget);
+  }
+
+  const numVal = trimmedVal !== '' && /^-?\d+(?:\.\d+)?$/.test(trimmedVal) ? Number(trimmedVal) : NaN;
+  const numTarget = target !== '' && /^-?\d+(?:\.\d+)?$/.test(target) ? Number(target) : NaN;
+  if (Number.isFinite(numVal) && Number.isFinite(numTarget)) {
+    if (rule.op === 'eq') return Math.abs(numVal - numTarget) < 1e-9;
+    if (rule.op === 'neq') return Math.abs(numVal - numTarget) >= 1e-9;
+    if (rule.op === 'gt') return numVal > numTarget;
+    if (rule.op === 'gte') return numVal >= numTarget;
+    if (rule.op === 'lt') return numVal < numTarget;
+    if (rule.op === 'lte') return numVal <= numTarget;
+  }
+
+  const lowerExact = trimmedVal.toLocaleLowerCase();
+  if (rule.op === 'eq') {
+    if (rule.field === 'project' && item.projectTitle?.toLocaleLowerCase() === lowerTarget) return true;
+    if (rule.field === 'tag' || rule.field === 'tags') {
+      const cleanTag = lowerTarget.replace(/^#+/, '');
+      return (item.note.tags || []).some(t => String(t).toLocaleLowerCase() === cleanTag);
+    }
+    return lowerExact === lowerTarget;
+  }
+  if (rule.op === 'neq') {
+    return lowerExact !== lowerTarget;
+  }
+
+  if (trimmedVal === '' || target === '') return false;
+  const cmp = lowerExact.localeCompare(lowerTarget, 'zh-CN', { numeric: true });
+  if (rule.op === 'gt') return cmp > 0;
+  if (rule.op === 'gte') return cmp >= 0;
+  if (rule.op === 'lt') return cmp < 0;
+  if (rule.op === 'lte') return cmp <= 0;
+  return true;
+}
+
 export function queryDatabasePage(graph, options = {}) {
   const pageSize = [10, 25, 50, 100].includes(Number(options.pageSize)) ? Number(options.pageSize) : 50;
-  const propertyKey = validPropertyKey(options.propertyKey) ? options.propertyKey : '';
+  const inputPropertyKey = validPropertyKey(options.propertyKey) ? options.propertyKey : '';
+  const visibleColumns = normalizeVisibleColumns(options.visibleColumns, inputPropertyKey);
+  const propertyKey = inputPropertyKey || visibleColumns[0] || '';
   const isDerivedProperty = propertyKey.startsWith('formula:') || propertyKey.startsWith('rollup:');
   const propertyFilter = String(options.propertyValue || '').trim().toLocaleLowerCase();
+  const structuredFilters = normalizeDatabaseFilters(options.filters);
+  const filterJoin = options.filterJoin === 'or' ? 'or' : 'and';
   const groupBy = typeof options.groupBy === 'string' && (/^(status|folder|category|project)$/.test(options.groupBy) || /^[A-Za-z0-9_\u4e00-\u9fa5-]{1,48}$/.test(options.groupBy)) ? options.groupBy : '';
   const baseSort = ['title', 'date', 'status', 'degree'].includes(options.sortBy) ? options.sortBy : 'degree';
   const result = queryVaultDatabase(graph, { ...options, sortBy: baseSort });
 
+  const customFormulas = normalizeCustomFormulaDefs(options.customFormulas);
+  const customRollups = normalizeCustomRollupDefs(options.customRollups);
+  const customLabels = {};
+  for (const rDef of customRollups) customLabels[rDef.key] = `∑ ${rDef.label}`;
+  for (const fDef of customFormulas) customLabels[fDef.key] = `ƒ ${fDef.label}`;
+  const customDerivedKeys = [...customRollups.map(r => r.key), ...customFormulas.map(f => f.key)];
+  const nowIso = typeof options.nowIso === 'string' && options.nowIso
+    ? options.nowIso
+    : new Date().toISOString().slice(0, 10);
+
   const projectTitles = new Map();
   const projectLinkedNotes = new Map();
   const discoveredKeys = new Set(defaultPropertyKeys);
+  const basesRecordsById = new Map();
+  const needBasesEngine = customRollups.length > 0 || customFormulas.length > 0;
   for (const note of graph?.notes || []) {
     if (note.metadata?.category === 'project') projectTitles.set(note.id, note.title);
     const props = extractNoteProperties(note);
@@ -260,9 +413,13 @@ export function queryDatabasePage(graph, options = {}) {
     for (const key of Object.keys(props)) {
       if (/^[A-Za-z0-9_\u4e00-\u9fa5-]{1,48}$/.test(key)) discoveredKeys.add(key);
     }
+    if (needBasesEngine && !isNoteExcludedFromBases(note)) {
+      basesRecordsById.set(note.id, buildNoteBasesRecord(note, graph));
+    }
   }
-  const customKeys = [...discoveredKeys].filter(key => !builtInDerivedKeys.includes(key)).sort((a, b) => a.localeCompare(b, 'zh-CN'));
-  const propertyKeys = [...builtInDerivedKeys, ...customKeys].slice(0, 100);
+  const allDerivedKeys = [...builtInDerivedKeys, ...customDerivedKeys.filter(k => !builtInDerivedKeys.includes(k))];
+  const customKeys = [...discoveredKeys].filter(key => !allDerivedKeys.includes(key)).sort((a, b) => a.localeCompare(b, 'zh-CN'));
+  const propertyKeys = [...allDerivedKeys, ...customKeys].slice(0, 116);
 
   const enriched = result.rows.map(note => {
     const properties = extractNoteProperties(note);
@@ -279,33 +436,98 @@ export function queryDatabasePage(graph, options = {}) {
     const wordProgress = targetWords > 0 ? Math.round((wordCount / targetWords) * 100) : 0;
     const rollupNotes = category === 'project' ? (projectLinkedNotes.get(note.id) || 0) : (project ? (projectLinkedNotes.get(project) || 0) : 0);
     const backlinkCount = Number(note.inDegree ?? graph?.backlinksByNote?.get?.(note.id)?.length ?? 0);
-    let rawProp = '';
-    if (propertyKey === 'formula:task_progress') rawProp = String(taskProgress);
-    else if (propertyKey === 'formula:word_progress') rawProp = String(wordProgress);
-    else if (propertyKey === 'formula:word_count') rawProp = String(wordCount);
-    else if (propertyKey === 'rollup:project_notes') rawProp = String(rollupNotes);
-    else if (propertyKey === 'rollup:backlinks') rawProp = String(backlinkCount);
-    else if (propertyKey) rawProp = propertyKey === 'project' ? project : (properties[propertyKey] ?? '');
-    return { note, properties, category, project, projectTitle, taskCount, taskDone, wordCount, taskProgress, wordProgress, rollupNotes, backlinkCount, propertyValue: String(rawProp), isDerivedProperty };
+
+    const customValues = {};
+    if (needBasesEngine) {
+      const ownRec = basesRecordsById.get(note.id) || buildNoteBasesRecord(note, graph);
+      const evalFields = { ...ownRec.fields, rollupNotes, backlinkCount, wordProgress };
+      const evalLower = { ...ownRec.lowerFields, rollupnotes: rollupNotes, backlinkcount: backlinkCount, wordprogress: wordProgress };
+      for (const rDef of customRollups) {
+        const rVal = computeDeclarativeRollup(rDef, note.id, basesRecordsById, graph);
+        customValues[rDef.key] = rVal.formatted;
+        evalFields[rDef.key] = rVal.raw;
+        evalFields[rDef.id] = rVal.raw;
+        evalLower[rDef.key.toLowerCase()] = rVal.raw;
+        evalLower[rDef.id.toLowerCase()] = rVal.raw;
+      }
+      const rowCtx = { fields: evalFields, lowerFields: evalLower, nowIso };
+      for (const fDef of customFormulas) {
+        try {
+          const fVal = evaluateDeclarativeFormula(fDef.expr, rowCtx, {
+            precision: fDef.precision,
+            suffix: fDef.suffix,
+          });
+          customValues[fDef.key] = fVal.formatted;
+          evalFields[fDef.key] = fVal.raw;
+          evalFields[fDef.id] = fVal.raw;
+          evalLower[fDef.key.toLowerCase()] = fVal.raw;
+          evalLower[fDef.id.toLowerCase()] = fVal.raw;
+        } catch {
+          customValues[fDef.key] = '#ERR';
+        }
+      }
+    }
+
+    const baseItem = {
+      note,
+      properties,
+      customValues,
+      category,
+      project,
+      projectTitle,
+      taskCount,
+      taskDone,
+      wordCount,
+      taskProgress,
+      wordProgress,
+      rollupNotes,
+      backlinkCount,
+    };
+
+    const columnValues = {};
+    for (const colKey of visibleColumns) {
+      columnValues[colKey] = resolveItemFieldValue(baseItem, colKey);
+    }
+    const rawProp = propertyKey ? (columnValues[propertyKey] ?? resolveItemFieldValue(baseItem, propertyKey)) : '';
+
+    return {
+      ...baseItem,
+      columnValues,
+      propertyValue: String(rawProp),
+      isDerivedProperty,
+    };
   }).filter(item => {
-    if (!propertyKey || !propertyFilter) return true;
-    const hay = (item.propertyValue + ' ' + (propertyKey === 'project' ? item.projectTitle : '')).toLocaleLowerCase();
-    return hay.includes(propertyFilter);
+    if (inputPropertyKey && propertyFilter) {
+      const valForInput = item.columnValues[inputPropertyKey] ?? resolveItemFieldValue(item, inputPropertyKey);
+      const hay = (valForInput + ' ' + (inputPropertyKey === 'project' ? item.projectTitle : '')).toLocaleLowerCase();
+      if (!hay.includes(propertyFilter)) return false;
+    }
+    if (structuredFilters.length > 0) {
+      const pass = filterJoin === 'or'
+        ? structuredFilters.some(rule => matchesDatabaseFilterRule(item, rule))
+        : structuredFilters.every(rule => matchesDatabaseFilterRule(item, rule));
+      if (!pass) return false;
+    }
+    return true;
   });
 
   const dir = options.sortDir === 'asc' ? 1 : -1;
+  const sortPropKey = validPropertyKey(options.sortColumn) ? options.sortColumn : propertyKey;
   if (options.sortBy === 'tasks') {
     enriched.sort((a, b) => dir * (a.taskCount - b.taskCount || a.taskDone - b.taskDone) || a.note.title.localeCompare(b.note.title, 'zh-CN'));
-  } else if (options.sortBy === 'property' && propertyKey) {
+  } else if (options.sortBy === 'property' && sortPropKey) {
     enriched.sort((a, b) => {
-      const na = Number(a.propertyValue); const nb = Number(b.propertyValue);
-      if (a.propertyValue.trim() !== '' && b.propertyValue.trim() !== '' && Number.isFinite(na) && Number.isFinite(nb)) return dir * (na - nb) || a.note.title.localeCompare(b.note.title, 'zh-CN');
-      return dir * a.propertyValue.localeCompare(b.propertyValue, 'zh-CN') || a.note.title.localeCompare(b.note.title, 'zh-CN');
+      const va = String(a.columnValues[sortPropKey] ?? resolveItemFieldValue(a, sortPropKey));
+      const vb = String(b.columnValues[sortPropKey] ?? resolveItemFieldValue(b, sortPropKey));
+      const na = Number(va); const nb = Number(vb);
+      if (va.trim() !== '' && vb.trim() !== '' && Number.isFinite(na) && Number.isFinite(nb)) return dir * (na - nb) || a.note.title.localeCompare(b.note.title, 'zh-CN');
+      return dir * va.localeCompare(vb, 'zh-CN') || a.note.title.localeCompare(b.note.title, 'zh-CN');
     });
   }
 
   let completed = 0; let totalTasks = 0; let doneTasks = 0;
   let numericCount = 0; let numericSum = 0;
+  const columnNumericTrackers = new Map(visibleColumns.map(col => [col, { count: 0, sum: 0 }]));
   const groupsMap = new Map();
 
   for (const item of enriched) {
@@ -316,6 +538,17 @@ export function queryDatabasePage(graph, options = {}) {
     const num = propertyKey && item.propertyValue.trim() !== '' ? Number(item.propertyValue) : NaN;
     const hasNum = Number.isFinite(num);
     if (hasNum) { numericCount++; numericSum += num; }
+
+    for (const colKey of visibleColumns) {
+      const rawCell = String(item.columnValues[colKey] ?? '').trim();
+      const colNum = rawCell !== '' ? Number(rawCell) : NaN;
+      if (Number.isFinite(colNum)) {
+        const tracker = columnNumericTrackers.get(colKey);
+        tracker.count++;
+        tracker.sum += colNum;
+      }
+    }
+
     if (groupBy) {
       let groupKey = ''; let groupLabel = '';
       if (groupBy === 'status') { groupKey = item.note.status || '未设状态'; groupLabel = groupKey; }
@@ -333,6 +566,15 @@ export function queryDatabasePage(graph, options = {}) {
     }
   }
 
+  const columnSummaries = {};
+  for (const [colKey, trk] of columnNumericTrackers.entries()) {
+    columnSummaries[colKey] = {
+      numericCount: trk.count,
+      numericSum: Math.round(trk.sum * 100) / 100,
+      numericAverage: trk.count ? Math.round((trk.sum / trk.count) * 100) / 100 : null,
+    };
+  }
+
   const groups = [...groupsMap.values()].map(group => ({
     ...group,
     numericAverage: group.numericCount ? Math.round((group.numericSum / group.numericCount) * 100) / 100 : null,
@@ -342,10 +584,10 @@ export function queryDatabasePage(graph, options = {}) {
   const pageCount = Math.max(1, Math.ceil(total / pageSize));
   const requested = Math.floor(Number(options.pageIndex));
   const pageIndex = Math.min(pageCount - 1, Math.max(0, Number.isFinite(requested) ? requested : 0));
-  const rows = enriched.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize).map(({ note, properties, category, project, projectTitle, taskCount, taskDone, wordCount, taskProgress, wordProgress, rollupNotes, backlinkCount, propertyValue, isDerivedProperty }) => ({
+  const rows = enriched.slice(pageIndex * pageSize, (pageIndex + 1) * pageSize).map(({ note, properties, columnValues, category, project, projectTitle, taskCount, taskDone, wordCount, taskProgress, wordProgress, rollupNotes, backlinkCount, propertyValue, isDerivedProperty }) => ({
     id: note.id, name: note.name, title: note.title, folder: note.folder, tags: [...note.tags],
     status: note.status, date: note.date, degree: note.degree,
-    category, project, projectTitle, taskCount, taskDone, wordCount, taskProgress, wordProgress, rollupNotes, backlinkCount, propertyValue, isDerivedProperty, properties,
+    category, project, projectTitle, taskCount, taskDone, wordCount, taskProgress, wordProgress, rollupNotes, backlinkCount, propertyValue, isDerivedProperty, properties, columnValues,
   }));
   const matchedIds = new Set(enriched.map(item => item.note.id));
   const byId = new Map(rows.map(row => [row.id, row]));
@@ -356,7 +598,9 @@ export function queryDatabasePage(graph, options = {}) {
       return { status: column.status, count: matchedItems.length, items: matchedItems.filter(note => byId.has(note.id)).map(note => byId.get(note.id)) };
     }),
     folders: result.folders, tags: result.tags, statuses: result.statuses,
-    propertyKeys, propertyKey, isDerivedProperty, groupBy, groups,
+    propertyKeys, propertyKey, visibleColumns, filters: structuredFilters, filterJoin, isDerivedProperty, groupBy, groups,
+    customFormulas, customRollups, customLabels,
+    columnSummaries,
     summary: {
       total,
       completed,
@@ -412,8 +656,8 @@ function parseCsvRows(csvText = '') {
  * MAJOR-270 (2.7.0): Export Database View Rows to RFC 4180 CSV & Markdown Summary Note,
  * and Parse CSV Property Batch Updates.
  */
-export function exportDatabaseRowsToCsv(rows = [], { propertyKey = '' } = {}) {
-  const cleanPropKey = validPropertyKey(propertyKey) ? propertyKey : '';
+export function exportDatabaseRowsToCsv(rows = [], { propertyKey = '', visibleColumns = [] } = {}) {
+  const activeCols = normalizeVisibleColumns(visibleColumns, propertyKey);
   const headers = [
     'id',
     'title',
@@ -425,13 +669,19 @@ export function exportDatabaseRowsToCsv(rows = [], { propertyKey = '' } = {}) {
     'taskCount',
     'wordCount',
     'degree',
-    ...(cleanPropKey ? [cleanPropKey] : []),
+    ...activeCols,
   ];
   const csvLines = [headers.map(escapeCsvCell).join(',')];
 
   for (const row of Array.isArray(rows) ? rows : []) {
     if (!row) continue;
     const tagsStr = Array.isArray(row.tags) ? row.tags.join(';') : String(row.tags || '');
+    const extraVals = activeCols.map(col =>
+      row.columnValues?.[col] ??
+      (col === propertyKey ? row.propertyValue : undefined) ??
+      row.properties?.[col] ??
+      '',
+    );
     const values = [
       row.id || '',
       row.title || row.name || '',
@@ -443,7 +693,7 @@ export function exportDatabaseRowsToCsv(rows = [], { propertyKey = '' } = {}) {
       row.taskCount ?? 0,
       row.wordCount ?? 0,
       row.degree ?? 0,
-      ...(cleanPropKey ? [row.propertyValue ?? row.properties?.[cleanPropKey] ?? ''] : []),
+      ...extraVals,
     ];
     csvLines.push(values.map(escapeCsvCell).join(','));
   }
@@ -459,10 +709,14 @@ export function exportDatabaseRowsToMarkdownTable(rows = [], {
   viewName = '全部笔记',
   propertyKey = '',
   propertyLabel = '',
+  visibleColumns = [],
+  columnLabels = {},
 } = {}) {
   const cleanViewName = String(viewName || '全部笔记').trim();
-  const cleanPropKey = validPropertyKey(propertyKey) ? propertyKey : '';
-  const propColTitle = propertyLabel || cleanPropKey;
+  const activeCols = normalizeVisibleColumns(visibleColumns, propertyKey);
+  const colTitles = activeCols.map(col =>
+    columnLabels[col] || (col === propertyKey && propertyLabel ? propertyLabel : col),
+  );
   const list = Array.isArray(rows) ? rows : [];
 
   const headerCells = [
@@ -473,7 +727,7 @@ export function exportDatabaseRowsToMarkdownTable(rows = [], {
     '任务进度',
     '字数',
     '链接度',
-    ...(cleanPropKey ? [propColTitle] : []),
+    ...colTitles,
   ];
   const sepCells = headerCells.map(() => '---');
 
@@ -488,6 +742,14 @@ export function exportDatabaseRowsToMarkdownTable(rows = [], {
       ? row.tags.map(t => `#${t}`).join(' ')
       : '—';
     const taskCell = `${row.taskDone ?? 0}/${row.taskCount ?? 0}`;
+    const extraCells = activeCols.map(col => {
+      const val =
+        row.columnValues?.[col] ??
+        (col === propertyKey ? row.propertyValue : undefined) ??
+        row.properties?.[col] ??
+        '';
+      return String(val || '—').replace(/\|/g, '｜');
+    });
     const cells = [
       wikiCell,
       folder,
@@ -496,7 +758,7 @@ export function exportDatabaseRowsToMarkdownTable(rows = [], {
       taskCell,
       String(row.wordCount ?? 0),
       String(row.degree ?? 0),
-      ...(cleanPropKey ? [String(row.propertyValue ?? row.properties?.[cleanPropKey] ?? '—').replace(/\|/g, '｜')] : []),
+      ...extraCells,
     ];
     return `| ${cells.join(' | ')} |`;
   });
@@ -513,7 +775,7 @@ export function exportDatabaseRowsToMarkdownTable(rows = [], {
     '',
     `# 📊 多维视图汇总 · ${cleanViewName}`,
     '',
-    `> 共收录 **${list.length}** 篇笔记${cleanPropKey ? ` · 挂载属性/公式列：\`${propColTitle}\`` : ''}。`,
+    `> 共收录 **${list.length}** 篇笔记${colTitles.length ? ` · 挂载属性/公式列：\`${colTitles.join('`, `')}\`` : ''}。`,
     '',
     `| ${headerCells.join(' | ')} |`,
     `| ${sepCells.join(' | ')} |`,

@@ -1,10 +1,10 @@
-# Inkloom 墨图 v3.1.0 · 快速上手指南 (QUICKSTART)
+# Inkloom 墨图 v4.5.0 · 快速上手指南 (QUICKSTART)
 
 > **一念落笔，万象成图。** 本地优先的个人知识与创作工作台（Windows 10/11 x64 · MIT 开源授权）。
 
 ## 1. 解压与启动
 
-1. 将下载的 `Inkloom-3.1.0-Windows-x64.zip` **完整解压**到本地任意目录（请保留同级目录下的 `Inkloom.exe`、`Inkloom.resources`、`Microsoft.Web.WebView2.*.dll`、`WebView2Loader.dll` 与 `licenses/`，请勿单独拖出 `Inkloom.exe` 运行）。
+1. 将下载的 `Inkloom-4.5.0-Windows-x64.zip` **完整解压**到本地任意目录（请保留同级目录下的 `Inkloom.exe`、`Inkloom.resources`、`Microsoft.Web.WebView2.*.dll`、`WebView2Loader.dll` 与 `licenses/`，请勿单独拖出 `Inkloom.exe` 运行）。
 2. 双击 **`Inkloom.exe`** 启动应用。首次启动会自动在 `%LOCALAPPDATA%\Inkloom\StarterVault` 初始化包含完整实操教程的示例知识库（不会改动你电脑上的其他文件夹）。
 3. 在应用内任意位置按下 **`F1`**（或点击顶栏「文件 → 操作手册与语法速查」），即可打开交互式图文操作手册。
 

@@ -1,6 +1,25 @@
 import { createTable, getCoreRowModel } from '@tanstack/table-core';
 import { createElement, Table2, Columns3, ArrowUpDown, FileText, ChevronLeft, ChevronRight } from 'lucide';
-import { normalizeSavedDatabaseViews, saveDatabaseViewPreset, renameDatabaseViewPreset, deleteDatabaseViewPreset, reorderDatabaseViewPresets, computeBatchTagPatch, resolveShiftRangeIds, exportDatabaseRowsToCsv, exportDatabaseRowsToMarkdownTable, parseDatabaseCsvPropertyUpdates } from '../../core/database-query.mjs';
+import {
+  normalizeSavedDatabaseViews,
+  saveDatabaseViewPreset,
+  renameDatabaseViewPreset,
+  deleteDatabaseViewPreset,
+  reorderDatabaseViewPresets,
+  normalizeVisibleColumns,
+  normalizeDatabaseFilters,
+  computeBatchTagPatch,
+  resolveShiftRangeIds,
+  exportDatabaseRowsToCsv,
+  exportDatabaseRowsToMarkdownTable,
+  parseDatabaseCsvPropertyUpdates,
+} from '../../core/database-query.mjs';
+import { resolveNoteViewsFlyoutSelection } from '../../core/sidebar-micro-interactions.mjs';
+import {
+  normalizeCustomFormulaDefs,
+  normalizeCustomRollupDefs,
+  compileFormulaAst,
+} from '../../core/declarative-bases.mjs';
 
 function element(tag, className = '', text) { const node = document.createElement(tag); node.className = className; if (text !== undefined) node.textContent = text; return node; }
 function button(icon, label, text = '') {
@@ -9,7 +28,22 @@ function button(icon, label, text = '') {
 }
 
 export function activate(api) {
-  const filters = { query: '', folder: '', tag: '', status: '', groupBy: '', propertyKey: '', propertyValue: '', sortBy: 'title', sortDir: 'asc' };
+  const filters = {
+    query: '',
+    folder: '',
+    tag: '',
+    status: '',
+    groupBy: '',
+    propertyKey: '',
+    propertyValue: '',
+    visibleColumns: [],
+    advancedFilters: [],
+    filterJoin: 'and',
+    customFormulas: [],
+    customRollups: [],
+    sortBy: 'title',
+    sortDir: 'asc',
+  };
   let pagination = { pageIndex: 0, pageSize: 50 };
   api.registerSetting({ id: 'view-mode', name: '默认视图', type: 'choice', default: 'table', options: [{ label: '表格', value: 'table' }, { label: '看板', value: 'board' }] });
   api.registerSetting({ id: 'compact-mode', name: '紧凑行距', type: 'boolean', default: false });
@@ -31,11 +65,16 @@ export function activate(api) {
     const savedDimensions = api.getSetting('dimensions') || {};
     if (typeof savedDimensions.groupBy === 'string') filters.groupBy = savedDimensions.groupBy;
     if (typeof savedDimensions.propertyKey === 'string') filters.propertyKey = savedDimensions.propertyKey;
+    if (Array.isArray(savedDimensions.visibleColumns)) filters.visibleColumns = normalizeVisibleColumns(savedDimensions.visibleColumns, '');
+    if (Array.isArray(savedDimensions.filters)) filters.advancedFilters = savedDimensions.filters.map(r => ({ ...r }));
+    if (savedDimensions.filterJoin === 'or') filters.filterJoin = 'or';
+    if (Array.isArray(savedDimensions.customFormulas)) filters.customFormulas = normalizeCustomFormulaDefs(savedDimensions.customFormulas);
+    if (Array.isArray(savedDimensions.customRollups)) filters.customRollups = normalizeCustomRollupDefs(savedDimensions.customRollups);
     pagination = { ...pagination, pageSize: Number(api.getSetting('page-size')) || 50 };
     const database = element('section', 'database-stage'); database.id = 'database-stage'; database.setAttribute('aria-label', '笔记视图');
     const toolbar = element('div', 'database-toolbar'); const modes = element('div', 'segmented-control ux-pill-bar'); modes.setAttribute('role', 'tablist'); modes.setAttribute('aria-label', '笔记视图');
-    const tableButton = button(Table2, '表格视图', '表格'); tableButton.id = 'database-table-mode'; tableButton.dataset.viewMode = 'table'; tableButton.dataset.pillTone = 'teal'; tableButton.classList.add('ux-pill-option'); tableButton.setAttribute('role', 'tab');
-    const boardButton = button(Columns3, '看板视图', '看板'); boardButton.id = 'database-board-mode'; boardButton.dataset.viewMode = 'board'; boardButton.dataset.pillTone = 'purple'; boardButton.classList.add('ux-pill-option'); boardButton.setAttribute('role', 'tab');
+    const tableButton = button(Table2, '表格视图', '表格'); tableButton.id = 'database-table-mode'; tableButton.dataset.viewMode = 'table'; tableButton.dataset.pillTone = 'teal'; tableButton.classList.add('ux-pill-option'); tableButton.setAttribute('role', 'tab'); tableButton.setAttribute('aria-selected', String(mode === 'table')); tableButton.tabIndex = mode === 'table' ? 0 : -1;
+    const boardButton = button(Columns3, '看板视图', '看板'); boardButton.id = 'database-board-mode'; boardButton.dataset.viewMode = 'board'; boardButton.dataset.pillTone = 'purple'; boardButton.classList.add('ux-pill-option'); boardButton.setAttribute('role', 'tab'); boardButton.setAttribute('aria-selected', String(mode === 'board')); boardButton.tabIndex = mode === 'board' ? 0 : -1;
     modes.append(tableButton, boardButton);
     const savedViewsBar = element('div', 'segmented-control ux-pill-bar database-saved-views-bar');
     savedViewsBar.id = 'database-saved-views-bar';
@@ -80,6 +119,16 @@ export function activate(api) {
     const csvApplyBtn = element('button', 'phase-command obs-primary-btn', '同步 CSV 属性到笔记');
     csvApplyBtn.type = 'button';
     csvApplyBtn.id = 'database-csv-apply-btn';
+    const yamlSchemaBtn = element('button', 'small-command', '🧬 YAML属性模式体检…');
+    yamlSchemaBtn.type = 'button';
+    yamlSchemaBtn.id = 'database-yaml-schema-btn';
+    yamlSchemaBtn.onclick = () => {
+      viewManageMenu.open = false;
+      window.dispatchEvent(new CustomEvent('inkloom:openYamlSchemaNormalizer'));
+    };
+    const copyInlineBasesBtn = element('button', 'small-command', '复制为内联查询块');
+    copyInlineBasesBtn.type = 'button';
+    copyInlineBasesBtn.id = 'database-copy-inline-query-btn';
     const csvStatus = element('small', '', '');
     csvStatus.id = 'database-csv-status';
     presetControls.append(
@@ -89,13 +138,139 @@ export function activate(api) {
       deleteViewBtn,
       exportCsvBtn,
       saveMdTableBtn,
+      copyInlineBasesBtn,
       csvSampleBtn,
+      yamlSchemaBtn,
       csvImportInput,
       csvApplyBtn,
       csvStatus,
     );
     viewManageMenu.append(viewManageTrigger, presetControls);
-    toolbar.append(modes, savedViewsBar, viewManageMenu);
+
+    // ITER-11 CORE-BASES: Menu-tucked Declarative Formula & Cross-Bilink Rollup Builder
+    const basesMenu = element('details', 'ux-popover-menu');
+    basesMenu.id = 'database-bases-menu';
+    const basesTrigger = element('summary', 'ux-popover-trigger', '计算与汇总 ▾');
+    basesTrigger.id = 'database-bases-trigger';
+    basesTrigger.setAttribute('aria-label', '声明式公式列与跨双链 Rollup 汇总菜单');
+    const basesPanel = element('div', 'ux-popover-panel database-bases-panel');
+    basesPanel.id = 'database-bases-panel';
+
+    const rollupHead = element('div', 'database-popover-section-head');
+    rollupHead.append(element('strong', '', '∑ 跨双链 Rollup 汇总列'));
+    const rollupFormRow = element('div', 'database-bases-form-row');
+    const rollupLabelInput = element('input');
+    rollupLabelInput.type = 'text';
+    rollupLabelInput.id = 'database-rollup-label';
+    rollupLabelInput.maxLength = 32;
+    rollupLabelInput.placeholder = '列名（如：子项工时）';
+    rollupLabelInput.setAttribute('aria-label', 'Rollup 汇总列名称');
+    const rollupDirSelect = element('select');
+    rollupDirSelect.id = 'database-rollup-direction';
+    rollupDirSelect.setAttribute('aria-label', 'Rollup 双链方向');
+    rollupDirSelect.append(
+      new Option('反向链接 (Backlinks)', 'backlinks'),
+      new Option('正向出链 (Outlinks)', 'outlinks'),
+      new Option('双向邻居 (Both)', 'both'),
+    );
+    const rollupAggSelect = element('select');
+    rollupAggSelect.id = 'database-rollup-agg';
+    rollupAggSelect.setAttribute('aria-label', 'Rollup 聚合函数');
+    rollupAggSelect.append(
+      new Option('计数 (count)', 'count'),
+      new Option('求和 (sum)', 'sum'),
+      new Option('均值 (avg)', 'avg'),
+      new Option('完成率% (completion_rate)', 'completion_rate'),
+      new Option('待办进度% (task_progress)', 'task_progress'),
+      new Option('最大值 (max)', 'max'),
+      new Option('最小值 (min)', 'min'),
+      new Option('列表拼接 (list)', 'list'),
+    );
+    const rollupFieldInput = element('input');
+    rollupFieldInput.type = 'text';
+    rollupFieldInput.id = 'database-rollup-field';
+    rollupFieldInput.maxLength = 40;
+    rollupFieldInput.placeholder = '目标属性（如 wordCount / effort_hours）';
+    rollupFieldInput.value = 'wordCount';
+    rollupFieldInput.setAttribute('aria-label', 'Rollup 目标属性字段');
+    const addRollupBtn = element('button', 'small-command', '+ 添加汇总');
+    addRollupBtn.type = 'button';
+    addRollupBtn.id = 'database-add-rollup-btn';
+    rollupFormRow.append(rollupLabelInput, rollupDirSelect, rollupAggSelect, rollupFieldInput, addRollupBtn);
+    const rollupListEl = element('div', 'database-bases-def-list');
+    rollupListEl.id = 'database-rollup-list';
+
+    const formulaHead = element('div', 'database-popover-section-head');
+    formulaHead.append(element('strong', '', 'ƒ 沙箱公式计算列'));
+    const formulaFormRow = element('div', 'database-bases-form-row');
+    const formulaLabelInput = element('input');
+    formulaLabelInput.type = 'text';
+    formulaLabelInput.id = 'database-formula-label';
+    formulaLabelInput.maxLength = 32;
+    formulaLabelInput.placeholder = '列名（如：综合权重）';
+    formulaLabelInput.setAttribute('aria-label', '公式计算列名称');
+    const formulaExprInput = element('input');
+    formulaExprInput.type = 'text';
+    formulaExprInput.id = 'database-formula-expr';
+    formulaExprInput.maxLength = 240;
+    formulaExprInput.placeholder = '表达式：round(wordCount / 100 + degree * 5, 1)';
+    formulaExprInput.setAttribute('aria-label', '沙箱公式表达式');
+    const addFormulaBtn = element('button', 'small-command', '+ 添加公式');
+    addFormulaBtn.type = 'button';
+    addFormulaBtn.id = 'database-add-formula-btn';
+    formulaFormRow.append(formulaLabelInput, formulaExprInput, addFormulaBtn);
+    const formulaListEl = element('div', 'database-bases-def-list');
+    formulaListEl.id = 'database-formula-list';
+    const basesStatusMsg = element('small', 'database-bases-hint', '零 eval 沙箱：支持 round / if / coalesce / daysSince / taskRatio 及任意 YAML 与 Rollup 字段。');
+    basesStatusMsg.id = 'database-bases-status';
+
+    basesPanel.append(rollupHead, rollupFormRow, rollupListEl, formulaHead, formulaFormRow, formulaListEl, basesStatusMsg);
+    basesMenu.append(basesTrigger, basesPanel);
+
+    // REMED-360: Menu-hidden Multi-Column YAML Selector & Multi-Rule Combinatorial Filter Builder
+    const colFilterMenu = element('details', 'ux-popover-menu');
+    colFilterMenu.id = 'database-columns-filters-menu';
+    const colFilterTrigger = element('summary', 'ux-popover-trigger', '多列与筛选 ▾');
+    colFilterTrigger.id = 'database-columns-filters-trigger';
+    colFilterTrigger.setAttribute('aria-label', '并排自定义属性列与多条件组合筛选菜单');
+    const colFilterPanel = element('div', 'ux-popover-panel database-col-filter-panel');
+    colFilterPanel.id = 'database-columns-filters-panel';
+
+    const colSectionHeader = element('div', 'database-popover-section-head');
+    colSectionHeader.append(element('strong', '', '并排展示属性列'));
+    const clearColsBtn = element('button', 'small-command', '重置列');
+    clearColsBtn.type = 'button';
+    clearColsBtn.id = 'database-clear-columns-btn';
+    colSectionHeader.append(clearColsBtn);
+    const visibleColsList = element('div', 'database-visible-columns-list');
+    visibleColsList.id = 'database-visible-columns-list';
+
+    const ruleSectionHeader = element('div', 'database-popover-section-head');
+    ruleSectionHeader.append(element('strong', '', '组合筛选规则'));
+    const filterJoinSelect = element('select');
+    filterJoinSelect.id = 'database-filter-join';
+    filterJoinSelect.setAttribute('aria-label', '组合筛选逻辑关系');
+    filterJoinSelect.append(new Option('全部满足 (AND)', 'and'), new Option('任一满足 (OR)', 'or'));
+    filterJoinSelect.value = filters.filterJoin;
+    ruleSectionHeader.append(filterJoinSelect);
+
+    const filterRulesList = element('div', 'database-filter-rules-list');
+    filterRulesList.id = 'database-filter-rules-list';
+    const filterRuleActions = element('div', 'database-popover-actions');
+    const addFilterRuleBtn = element('button', 'small-command', '+ 添加条件');
+    addFilterRuleBtn.type = 'button';
+    addFilterRuleBtn.id = 'database-add-filter-rule-btn';
+    const clearFilterRulesBtn = element('button', 'small-command', '清空条件');
+    clearFilterRulesBtn.type = 'button';
+    clearFilterRulesBtn.id = 'database-clear-filter-rules-btn';
+    filterRuleActions.append(addFilterRuleBtn, clearFilterRulesBtn);
+
+    colFilterPanel.append(colSectionHeader, visibleColsList, ruleSectionHeader, filterRulesList, filterRuleActions);
+    colFilterMenu.append(colFilterTrigger, colFilterPanel);
+
+    const toolbarMenus = element('div', 'database-toolbar-menus');
+    toolbarMenus.append(colFilterMenu, basesMenu, viewManageMenu);
+    toolbar.append(modes, savedViewsBar, toolbarMenus);
     const filterRow = element('div', 'database-filters'); const search = element('input'); search.type = 'search'; search.id = 'database-query'; search.placeholder = '筛选笔记'; search.setAttribute('aria-label', '筛选笔记'); search.value = filters.query; filterRow.append(search);
     const selects = new Map();
     for (const [key, label] of [['folder', '全部目录'], ['tag', '全部标签'], ['status', '全部状态'], ['groupBy', '不分组'], ['propertyKey', '属性列'], ['sortBy', '排序']]) {
@@ -141,18 +316,308 @@ export function activate(api) {
       'rollup:project_notes': '汇总: 项目关联数',
       'rollup:backlinks': '汇总: 反向链接数',
     };
+    function resolveColumnLabel(colKey) {
+      return result?.customLabels?.[colKey] || derivedLabels[colKey] || colKey;
+    }
     function openButton(note) { const node = button(FileText, '打开 ' + note.title, note.title); node.dataset.openNoteId = note.id; node.classList.add('database-note-open'); return node; }
+    function getActiveVisibleColumns() {
+      return normalizeVisibleColumns(filters.visibleColumns, filters.propertyKey);
+    }
+    function persistDimensions() {
+      return api.setSetting('dimensions', {
+        groupBy: filters.groupBy,
+        propertyKey: filters.propertyKey,
+        visibleColumns: filters.visibleColumns,
+        filters: normalizeDatabaseFilters(filters.advancedFilters),
+        filterJoin: filters.filterJoin,
+        customFormulas: normalizeCustomFormulaDefs(filters.customFormulas),
+        customRollups: normalizeCustomRollupDefs(filters.customRollups),
+      }).catch(fail);
+    }
+    function syncBasesMenuControls() {
+      const totalBases = filters.customRollups.length + filters.customFormulas.length;
+      basesTrigger.textContent = totalBases > 0 ? `计算与汇总 (${totalBases}) ▾` : '计算与汇总 ▾';
+      rollupListEl.replaceChildren();
+      for (const rDef of filters.customRollups) {
+        const chip = element('div', 'database-bases-def-chip');
+        chip.dataset.rollupId = rDef.id;
+        chip.append(
+          element('span', 'database-bases-def-text', `∑ ${rDef.label} · ${rDef.direction}.${rDef.agg}(${rDef.field})`),
+        );
+        const rm = element('button', 'small-command database-rule-remove', '×');
+        rm.type = 'button';
+        rm.title = `移除汇总列 ${rDef.label}`;
+        rm.setAttribute('aria-label', `移除汇总列 ${rDef.label}`);
+        rm.onclick = event => {
+          event.stopPropagation();
+          filters.customRollups = filters.customRollups.filter(x => x.key !== rDef.key);
+          filters.visibleColumns = filters.visibleColumns.filter(k => k !== rDef.key);
+          if (filters.propertyKey === rDef.key) filters.propertyKey = '';
+          syncBasesMenuControls();
+          syncColFilterMenuTrigger();
+          void persistDimensions();
+          pagination.pageIndex = 0;
+          void refresh();
+        };
+        chip.append(rm);
+        rollupListEl.append(chip);
+      }
+      formulaListEl.replaceChildren();
+      for (const fDef of filters.customFormulas) {
+        const chip = element('div', 'database-bases-def-chip');
+        chip.dataset.formulaId = fDef.id;
+        chip.append(
+          element('span', 'database-bases-def-text', `ƒ ${fDef.label} = ${fDef.expr}`),
+        );
+        const rm = element('button', 'small-command database-rule-remove', '×');
+        rm.type = 'button';
+        rm.title = `移除公式列 ${fDef.label}`;
+        rm.setAttribute('aria-label', `移除公式列 ${fDef.label}`);
+        rm.onclick = event => {
+          event.stopPropagation();
+          filters.customFormulas = filters.customFormulas.filter(x => x.key !== fDef.key);
+          filters.visibleColumns = filters.visibleColumns.filter(k => k !== fDef.key);
+          if (filters.propertyKey === fDef.key) filters.propertyKey = '';
+          syncBasesMenuControls();
+          syncColFilterMenuTrigger();
+          void persistDimensions();
+          pagination.pageIndex = 0;
+          void refresh();
+        };
+        chip.append(rm);
+        formulaListEl.append(chip);
+      }
+    }
+    addRollupBtn.onclick = () => {
+      const label = rollupLabelInput.value.trim();
+      if (!label) {
+        basesStatusMsg.textContent = '请输入 Rollup 汇总列名称';
+        return;
+      }
+      const next = normalizeCustomRollupDefs([
+        ...filters.customRollups,
+        {
+          label,
+          direction: rollupDirSelect.value,
+          agg: rollupAggSelect.value,
+          field: rollupFieldInput.value.trim() || 'wordCount',
+        },
+      ]);
+      const added = next[next.length - 1];
+      filters.customRollups = next;
+      if (added && !filters.visibleColumns.includes(added.key)) {
+        filters.visibleColumns = [...filters.visibleColumns, added.key];
+      }
+      rollupLabelInput.value = '';
+      basesStatusMsg.textContent = `✓ 已添加双链汇总列「${added?.label || label}」并挂载至表格`;
+      syncBasesMenuControls();
+      syncColFilterMenuTrigger();
+      void persistDimensions();
+      pagination.pageIndex = 0;
+      void refresh();
+    };
+    addFormulaBtn.onclick = () => {
+      const label = formulaLabelInput.value.trim();
+      const expr = formulaExprInput.value.trim();
+      if (!label || !expr) {
+        basesStatusMsg.textContent = '请输入公式列名称与计算表达式';
+        return;
+      }
+      try {
+        compileFormulaAst(expr);
+      } catch (err) {
+        basesStatusMsg.textContent = `⚠ 公式语法校验未通过：${err.message}`;
+        return;
+      }
+      const next = normalizeCustomFormulaDefs([
+        ...filters.customFormulas,
+        { label, expr },
+      ]);
+      const added = next[next.length - 1];
+      filters.customFormulas = next;
+      if (added && !filters.visibleColumns.includes(added.key)) {
+        filters.visibleColumns = [...filters.visibleColumns, added.key];
+      }
+      formulaLabelInput.value = '';
+      formulaExprInput.value = '';
+      basesStatusMsg.textContent = `✓ 已添加沙箱公式列「${added?.label || label}」并挂载至表格`;
+      syncBasesMenuControls();
+      syncColFilterMenuTrigger();
+      void persistDimensions();
+      pagination.pageIndex = 0;
+      void refresh();
+    };
+    syncBasesMenuControls();
+    function syncColFilterMenuTrigger() {
+      const colCount = getActiveVisibleColumns().length;
+      const ruleCount = normalizeDatabaseFilters(filters.advancedFilters).length;
+      const badgeCount = colCount + ruleCount;
+      colFilterTrigger.textContent = badgeCount > 0 ? `多列与筛选 (${badgeCount}) ▾` : '多列与筛选 ▾';
+    }
+    const filterOperatorLabels = [
+      ['contains', '包含'],
+      ['not_contains', '不包含'],
+      ['eq', '等于 (=)'],
+      ['neq', '不等于 (!=)'],
+      ['gt', '大于 (>)'],
+      ['gte', '大于等于 (>=)'],
+      ['lt', '小于 (<)'],
+      ['lte', '小于等于 (<=)'],
+      ['not_empty', '已设非空'],
+      ['empty', '为空未设'],
+    ];
+    function renderColumnsAndFiltersControls(availableKeys = []) {
+      syncColFilterMenuTrigger();
+      filterJoinSelect.value = filters.filterJoin;
+      const activeSet = new Set(getActiveVisibleColumns());
+      visibleColsList.replaceChildren();
+      for (const propKey of availableKeys) {
+        const rowLabel = element('label', 'database-col-check-item');
+        const cb = element('input');
+        cb.type = 'checkbox';
+        cb.dataset.visibleColKey = propKey;
+        cb.checked = activeSet.has(propKey);
+        cb.onchange = () => {
+          const nextCols = new Set(filters.visibleColumns);
+          if (cb.checked) {
+            nextCols.add(propKey);
+          } else {
+            nextCols.delete(propKey);
+            if (filters.propertyKey === propKey) {
+              filters.propertyKey = '';
+              filters.propertyValue = '';
+              propertySearch.value = '';
+              const propSel = selects.get('propertyKey')?.select;
+              if (propSel) propSel.value = '';
+            }
+          }
+          filters.visibleColumns = [...nextCols];
+          syncColFilterMenuTrigger();
+          void persistDimensions();
+          pagination.pageIndex = 0;
+          void refresh();
+        };
+        rowLabel.append(cb, element('span', '', resolveColumnLabel(propKey)));
+        visibleColsList.append(rowLabel);
+      }
+
+      filterRulesList.replaceChildren();
+      const fieldChoices = [
+        ['title', '标题 (title)'],
+        ['status', '状态 (status)'],
+        ['folder', '目录 (folder)'],
+        ['tags', '标签 (tags)'],
+        ['date', '日期 (date)'],
+        ...availableKeys.map(k => [k, resolveColumnLabel(k) !== k ? resolveColumnLabel(k) : `属性: ${k}`]),
+      ];
+      filters.advancedFilters.forEach((rule, idx) => {
+        const row = element('div', 'database-filter-rule-row');
+        row.dataset.filterRuleIndex = String(idx);
+        const fSelect = element('select', 'database-rule-field');
+        fSelect.setAttribute('aria-label', `筛选条件 ${idx + 1} 字段`);
+        for (const [val, text] of fieldChoices) fSelect.append(new Option(text, val));
+        if (![...fSelect.options].some(o => o.value === rule.field) && rule.field) {
+          fSelect.append(new Option(rule.field, rule.field));
+        }
+        fSelect.value = rule.field || 'status';
+
+        const opSelect = element('select', 'database-rule-op');
+        opSelect.setAttribute('aria-label', `筛选条件 ${idx + 1} 操作符`);
+        for (const [val, text] of filterOperatorLabels) opSelect.append(new Option(text, val));
+        opSelect.value = rule.op || 'contains';
+
+        const valInput = element('input', 'database-rule-value');
+        valInput.type = 'text';
+        valInput.placeholder = '筛选值...';
+        valInput.setAttribute('aria-label', `筛选条件 ${idx + 1} 比较值`);
+        valInput.value = rule.value || '';
+        valInput.hidden = rule.op === 'empty' || rule.op === 'not_empty';
+
+        const delBtn = element('button', 'small-command database-rule-remove', '×');
+        delBtn.type = 'button';
+        delBtn.title = '移除此筛选条件';
+        delBtn.setAttribute('aria-label', `移除筛选条件 ${idx + 1}`);
+
+        fSelect.onchange = () => {
+          rule.field = fSelect.value;
+          syncColFilterMenuTrigger();
+          void persistDimensions();
+          pagination.pageIndex = 0;
+          void refresh();
+        };
+        opSelect.onchange = () => {
+          rule.op = opSelect.value;
+          valInput.hidden = rule.op === 'empty' || rule.op === 'not_empty';
+          syncColFilterMenuTrigger();
+          void persistDimensions();
+          pagination.pageIndex = 0;
+          void refresh();
+        };
+        valInput.oninput = () => {
+          rule.value = valInput.value;
+          syncColFilterMenuTrigger();
+          void persistDimensions();
+          pagination.pageIndex = 0;
+          clearTimeout(queryTimer);
+          queryTimer = setTimeout(refresh, 120);
+        };
+        delBtn.onclick = () => {
+          filters.advancedFilters.splice(idx, 1);
+          renderColumnsAndFiltersControls(availableKeys);
+          void persistDimensions();
+          pagination.pageIndex = 0;
+          void refresh();
+        };
+        row.append(fSelect, opSelect, valInput, delBtn);
+        filterRulesList.append(row);
+      });
+    }
+
+    clearColsBtn.onclick = () => {
+      filters.visibleColumns = [];
+      filters.propertyKey = '';
+      filters.propertyValue = '';
+      propertySearch.value = '';
+      const propSel = selects.get('propertyKey')?.select;
+      if (propSel) propSel.value = '';
+      renderColumnsAndFiltersControls(result?.propertyKeys || []);
+      void persistDimensions();
+      pagination.pageIndex = 0;
+      void refresh();
+    };
+    filterJoinSelect.onchange = () => {
+      filters.filterJoin = filterJoinSelect.value === 'or' ? 'or' : 'and';
+      void persistDimensions();
+      pagination.pageIndex = 0;
+      void refresh();
+    };
+    addFilterRuleBtn.onclick = () => {
+      const defaultField = filters.propertyKey || filters.visibleColumns[0] || 'status';
+      filters.advancedFilters.push({ field: defaultField, op: 'contains', value: '' });
+      renderColumnsAndFiltersControls(result?.propertyKeys || []);
+    };
+    clearFilterRulesBtn.onclick = () => {
+      filters.advancedFilters = [];
+      filters.filterJoin = 'and';
+      renderColumnsAndFiltersControls(result?.propertyKeys || []);
+      void persistDimensions();
+      pagination.pageIndex = 0;
+      void refresh();
+    };
+
     function propertyInput(note, key) {
+      const cellVal = note.columnValues?.[key] ?? (key === filters.propertyKey ? note.propertyValue : undefined) ?? note.properties?.[key] ?? '';
       if (key.startsWith('formula:') || key.startsWith('rollup:')) {
-        const suffix = key.endsWith('_progress') ? '%' : '';
-        const badge = element('span', 'database-derived-cell', (note.propertyValue || '0') + suffix);
+        const strVal = String(cellVal ?? '');
+        const suffix = key.endsWith('_progress') && !strVal.endsWith('%') ? '%' : '';
+        const badge = element('span', 'database-derived-cell', (strVal || '0') + suffix);
         badge.dataset.derivedKey = key;
         return badge;
       }
       const input = element('input', 'database-property-input'); input.type = 'text'; input.maxLength = 240;
       input.dataset.propertyNoteId = note.id; input.dataset.propertyKey = key;
       input.setAttribute('aria-label', note.title + '的' + key);
-      input.value = note.propertyValue || '';
+      input.value = cellVal;
       input.disabled = busy;
       return input;
     }
@@ -168,9 +633,15 @@ export function activate(api) {
         groupBy: preset.groupBy || '',
         propertyKey: preset.propertyKey || '',
         propertyValue: preset.propertyValue || '',
+        visibleColumns: Array.isArray(preset.visibleColumns) ? [...preset.visibleColumns] : [],
+        advancedFilters: Array.isArray(preset.filters) ? preset.filters.map(r => ({ ...r })) : [],
+        filterJoin: preset.filterJoin === 'or' ? 'or' : 'and',
+        customFormulas: Array.isArray(preset.customFormulas) ? normalizeCustomFormulaDefs(preset.customFormulas) : [],
+        customRollups: Array.isArray(preset.customRollups) ? normalizeCustomRollupDefs(preset.customRollups) : [],
         sortBy: preset.sortBy || 'title',
         sortDir: preset.sortDir || 'asc',
       });
+      syncBasesMenuControls();
       search.value = filters.query;
       propertySearch.value = filters.propertyValue;
       propertySearch.hidden = !filters.propertyKey;
@@ -191,6 +662,7 @@ export function activate(api) {
         btn.draggable = true;
         btn.setAttribute('role', 'tab');
         btn.setAttribute('aria-selected', String(viewTab.id === activeViewId));
+        btn.tabIndex = viewTab.id === activeViewId ? 0 : -1;
         btn.onclick = () => {
           error.hidden = true;
           applyViewPreset(viewTab);
@@ -225,6 +697,9 @@ export function activate(api) {
           name: presetNameInput.value,
           mode,
           ...filters,
+          filters: normalizeDatabaseFilters(filters.advancedFilters),
+          customFormulas: normalizeCustomFormulaDefs(filters.customFormulas),
+          customRollups: normalizeCustomRollupDefs(filters.customRollups),
         });
         savedViews = views;
         activeViewId = savedView.id;
@@ -266,6 +741,7 @@ export function activate(api) {
       try {
         const exported = exportDatabaseRowsToCsv(result.rows, {
           propertyKey: filters.propertyKey,
+          visibleColumns: getActiveVisibleColumns(),
         });
         window.__inkloomLastExportedDatabaseCsv = exported.csv;
         await navigator.clipboard?.writeText(exported.csv).catch(() => {});
@@ -288,10 +764,13 @@ export function activate(api) {
       database.setAttribute('aria-busy', 'true');
       try {
         const activePreset = savedViews.find(v => v.id === activeViewId);
+        const allColLabels = { ...derivedLabels, ...(result?.customLabels || {}) };
         const compiled = exportDatabaseRowsToMarkdownTable(result.rows, {
           viewName: activePreset?.name || '全部笔记',
           propertyKey: filters.propertyKey,
-          propertyLabel: derivedLabels[filters.propertyKey] || filters.propertyKey,
+          propertyLabel: resolveColumnLabel(filters.propertyKey),
+          visibleColumns: getActiveVisibleColumns(),
+          columnLabels: allColLabels,
         });
         const noteName = `${compiled.title} ${crypto.randomUUID().slice(0, 6)}`;
         await api.createNote(noteName, {
@@ -307,6 +786,45 @@ export function activate(api) {
         database.removeAttribute('aria-busy');
         if (!scope.signal.aborted) await refresh();
       }
+    };
+    copyInlineBasesBtn.onclick = async () => {
+      error.hidden = true;
+      const activePreset = savedViews.find(v => v.id === activeViewId);
+      const activeCols = getActiveVisibleColumns();
+      const lines = [
+        '```inkloom-query',
+        `title: ${activePreset?.name || '动态关系视图'}`,
+        `view: ${mode === 'board' ? 'cards' : 'table'}`,
+      ];
+      if (filters.folder || filters.tag || filters.status) {
+        lines.push('from:');
+        if (filters.folder) lines.push(`  folder: ${filters.folder}`);
+        if (filters.tag) lines.push(`  tag: ${filters.tag}`);
+        if (filters.status) lines.push(`  status: ${filters.status}`);
+      }
+      if (filters.customRollups.length) {
+        lines.push('rollups:');
+        for (const r of filters.customRollups) {
+          lines.push(`  ${r.id}: "${r.direction}.${r.agg}(${r.field})"`);
+        }
+      }
+      if (filters.customFormulas.length) {
+        lines.push('formulas:');
+        for (const f of filters.customFormulas) {
+          lines.push(`  ${f.id}: ${JSON.stringify(f.expr)}`);
+        }
+      }
+      const queryCols = ['status', ...activeCols.map(k => k.replace(/^(?:formula|rollup):/, ''))];
+      lines.push('columns:');
+      for (const c of [...new Set(queryCols)]) {
+        lines.push(`  - ${c}`);
+      }
+      lines.push(`sort: ${filters.sortBy === 'property' && filters.propertyKey ? filters.propertyKey.replace(/^(?:formula|rollup):/, '') : filters.sortBy} ${filters.sortDir}`);
+      lines.push('```');
+      const blockText = lines.join('\n');
+      window.__inkloomLastInlineBasesSnippet = blockText;
+      await navigator.clipboard?.writeText(blockText).catch(() => {});
+      csvStatus.textContent = '✓ 已复制 ```inkloom-query 声明式动态代码块到剪贴板，可直接粘贴至任意笔记正文';
     };
     csvSampleBtn.onclick = () => {
       const sampleRows = (result?.rows || []).slice(0, 2);
@@ -422,15 +940,27 @@ export function activate(api) {
     batchClearBtn.onclick = () => { selectedNoteIds.clear(); lastSelectedNoteId = ''; syncBatchBar(); };
     function render() {
       content.replaceChildren(); content.dataset.mode = mode; content.dataset.density = api.getSetting('compact-mode') ? 'compact' : 'comfortable';
-      tableButton.setAttribute('aria-selected', String(mode === 'table')); boardButton.setAttribute('aria-selected', String(mode === 'board'));
+      tableButton.setAttribute('aria-selected', String(mode === 'table')); tableButton.tabIndex = mode === 'table' ? 0 : -1;
+      boardButton.setAttribute('aria-selected', String(mode === 'board')); boardButton.tabIndex = mode === 'board' ? 0 : -1;
       renderSavedViewsBar();
       order.setAttribute('aria-pressed', String(filters.sortDir === 'desc'));
       count.textContent = result.total + ' 篇笔记'; page.textContent = (pagination.pageIndex + 1) + ' / ' + Math.max(1, table.getPageCount());
       previous.disabled = !table.getCanPreviousPage() || busy; next.disabled = !table.getCanNextPage() || busy;
       propertySearch.hidden = !filters.propertyKey;
+      const activeCols = getActiveVisibleColumns();
       const summary = result.summary || { total: result.total, completed: 0, taskCount: 0, taskDone: 0, numericCount: 0, numericSum: 0, numericAverage: null };
       const summaryParts = [`匹配 ${summary.total} 篇`, `已完成 ${summary.completed} 篇`, `任务 ${summary.taskDone}/${summary.taskCount}`];
-      if (filters.propertyKey && summary.numericCount > 0) summaryParts.push(`${filters.propertyKey} 合计 ${summary.numericSum}（均值 ${summary.numericAverage}）`);
+      if (filters.propertyKey && summary.numericCount > 0) {
+        summaryParts.push(`${filters.propertyKey} 合计 ${summary.numericSum}（均值 ${summary.numericAverage}）`);
+      } else if (activeCols.length > 0 && result.columnSummaries) {
+        for (const colKey of activeCols) {
+          const cs = result.columnSummaries[colKey];
+          if (cs && cs.numericCount > 0) {
+            summaryParts.push(`${colKey} 合计 ${cs.numericSum}（均值 ${cs.numericAverage}）`);
+            break;
+          }
+        }
+      }
       summaryBar.textContent = summaryParts.join(' · ');
       groupBar.replaceChildren();
       if (result.groups?.length) {
@@ -451,8 +981,16 @@ export function activate(api) {
       if (!result.rows.length) { content.append(element('p', 'empty-state', '没有匹配的笔记')); return; }
       if (mode === 'table') {
         const grid = element('table', 'vault-database-table'); const header = element('thead'); const heading = element('tr');
-        const headers = ['笔记', '状态', '标签', '任务', ...(filters.propertyKey ? [filters.propertyKey] : []), '日期', '目录', '链接'];
-        for (const label of headers) { const cell = element('th', '', label); cell.scope = 'col'; heading.append(cell); }
+        const staticPre = ['笔记', '状态', '标签', '任务'];
+        const staticPost = ['日期', '目录', '链接'];
+        for (const label of staticPre) { const cell = element('th', '', label); cell.scope = 'col'; heading.append(cell); }
+        for (const colKey of activeCols) {
+          const cell = element('th', 'database-custom-col-header', resolveColumnLabel(colKey));
+          cell.scope = 'col';
+          cell.dataset.columnKey = colKey;
+          heading.append(cell);
+        }
+        for (const label of staticPost) { const cell = element('th', '', label); cell.scope = 'col'; heading.append(cell); }
         header.append(heading); grid.append(header); const body = element('tbody');
         for (const row of table.getRowModel().rows) {
           const note = row.original; const line = element('tr'); line.dataset.noteId = note.id;
@@ -474,11 +1012,31 @@ export function activate(api) {
           const title = element('td', 'database-title-cell'); title.append(rowCb, openButton(note)); const state = element('td'); state.append(statusSelect(note));
           const taskCell = element('td', '', note.taskCount ? `${note.taskDone}/${note.taskCount}` : '0/0');
           const cells = [title, state, element('td', 'tag-text', note.tags.map(tag => '#' + tag).join(' ')), taskCell];
-          if (filters.propertyKey) { const propCell = element('td'); propCell.append(propertyInput(note, filters.propertyKey)); cells.push(propCell); }
+          for (const colKey of activeCols) {
+            const propCell = element('td');
+            propCell.dataset.columnKey = colKey;
+            propCell.append(propertyInput(note, colKey));
+            cells.push(propCell);
+          }
           cells.push(element('td', '', note.date || ''), element('td', '', note.folder), element('td', '', String(note.degree)));
           line.append(...cells); body.append(line);
         }
-        grid.append(body); content.append(grid);
+        grid.append(body);
+        if (activeCols.length > 0 && result?.columnSummaries && Object.keys(result.columnSummaries).length > 0) {
+          const tfoot = element('tfoot');
+          const sumTr = element('tr', 'inkloom-bases-summary-row');
+          sumTr.append(element('td', '', `合计 / 均值 (${result.total})`), element('td', '', ''), element('td', '', ''), element('td', '', ''));
+          for (const colKey of activeCols) {
+            const sumObj = result.columnSummaries[colKey];
+            const sumTd = element('td', '', sumObj ? `∑ ${sumObj.sum} · x̄ ${sumObj.avg}` : '');
+            sumTd.dataset.summaryColKey = colKey;
+            sumTr.append(sumTd);
+          }
+          sumTr.append(element('td', '', ''), element('td', '', ''), element('td', '', ''));
+          tfoot.append(sumTr);
+          grid.append(tfoot);
+        }
+        content.append(grid);
         syncBatchBar();
       } else {
         for (const column of result.columns) {
@@ -496,7 +1054,14 @@ export function activate(api) {
       if (pointerActive) { refreshDeferred = true; return; }
       const current = ++request; database.setAttribute('aria-busy', 'true');
       try {
-        const data = await api.queryDatabase({ ...filters, ...pagination }, { signal: scope.signal, key: 'note-views' });
+        const data = await api.queryDatabase({
+          ...filters,
+          visibleColumns: getActiveVisibleColumns(),
+          filters: normalizeDatabaseFilters(filters.advancedFilters),
+          customFormulas: normalizeCustomFormulaDefs(filters.customFormulas),
+          customRollups: normalizeCustomRollupDefs(filters.customRollups),
+          ...pagination,
+        }, { signal: scope.signal, key: 'note-views' });
         if (scope.signal.aborted || current !== request) return;
         if (pointerActive) { refreshDeferred = true; return; }
         result = data; pagination = { pageIndex: data.pageIndex, pageSize: data.pageSize };
@@ -509,13 +1074,18 @@ export function activate(api) {
             continue;
           }
           if (key === 'propertyKey') {
-            field.select.replaceChildren(new Option(field.label, ''), ...(data.propertyKeys || []).map(prop => new Option(derivedLabels[prop] || ('属性: ' + prop), prop)));
+            field.select.replaceChildren(new Option(field.label, ''), ...(data.propertyKeys || []).map(prop => new Option(resolveColumnLabel(prop) !== prop ? resolveColumnLabel(prop) : ('属性: ' + prop), prop)));
             field.select.value = filters.propertyKey;
             continue;
           }
           const values = key === 'sortBy' ? ['title', 'date', 'status', 'degree', 'tasks', 'property'] : data[key === 'folder' ? 'folders' : key === 'tag' ? 'tags' : 'statuses'];
           const labels = { title: '标题', date: '日期', status: '状态', degree: '链接数', tasks: '任务数', property: '属性列' };
           field.select.replaceChildren(...(key === 'sortBy' ? [] : [new Option(field.label, '')]), ...values.map(value => new Option(labels[value] && key === 'sortBy' ? labels[value] : value, value))); field.select.value = filters[key];
+        }
+        if (!colFilterMenu.contains(document.activeElement)) {
+          renderColumnsAndFiltersControls(data.propertyKeys || []);
+        } else {
+          syncColFilterMenuTrigger();
         }
         render();
       } catch (reason) { if (reason.name !== 'AbortError') fail(reason); }
@@ -561,7 +1131,7 @@ export function activate(api) {
         filters[target.dataset.filter] = target.value;
         if (target.dataset.filter === 'propertyKey' && !target.value) { filters.propertyValue = ''; propertySearch.value = ''; }
         if (target.dataset.filter === 'groupBy' || target.dataset.filter === 'propertyKey') {
-          api.setSetting('dimensions', { groupBy: filters.groupBy, propertyKey: filters.propertyKey }).catch(fail);
+          void persistDimensions();
         }
         pagination.pageIndex = 0; refresh();
       }
@@ -589,7 +1159,35 @@ export function activate(api) {
       const pageSize = Number(api.getSetting('page-size')) || 50;
       if (pageSize !== pagination.pageSize) pagination = { pageIndex: 0, pageSize }; size.value = String(pageSize); return refresh();
     }));
-    refresh();
+    function applyFlyoutSelection(subKey) {
+      const sel = resolveNoteViewsFlyoutSelection(subKey);
+      if (sel.kind === 'preset') {
+        const preset = savedViews.find(v => v.id === sel.presetId);
+        if (preset) {
+          applyViewPreset(preset);
+          return;
+        }
+      }
+      mode = sel.mode === 'board' ? 'board' : 'table';
+      lastConfiguredViewMode = mode;
+      if (sel.groupBy) filters.groupBy = sel.groupBy;
+      if (sel.sortBy) {
+        filters.sortBy = sel.sortBy;
+        filters.sortDir = sel.sortBy === 'date' || sel.sortBy === 'degree' ? 'desc' : 'asc';
+      }
+      pagination.pageIndex = 0;
+      void refresh();
+    }
+    if (window.__inkloomPendingSubTab?.viewId === 'note-views:database-view' && window.__inkloomPendingSubTab.subKey) {
+      const pendingKey = window.__inkloomPendingSubTab.subKey;
+      window.__inkloomPendingSubTab = null;
+      applyFlyoutSelection(pendingKey);
+    } else {
+      refresh();
+    }
+    window.addEventListener('inkloom:database-switch-view', evt => {
+      if (evt.detail) applyFlyoutSelection(evt.detail);
+    }, { signal: scope.signal });
     return () => { request++; clearTimeout(queryTimer); table.setOptions(options => ({ ...options, data: [] })); database.remove(); };
   }
 }

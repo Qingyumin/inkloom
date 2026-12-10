@@ -44,6 +44,9 @@ export function validateWorkspaceTemplate(input) {
   if (groupBy && !['status', 'folder', 'category', 'project'].includes(groupBy) && !propertyKeyPattern.test(groupBy)) throw new Error('多维视图分组字段无效');
   const propertyKey = rawDb.propertyKey === undefined ? '' : String(rawDb.propertyKey);
   if (propertyKey && !propertyKeyPattern.test(propertyKey)) throw new Error('多维视图属性列名称无效');
+  const visibleColumns = Array.isArray(rawDb.visibleColumns)
+    ? rawDb.visibleColumns.map(String).filter(col => propertyKeyPattern.test(col)).slice(0, 12)
+    : undefined;
   return {
     format: 'inkloom.workspace-template',
     version: 1,
@@ -51,7 +54,14 @@ export function validateWorkspaceTemplate(input) {
     template,
     layout: workspaceLayout(layout, template),
     taskMode,
-    databaseView: { viewMode, compactMode, pageSize, groupBy, propertyKey },
+    databaseView: {
+      viewMode,
+      compactMode,
+      pageSize,
+      groupBy,
+      propertyKey,
+      ...(visibleColumns !== undefined ? { visibleColumns } : {}),
+    },
   };
 }
 

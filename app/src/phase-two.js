@@ -1,5 +1,7 @@
 import { createElement, SlidersHorizontal, Pencil, ChevronRight } from 'lucide';
 import { queryVaultDatabase, parseFrontMatter, planVaultRename } from '../../core/vault-graph.mjs';
+import { buildSlashAiPrompt } from '../../core/in-place-copilot.mjs';
+import { canAiAccessNote } from '../../core/karpathy-wiki-chronicle.mjs';
 import { detectSlashTrigger, filterSlashCommands } from './wikilink-plugin.js';
 import { shortcutCommands, shortcutFor, shortcutFromEvent, validateShortcuts } from '../../vendor/inklet/core/shortcuts.mjs';
 import { mountVaultManager } from './vault-manager.js';
@@ -115,6 +117,7 @@ export function mountPhaseTwo(api) {
     field.append(input, document.createTextNode(label)); groups.get(group).body.append(field); controls.set(key, { input, defaultValue });
   }
   checkbox('slashMenu', '斜杠插入菜单', 'editing', true);
+  checkbox('sourceLivePreview', '源码栏双链与任务轻量预览', 'editing', true);
   checkbox('autoUpdateLinks', '重命名时更新双链引用', 'knowledge', true);
   checkbox('showBacklinksFooter', '同时在文末显示反链', 'knowledge', false);
   checkbox('formattingToolbar', '默认显示格式工具条', 'editing', false);
@@ -161,50 +164,113 @@ export function mountPhaseTwo(api) {
   };
   resetKeys.onclick = () => { api.changeSettings({ shortcuts: {} }); renderKeys(); shortcutError.textContent = ''; }; renderKeys();
 
-  const slash = element('div', 'wikilink-suggest slash-suggest'); slash.id = 'slash-menu'; slash.hidden = true; slash.setAttribute('role', 'listbox'); slash.setAttribute('aria-label', '插入内容'); document.body.append(slash);
+  const slash = element('div', 'wikilink-suggest slash-suggest'); slash.id = 'slash-menu'; slash.hidden = true; slash.setAttribute('role', 'listbox'); slash.setAttribute('aria-label', '斜杠插入命令菜单'); document.body.append(slash);
+  function syncSlashEditorAria(expanded, activeIdx = -1) {
+    const dom = api.activeEditorContentDom;
+    if (!dom) return;
+    if (!expanded || activeIdx < 0) {
+      if (dom.getAttribute('aria-controls') === 'slash-menu') {
+        dom.removeAttribute('aria-controls');
+        dom.removeAttribute('aria-activedescendant');
+      }
+      return;
+    }
+    dom.setAttribute('aria-controls', 'slash-menu');
+    dom.setAttribute('aria-activedescendant', `slash-opt-${activeIdx}`);
+  }
+  function hideSlashMenu() {
+    slash.hidden = true;
+    syncSlashEditorAria(false);
+  }
   function updateSlash() {
-    if (composing || !api.editorFocused || document.querySelector('dialog[open]') || api.viewOpen) { slash.hidden = true; return; }
+    if (composing || api.isComposing?.() || !api.editorFocused || document.querySelector('dialog[open]') || api.viewOpen) { hideSlashMenu(); return; }
     const trigger = detectSlashTrigger(api.source, api.cursor, api.settings.slashMenu !== false);
-    if (!trigger || trigger.from + ':' + trigger.query === dismissedSlash) { slash.hidden = true; return; }
+    if (!trigger || trigger.from + ':' + trigger.query === dismissedSlash) { hideSlashMenu(); return; }
     if (!slashTrigger || slashTrigger.query !== trigger.query) slashIndex = 0;
     slashTrigger = { ...trigger, noteId: api.activeId, source: api.source };
     slashItems = filterSlashCommands(trigger.query); slash.hidden = !slashItems.length;
     slash.replaceChildren();
     for (const [index, item] of slashItems.entries()) {
-      const row = element('button', 'wikilink-suggest-item' + (index === slashIndex ? ' active' : ''), item.label); row.type = 'button'; row.setAttribute('role', 'option'); row.setAttribute('aria-selected', String(index === slashIndex)); row.dataset.slashCommand = item.id;
+      const row = element('button', 'wikilink-suggest-item' + (index === slashIndex ? ' active' : ''), item.label);
+      row.type = 'button';
+      row.id = `slash-opt-${index}`;
+      row.setAttribute('role', 'option');
+      row.setAttribute('aria-selected', String(index === slashIndex));
+      row.dataset.slashCommand = item.id;
       row.onpointerdown = event => { event.preventDefault(); applySlash(item); }; slash.append(row);
     }
-    if (slash.hidden) return;
+    if (slash.hidden) { syncSlashEditorAria(false); return; }
+    syncSlashEditorAria(true, slashIndex);
     const anchor = api.anchor;
     slash.style.left = Math.max(8, Math.min(innerWidth - Math.min(310, innerWidth - 16) - 8, anchor.left)) + 'px';
     slash.style.top = Math.max(8, Math.min(innerHeight - Math.min(280, innerHeight - 16) - 8, anchor.bottom + 8)) + 'px';
   }
   function applySlash(item) {
-    if (!slashTrigger || slashTrigger.noteId !== api.activeId || slashTrigger.source !== api.source) { slash.hidden = true; return; }
+    if (!slashTrigger || slashTrigger.noteId !== api.activeId || slashTrigger.source !== api.source) { hideSlashMenu(); return; }
     const from = slashTrigger.from; const to = slashTrigger.to;
+    const baseSource = api.source;
+    const targetNoteId = api.activeId;
     const activeNode = api.graph?.nodeMap.get(api.activeId);
+    const slashContext = {
+      source: baseSource,
+      cursorOffset: from,
+      noteTitle: activeNode?.cleanTitle || activeNode?.title || '',
+      relatedSnippets: api.liveConnections ? api.liveConnections() : [],
+    };
     const insertion = item.dynamicContextTemplate
-      ? item.dynamicContextTemplate({
-          source: api.source,
-          cursorOffset: from,
-          noteTitle: activeNode?.cleanTitle || activeNode?.title || '',
-          relatedSnippets: api.liveConnections ? api.liveConnections() : [],
-        })
+      ? item.dynamicContextTemplate(slashContext)
       : item.dynamicTemplate
         ? item.dynamicTemplate()
         : item.template || '[[';
-    slash.hidden = true; slashTrigger = null; dismissedSlash = '';
+    hideSlashMenu(); slashTrigger = null; dismissedSlash = '';
     api.edit({ from, to, insert: insertion }, from + insertion.length);
+
+    if (item.aiCommand && typeof api.aiComplete === 'function') {
+      const aiCfg = api.settings?.pluginSettings?.['ai-assistant']?.['provider-config'] || {};
+      const activeProvider = aiCfg.provider && aiCfg.provider !== 'local-grounded'
+        ? aiCfg.provider
+        : (api.settings?.smartWikiLinkEngine === 'local-llm' ? 'local-gguf' : '');
+      const endpoint = activeProvider === 'local-gguf'
+        ? (aiCfg.endpoint && !aiCfg.endpoint.startsWith('local:') ? aiCfg.endpoint : 'http://127.0.0.1:11435/v1/chat/completions')
+        : activeProvider === 'ollama'
+          ? (aiCfg.endpoint && !aiCfg.endpoint.startsWith('local:') ? aiCfg.endpoint : 'http://127.0.0.1:11434/api/chat')
+          : (aiCfg.endpoint && !aiCfg.endpoint.startsWith('local:') ? aiCfg.endpoint : '');
+      if (!activeProvider || !endpoint) {
+        api.toast?.('已插入本地结构提纲（未连接活动模型）');
+        return;
+      }
+      const resolvedCfg = {
+        provider: activeProvider,
+        endpoint,
+        model: aiCfg.model || 'smollm2:135m-instruct-q4_0',
+        apiKey: aiCfg.apiKey || '',
+      };
+      if (!canAiAccessNote({ source: baseSource }, resolvedCfg)) {
+        api.toast?.('🔒 当前笔记受隐私策略保护，仅插入本地结构提纲');
+        return;
+      }
+      const prompt = buildSlashAiPrompt(item.aiCommand, slashContext);
+      void api.aiComplete({ ...resolvedCfg, maxTokens: 320, ...prompt }).then(resp => {
+        const answer = String(resp?.answer || '').trim();
+        if (!answer || api.activeId !== targetNoteId) return;
+        if (api.source.slice(from, from + insertion.length) === insertion) {
+          api.edit({ from, to: from + insertion.length, insert: answer }, from + answer.length);
+          api.toast?.(`已由模型（${resolvedCfg.model}）完成原位生成`);
+        }
+      }).catch(() => {
+        api.toast?.('模型未连接，已保留本地结构提纲');
+      });
+    }
   }
   document.addEventListener('keydown', event => {
-    if (event.isComposing || composing || slash.hidden) return;
+    if (composing || api.isComposing?.() || api.shouldSuppressImeKeydown?.(event) || slash.hidden) return;
     if (['ArrowDown', 'ArrowUp'].includes(event.key)) { event.preventDefault(); event.stopImmediatePropagation(); slashIndex = (slashIndex + (event.key === 'ArrowDown' ? 1 : -1) + slashItems.length) % slashItems.length; updateSlash(); slash.children[slashIndex]?.scrollIntoView({ block: 'nearest' }); }
     else if (['Enter', 'Tab'].includes(event.key)) { event.preventDefault(); event.stopImmediatePropagation(); applySlash(slashItems[slashIndex]); }
-    else if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); dismissedSlash = slashTrigger.from + ':' + slashTrigger.query; slash.hidden = true; }
+    else if (event.key === 'Escape') { event.preventDefault(); event.stopImmediatePropagation(); dismissedSlash = slashTrigger.from + ':' + slashTrigger.query; hideSlashMenu(); }
   }, true);
-  document.addEventListener('compositionstart', () => { composing = true; slash.hidden = true; }, true);
-  document.addEventListener('compositionend', () => { composing = false; requestAnimationFrame(updateSlash); }, true);
-  document.addEventListener('pointerdown', event => { if (!event.target.closest('#slash-menu,.editor-pane')) slash.hidden = true; }, true);
+  document.addEventListener('compositionstart', () => { composing = true; hideSlashMenu(); }, true);
+  document.addEventListener('compositionend', () => { composing = false; setTimeout(updateSlash, 52); }, true);
+  document.addEventListener('pointerdown', event => { if (!event.target.closest('#slash-menu,.editor-pane')) hideSlashMenu(); }, true);
 
   function openRename() {
     const note = api.graph?.nodeMap.get(api.activeId); if (!note?.exists) return;
@@ -225,7 +291,7 @@ export function mountPhaseTwo(api) {
     const present = Boolean(api.graph?.nodeMap.get(api.activeId)?.exists);
     propertiesButton.disabled = !present; renameButton.disabled = !present;
   }
-  find('#settings-dialog').addEventListener('close', () => { slash.hidden = true; });
+  find('#settings-dialog').addEventListener('close', () => { hideSlashMenu(); });
   refresh();
   return { refresh, updateSlash, openVaultManager: () => vaultManager.open(), refreshManagement: () => { if (groups.get('knowledge').details.open) vaultManager.load(); } };
 }

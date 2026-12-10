@@ -5,8 +5,18 @@ import { queryDatabasePage } from './database-query.mjs';
 import { queryGraphSnapshot } from './graph-query.mjs';
 import { cacheChecksum } from './index-cache.mjs';
 import { searchVaultContext } from './ai-retrieval.mjs';
+import {
+  normalizeExternalVectorInput,
+  runControlledReactRetrieval,
+} from './portable-sqlite-react.mjs';
 import { checkManuscriptConsistency, buildCrossChapterEntityTimelineMatrix } from './ai-assistant.mjs';
 import { evaluateSkillNote } from './ai-skills.mjs';
+import {
+  buildActiveSkillPromptDirective,
+  distillRevisionTrajectorySkill,
+  evaluateGroundedAnswerEvolutionValue,
+  parseSkillRuntimeProfile,
+} from './skill-qa-evolution.mjs';
 import { discoverSmartWikiLinks } from './smart-wikilinks.mjs';
 import { analyzeOrphanWeaving, generateKnowledgeDigest } from './knowledge-synthesis.mjs';
 import { extractFlashcardsFromNotes } from './spaced-repetition.mjs';
@@ -14,6 +24,7 @@ import { diagnoseVaultHealth } from './vault-doctor.mjs';
 import { createVaultSnapshot, diffVaultSnapshot } from './vault-snapshot.mjs';
 import { runLocalMcpAgentSession, computeFolderSyncPlan, buildMirrorSimulationFixture } from './local-agent-sync.mjs';
 import { runKarpathyWikiCompiler, buildCognitiveEvolutionChronicle, computeThermodynamicAwakening } from './karpathy-wiki-chronicle.mjs';
+import { planKiwiEvolutionCycle } from './kiwi-evolution-engine.mjs';
 
 export class IndexSynchronizationService {
   constructor({ cache, yieldTask = () => new Promise(resolve => setTimeout(resolve, 0)), now = () => performance.now(), budgetMs = 20000, chunkSize = 32 }) {
@@ -59,7 +70,16 @@ export class IndexSynchronizationService {
         }));
         const subkind = options.subkind || 'search';
         if (subkind === 'search') {
-          result = { ...searchVaultContext(graph.notes, { ...options, versions }), vaultKey: this.scope };
+          const extVecMap = normalizeExternalVectorInput(options.externalVectors || options.externalVectorMap);
+          result = { ...searchVaultContext(graph.notes, { ...options, versions, externalVectorMap: extVecMap }), vaultKey: this.scope };
+        } else if (subkind === 'react-search') {
+          const extVecMap = normalizeExternalVectorInput(options.externalVectors || options.externalVectorMap);
+          const reactRes = await runControlledReactRetrieval(graph.notes, {
+            ...options,
+            versions,
+            externalVectorMap: extVecMap,
+          });
+          result = { ...reactRes, vaultKey: this.scope };
         } else if (subkind === 'consistency') {
           result = { ...checkManuscriptConsistency(graph.notes, { ...options, versions }), vaultKey: this.scope };
         } else if (subkind === 'entity-timeline-matrix') {
@@ -88,6 +108,8 @@ export class IndexSynchronizationService {
           result = { ...runLocalMcpAgentSession(graph.notes, options), vaultKey: this.scope };
         } else if (subkind === 'karpathy-compiler') {
           result = { ...runKarpathyWikiCompiler(graph.notes, options), vaultKey: this.scope };
+        } else if (subkind === 'kiwi-evolution') {
+          result = { ...planKiwiEvolutionCycle(graph.notes, { ...options, versions }), vaultKey: this.scope };
         } else if (subkind === 'cognitive-chronicle') {
           result = { ...buildCognitiveEvolutionChronicle(graph.notes, options), vaultKey: this.scope };
         } else if (subkind === 'thermodynamic-awakening') {
@@ -103,13 +125,60 @@ export class IndexSynchronizationService {
           const sources = [];
           for (const note of graph.notes) {
             const version = versions.get(note.id) || '';
-            if (note.metadata?.category === 'skill') {
-              skills.push({ id: note.id, title: note.title, relativePath: note.relativePath, version, evaluation: evaluateSkillNote(note, versions) });
+            if (note.metadata?.category === 'skill' || String(note.relativePath || '').replaceAll('\\', '/').toLocaleLowerCase().startsWith('skills/')) {
+              const profile = parseSkillRuntimeProfile(note);
+              const evaluation = evaluateSkillNote(note, versions);
+              skills.push({
+                id: note.id,
+                title: note.title,
+                relativePath: note.relativePath,
+                version,
+                enabled: profile.enabled,
+                origin: profile.origin,
+                promptRules: profile.promptRules,
+                evaluation,
+              });
             } else {
               sources.push({ id: note.id, title: note.title, relativePath: note.relativePath, folder: note.folder, category: note.metadata?.category || '', version });
             }
           }
-          result = { skills, sources: sources.slice(0, 100), vaultKey: this.scope };
+          const activeDirective = buildActiveSkillPromptDirective(skills);
+          const trajectorySummary = Array.isArray(options.trajectoryEvents)
+            ? distillRevisionTrajectorySkill(options.trajectoryEvents, graph.notes, {
+                versions,
+                customSkillName: options.customSkillName || '',
+              })
+            : null;
+          result = { skills, sources: sources.slice(0, 100), activeDirective, trajectorySummary, vaultKey: this.scope };
+        } else if (subkind === 'qa-evolution-score') {
+          const activeSkills = graph.notes
+            .filter(n => n.metadata?.category === 'skill' || String(n.relativePath || '').replaceAll('\\', '/').toLocaleLowerCase().startsWith('skills/'))
+            .map(n => ({
+              ...parseSkillRuntimeProfile(n),
+              evaluation: evaluateSkillNote(n, versions),
+            }));
+          result = {
+            qaScore: evaluateGroundedAnswerEvolutionValue(options.response || {}, graph.notes, {
+              question: options.question || '',
+              remoteModelAnswer: options.remoteModelAnswer || '',
+            }),
+            activeDirective: buildActiveSkillPromptDirective(activeSkills),
+            vaultKey: this.scope,
+          };
+        } else if (subkind === 'vault-notes-snapshot') {
+          result = {
+            notes: graph.notes.map(note => ({
+              id: note.id,
+              title: note.title,
+              name: note.name,
+              relativePath: note.relativePath,
+              folder: note.folder,
+              metadata: note.metadata,
+              source: note.source,
+              version: versions.get(note.id) || '',
+            })),
+            vaultKey: this.scope,
+          };
         } else {
           const folders = graph.foldersIndex.map(f => f.folder);
           const projects = graph.notes.filter(n => n.metadata?.category === 'project').map(n => ({ id: n.id, title: n.title }));

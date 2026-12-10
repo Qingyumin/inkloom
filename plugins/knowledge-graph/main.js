@@ -18,6 +18,7 @@ export function activate(api) {
   api.registerSetting({ id: 'show-local', name: '右栏显示局部图谱', type: 'boolean', default: true });
   api.registerSetting({ id: 'layout', name: '布局方式', type: 'choice', default: 'force', options: [{ label: '力导向', value: 'force' }, { label: '环形', value: 'radial' }, { label: '目录分组', value: 'folders' }, { label: '能级分层', value: 'trophic' }] });
   api.registerSetting({ id: 'visual-style', name: '节点样式', type: 'choice', default: 'atlas', options: [{ label: '图集', value: 'atlas' }, { label: '线稿', value: 'minimal' }, { label: '星图', value: 'constellation' }] });
+  api.registerSetting({ id: 'render-engine', name: '星图渲染引擎', type: 'choice', default: 'auto', options: [{ label: '自动 (WebGL 硬件加速优先)', value: 'auto' }, { label: '强制 Canvas 2D (兼容回退)', value: 'canvas2d' }] });
   api.registerSetting({ id: 'node-scale', name: '节点大小', type: 'number', min: .6, max: 1.8, default: 1 });
   api.registerSetting({ id: 'spacing', name: '布局间距', type: 'number', min: 50, max: 220, default: 115 });
   api.registerSetting({ id: 'link-opacity', name: '连线不透明度', type: 'number', min: .1, max: 1, default: .5 });
@@ -33,7 +34,7 @@ export function activate(api) {
     const toolbar = element('div', local ? 'local-graph-header' : 'global-graph-toolbar');
     const controls = element('div', local ? 'local-graph-controls' : 'graph-search-controls');
     let depth; let tags; let tagFilter; let search; let layoutSelect; let styleSelect;
-    let analyticsBar; let communityPills; let pathStartSelect; let pathEndSelect; let pathFindBtn; let pathClearBtn; let pathResultBar;
+    let analyticsBar; let communityPills; let pathStartSelect; let pathEndSelect; let pathFindBtn; let pathClearBtn; let pathResultBar; let rendererModeSelect; let rendererBackendBadge;
     let activeCommunityId = ''; let activePathResult = null; let lastProjectedBoardInfo = '';
     if (local) {
       toolbar.append(element('span', '', '局部图谱'));
@@ -94,7 +95,16 @@ export function activate(api) {
           graphProjectWhiteboardBtn.disabled = false;
         }
       };
-      pathControls.append(pathStartSelect, element('span', 'graph-path-arrow', '→'), pathEndSelect, pathFindBtn, pathClearBtn, graphProjectWhiteboardBtn, graphOpenWindowBtn);
+      rendererModeSelect = element('select', 'graph-tag-select');
+      rendererModeSelect.id = 'graph-renderer-mode-select';
+      rendererModeSelect.setAttribute('aria-label', '星图渲染引擎模式');
+      rendererModeSelect.append(
+        new Option('⚡ 自动 (WebGL 加速)', 'auto'),
+        new Option('🖌️ Canvas 2D 兼容', 'canvas2d')
+      );
+      rendererBackendBadge = element('span', 'graph-path-summary-badge', '引擎检测中');
+      rendererBackendBadge.id = 'graph-renderer-backend-badge';
+      pathControls.append(pathStartSelect, element('span', 'graph-path-arrow', '→'), pathEndSelect, pathFindBtn, pathClearBtn, graphProjectWhiteboardBtn, graphOpenWindowBtn, rendererModeSelect, rendererBackendBadge);
       pathfinderMenu.append(pathfinderTrigger, pathControls);
       pathResultBar = element('div', 'graph-path-result-bar'); pathResultBar.id = 'graph-path-result-bar';
       analyticsBar.append(communityPills, pathfinderMenu);
@@ -115,16 +125,42 @@ export function activate(api) {
     }
     container.append(stage);
     let selected = null; let result; let request = 0; let timer; let opening = false; let cacheKey = ''; let loadedKey = ''; let persistTimer; let persistEnabled = Boolean(api.getSetting('persist-layout'));
-    const graph = new LoomGraphView(canvas, { mode, state: remembered[mode], onSelectNode: node => follow(node), onHoverNode: node => inspect(node) });
+    const syncRendererBadge = () => {
+      if (local || !rendererBackendBadge) return;
+      const backend = canvas.dataset.renderBackend || 'canvas2d';
+      const fallback = canvas.dataset.webglFallbackReason || '';
+      rendererBackendBadge.textContent = backend.startsWith('webgl')
+        ? `⚡ ${backend.toUpperCase()} 硬件加速`
+        : fallback === 'forced-canvas2d'
+          ? '🖌️ Canvas 2D'
+          : fallback
+            ? '🛡️ Canvas 2D 无损回退'
+            : '🖌️ Canvas 2D';
+      rendererBackendBadge.dataset.backend = backend;
+    };
+    const graph = new LoomGraphView(canvas, {
+      mode,
+      state: remembered[mode],
+      rendererMode: api.getSetting('render-engine') || 'auto',
+      onSelectNode: node => follow(node),
+      onHoverNode: node => inspect(node),
+      onBackendChange: () => {
+        syncRendererBadge();
+        updateStatus(false);
+      },
+    });
     const persist = async () => { if (!cacheKey || !persistEnabled) return; const state = graph.captureState(); if (state) { const saved = await saveGraphState(cacheKey, state); if (!scope.signal.aborted) canvas.dataset.persistedLayout = saved ? 'true' : 'failed'; } };
     const schedulePersist = () => { clearTimeout(persistTimer); persistTimer = setTimeout(() => persist().catch(() => {}), 150); };
     const updateStatus = (persistChanges = true) => {
       if (scope.signal.aborted || !result) return;
+      syncRendererBadge();
       const state = ({ running: '计算中', 'budget-limited': '预算内近似', failed: '布局失败', manual: '手动布局' })[canvas.dataset.layoutState];
-      status.textContent = `${result.nodes.length} 节点 · ${result.edges.length} 连线${state ? ' · ' + state : ''}${canvas.dataset.persistedLayout === 'failed' ? ' · 布局缓存不可用' : ''}${lastProjectedBoardInfo ? ' · ' + lastProjectedBoardInfo : ''}`;
+      const backend = canvas.dataset.renderBackend || 'canvas2d';
+      const backendTag = backend.startsWith('webgl') ? 'WebGL 加速' : (canvas.dataset.webglFallbackReason === 'webgl-context-lost' ? '2D 自愈回退' : 'Canvas 2D');
+      status.textContent = `${result.nodes.length} 节点 · ${result.edges.length} 连线 · ${backendTag}${state ? ' · ' + state : ''}${canvas.dataset.persistedLayout === 'failed' ? ' · 布局缓存不可用' : ''}${lastProjectedBoardInfo ? ' · ' + lastProjectedBoardInfo : ''}`;
       if (persistChanges && ['ready', 'budget-limited', 'manual'].includes(canvas.dataset.layoutState)) schedulePersist();
     };
-    const layoutObserver = new MutationObserver(records => updateStatus(records.some(record => record.attributeName === 'data-layout-state'))); layoutObserver.observe(canvas, { attributes: true, attributeFilter: ['data-layout-state', 'data-persisted-layout'] });
+    const layoutObserver = new MutationObserver(records => updateStatus(records.some(record => record.attributeName === 'data-layout-state'))); layoutObserver.observe(canvas, { attributes: true, attributeFilter: ['data-layout-state', 'data-persisted-layout', 'data-render-backend'] });
     scope.own(() => layoutObserver.disconnect());
     function inspect(node) {
       if (local) return;
@@ -339,7 +375,14 @@ export function activate(api) {
           ? { scope: 'local', depth: api.getSetting('local-depth') || 1, includeTagLinks: Boolean(api.getSetting('local-tags')) }
           : { ...filters, scope: 'global', ...(dismissedEdges.length ? { dismissedEdges } : {}) };
         const data = await api.queryGraph(query, { signal: scope.signal, key: 'graph-' + (local ? 'local' : 'global') }); if (scope.signal.aborted || current !== request) return;
-        graph.setAppearance({ layout: api.getSetting('layout'), visualStyle: api.getSetting('visual-style'), nodeScale: api.getSetting('node-scale'), spacing: api.getSetting('spacing'), linkOpacity: api.getSetting('link-opacity') });
+        graph.setAppearance({
+          layout: api.getSetting('layout'),
+          visualStyle: api.getSetting('visual-style'),
+          nodeScale: api.getSetting('node-scale'),
+          spacing: api.getSetting('spacing'),
+          linkOpacity: api.getSetting('link-opacity'),
+          rendererMode: api.getSetting('render-engine') || 'auto',
+        });
         cacheKey = JSON.stringify([data.vaultKey || '', mode, local ? data.centerId : 'global', query]);
         if (loadedKey !== cacheKey && persistEnabled) { loadedKey = cacheKey; const saved = await loadGraphState(cacheKey); if (scope.signal.aborted || current !== request) return; if (saved) graph.savedState = saved; }
         result = data;
@@ -347,6 +390,7 @@ export function activate(api) {
         if (local) { depth.value = String(query.depth); tags.checked = query.includeTagLinks; }
         else {
           layoutSelect.value = api.getSetting('layout'); styleSelect.value = api.getSetting('visual-style');
+          if (rendererModeSelect) rendererModeSelect.value = api.getSetting('render-engine') || 'auto';
           tagFilter.replaceChildren(new Option('全部标签', ''), ...data.tags.map(item => new Option('#' + item.tag + ' (' + item.count + ')', item.tag))); tagFilter.value = filters.tag;
           for (const button of toolbar.querySelectorAll('[data-graph-mode]')) { const active = button.dataset.graphMode === filters.mode; button.classList.toggle('active', active); button.setAttribute('aria-pressed', String(active)); }
           if (selected) { selected = data.nodes.find(node => node.id === selected.id) || null; inspect(selected); }
@@ -391,11 +435,28 @@ export function activate(api) {
       else if (event.target === tagFilter) { filters.tag = tagFilter.value; refresh(); }
       else if (event.target === layoutSelect) api.setSetting('layout', layoutSelect.value).catch(error => { status.textContent = error.message; });
       else if (event.target === styleSelect) api.setSetting('visual-style', styleSelect.value).catch(error => { status.textContent = error.message; });
+      else if (event.target === rendererModeSelect) {
+        graph.setRendererMode(rendererModeSelect.value);
+        syncRendererBadge();
+        updateStatus(false);
+        api.setSetting('render-engine', rendererModeSelect.value).catch(error => { status.textContent = error.message; });
+      }
     }, { signal: scope.signal });
     search?.addEventListener('input', () => { filters.query = search.value; clearTimeout(timer); timer = setTimeout(refresh, 100); }, { signal: scope.signal });
     for (const event of ['pointerup', 'wheel']) canvas.addEventListener(event, schedulePersist, { signal: scope.signal });
     scope.own(api.on('vault.changed', refresh)); scope.own(api.on('workspace.active', refresh));
-    scope.own(api.on('settings.changed', event => { if (event.pluginId === api.pluginId) return refresh(); }));
+    scope.own(api.on('settings.changed', event => {
+      if (event.pluginId !== api.pluginId) return;
+      if (event.key === 'render-engine') {
+        const nextEngine = api.getSetting('render-engine') || 'auto';
+        if (rendererModeSelect) rendererModeSelect.value = nextEngine;
+        graph.setRendererMode(nextEngine);
+        syncRendererBadge();
+        updateStatus(false);
+        return;
+      }
+      return refresh();
+    }));
     scope.own(api.on('workspace.appearance', () => graph.render()));
     refresh();
     return () => { request++; clearTimeout(timer); clearTimeout(persistTimer); remembered[mode] = graph.captureState(); if (cacheKey && persistEnabled && remembered[mode]) saveGraphState(cacheKey, remembered[mode]).catch(() => {}); graph.dispose(); stage.remove(); };

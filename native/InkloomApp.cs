@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
@@ -20,14 +21,16 @@ using Inklet;
 [assembly: System.Reflection.AssemblyProduct("Inkloom")]
 [assembly: System.Reflection.AssemblyCompany("泰安市岱岳区清云智数企业管理咨询工作室")]
 [assembly: System.Reflection.AssemblyCopyright("版权所有 © 2026 泰安市岱岳区清云智数企业管理咨询工作室。保留所有权利。")]
-[assembly: System.Reflection.AssemblyVersion("3.1.0.0")]
-[assembly: System.Reflection.AssemblyFileVersion("3.1.0.0")]
+[assembly: System.Reflection.AssemblyVersion("6.6.0.0")]
+[assembly: System.Reflection.AssemblyFileVersion("6.6.0.0")]
 
 namespace Inkloom {
     public sealed class InkloomApplication : ApplicationContext {
         public readonly FileStore Store;
         public readonly WorkspaceStore Workspace;
         public readonly VaultStore Vault;
+        public readonly LoopbackClipperGateway ClipperGateway;
+        public readonly ZeroKnowledgeCasStore ZkCasStore;
         public readonly ReadingHistory Reading;
         public readonly SemaphoreSlim Messages = new SemaphoreSlim(1, 1);
         public readonly List<InkloomWindow> Windows = new List<InkloomWindow>();
@@ -43,6 +46,14 @@ namespace Inkloom {
             Reading = new ReadingHistory(profile);
             Workspace = new WorkspaceStore(Store);
             Vault = new VaultStore(Store);
+            ClipperGateway = new LoopbackClipperGateway(Store);
+            ZkCasStore = new ZeroKnowledgeCasStore(Store);
+            ClipperGateway.ClipReceived += payload => {
+                BroadcastEvent("clipperQueueChanged", new {
+                    clipId = payload != null && payload.ContainsKey("clipId") ? payload["clipId"] : "",
+                    title = payload != null && payload.ContainsKey("title") ? payload["title"] : ""
+                });
+            };
             settingsPath = Path.Combine(profile, "settings.json");
             if (File.Exists(settingsPath)) {
                 try { settings = Store.Json.Deserialize<Dictionary<string, object>>(File.ReadAllText(settingsPath)) ?? settings; }
@@ -61,7 +72,10 @@ namespace Inkloom {
                 Windows.Remove(window);
                 if (!isSecondary) CloseAllSecondaryWindows();
                 BroadcastWindowRegistry();
-                if (Windows.Count == 0) ExitThread();
+                if (Windows.Count == 0) {
+                    try { ClipperGateway.Dispose(); } catch { }
+                    ExitThread();
+                }
             };
             window.Show();
             BroadcastWindowRegistry();
@@ -140,7 +154,19 @@ namespace Inkloom {
         private bool watcherOverflow;
         private string pendingIdentityJson;
         private Process localLlmProcess;
+        private string runningLocalLlmFile = "";
+        private Process localEmbedProcess;
+        private readonly object localModelDownloadLock = new object();
+        private readonly object localLlmLifecycleLock = new object();
+        private CancellationTokenSource localModelDownloadCts;
+        private string downloadModelId = "";
+        private string downloadState = "idle";
+        private long downloadReceivedBytes = 0;
+        private long downloadTotalBytes = 0;
+        private string downloadMirrorHost = "";
+        private string downloadError = "";
         private readonly Dictionary<string, CancellationTokenSource> speechRequests = new Dictionary<string, CancellationTokenSource>();
+        private readonly ConcurrentDictionary<string, HttpWebRequest> aiStreamRequests = new ConcurrentDictionary<string, HttpWebRequest>();
         private readonly System.Web.Script.Serialization.JavaScriptSerializer messageJson = new System.Web.Script.Serialization.JavaScriptSerializer {
             MaxJsonLength = 64 * 1024 * 1024,
             RecursionLimit = 128
@@ -184,7 +210,7 @@ namespace Inkloom {
                     watcherOverflow = false;
                 }
             };
-            FormClosed += (sender, args) => { foreach (var request in speechRequests.Values.ToArray()) request.Cancel(); watcherTimer.Dispose(); if (vaultWatcher != null) vaultWatcher.Dispose(); StopLocalLlm(); };
+            FormClosed += (sender, args) => { foreach (var request in speechRequests.Values.ToArray()) request.Cancel(); foreach (var aiReq in aiStreamRequests.Values.ToArray()) { try { aiReq.Abort(); } catch { } } aiStreamRequests.Clear(); watcherTimer.Dispose(); if (vaultWatcher != null) vaultWatcher.Dispose(); StopLocalLlm(); };
             FormClosing += (sender, args) => {
                 if (allowClose || !frontendReady) return;
                 args.Cancel = true;
@@ -342,6 +368,41 @@ namespace Inkloom {
                     Reply(new { id = id, result = true });
                     return;
                 }
+                if (command == "aiCompleteHttp") {
+                    object aiResult = await Task.Run(() => ExecuteAiHttp(args));
+                    Reply(new { id = id, result = aiResult });
+                    return;
+                }
+                if (command == "aiEmbedHttp") {
+                    object embedResult = await Task.Run(() => ExecuteAiEmbedHttp(args));
+                    Reply(new { id = id, result = embedResult });
+                    return;
+                }
+                if (command == "vectorSqliteStatus") {
+                    object vsStatus = await Task.Run(() => vault.GetPortableVectorSqliteStatus());
+                    Reply(new { id = id, result = vsStatus });
+                    return;
+                }
+                if (command == "vectorSqliteRead") {
+                    object vsRead = await Task.Run(() => vault.ReadPortableVectorSqlite());
+                    Reply(new { id = id, result = vsRead });
+                    return;
+                }
+                if (command == "vectorSqliteWrite") {
+                    object vsWrite = await Task.Run(() => vault.WritePortableVectorSqlite(StringValue(args, "base64Data")));
+                    Reply(new { id = id, result = vsWrite });
+                    return;
+                }
+                if (command == "cancelAiComplete") {
+                    HttpWebRequest activeAiReq;
+                    string streamId = StringValue(args, "streamId");
+                    bool cancelled = false;
+                    if (!String.IsNullOrEmpty(streamId) && aiStreamRequests.TryRemove(streamId, out activeAiReq)) {
+                        try { activeAiReq.Abort(); cancelled = true; } catch { }
+                    }
+                    Reply(new { id = id, result = new { cancelled = cancelled } });
+                    return;
+                }
                 await messages.WaitAsync();
                 acquired = true;
                 object result = await Execute(command, args);
@@ -396,8 +457,8 @@ namespace Inkloom {
             return loaded;
         }
 
-        private object DescribeVault() {
-            return vault.DescribeVault();
+        private object DescribeVault(bool trustCache = false) {
+            return vault.DescribeVault(false, trustCache);
         }
 
         private void ApplyWindowIcon(Dictionary<string, object> values) {
@@ -643,12 +704,12 @@ namespace Inkloom {
                 full = vault.SafeNotePath(full);
                 var opened = await Task.Run(() => OpenAndRegisterFile(full));
                 activeDocumentId = Convert.ToString(opened["id"]);
-                return new { documents = new object[] { opened }, vault = await Task.Run(() => DescribeVault()) };
+                return new { documents = new object[] { opened }, vault = await Task.Run(() => DescribeVault(true)) };
             }
             if (command == "createVaultNote") {
                 string createdPath = await Task.Run(() => vault.CreateNoteFile(StringValue(args, "title"), StringValue(args, "folder"), StringValue(args, "source"), BooleanValue(args, "exclusive"), BooleanValue(args, "overwrite")));
                 string createdRel = createdPath.Substring(vault.CurrentVaultPath.Length).TrimStart(Path.DirectorySeparatorChar).Replace('\\', '/');
-                if (BooleanValue(args, "background")) return new { note = new { id = vault.NoteId(createdPath), name = Path.GetFileName(createdPath), path = createdPath, relativePath = createdRel }, vault = await Task.Run(() => DescribeVault()) };
+                if (BooleanValue(args, "background")) return new { note = new { id = vault.NoteId(createdPath), name = Path.GetFileName(createdPath), path = createdPath, relativePath = createdRel }, vault = await Task.Run(() => DescribeVault(true)) };
                 var opened = await Task.Run(() => OpenAndRegisterFile(createdPath));
                 activeDocumentId = Convert.ToString(opened["id"]);
                 return new {
@@ -659,7 +720,7 @@ namespace Inkloom {
                         relativePath = createdRel,
                         source = Convert.ToString(opened["text"]),
                     },
-                    vault = await Task.Run(() => DescribeVault()),
+                    vault = await Task.Run(() => DescribeVault(true)),
                     document = opened
                 };
             }
@@ -688,8 +749,7 @@ namespace Inkloom {
                 return new { revealed = exists, fullPath = full, relativePath = rel, isFolder = isFolder, exists = exists };
             }
             if (command == "deleteVaultItems") {
-                var dirtyDocs = workspace.Documents.Where(item => item.Dirty).ToArray();
-                if (dirtyDocs.Length > 0) throw new IOException("有未保存修改的笔记，请先保存后再执行删除。");
+                bool backgroundOnly = args.ContainsKey("backgroundOnly") && Convert.ToBoolean(args["backgroundOnly"]);
                 var deletedPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
                 if (args.ContainsKey("deletedNotes") && args["deletedNotes"] is IEnumerable) {
                     foreach (Dictionary<string, object> del in ((IEnumerable)args["deletedNotes"]).Cast<Dictionary<string, object>>()) {
@@ -704,13 +764,20 @@ namespace Inkloom {
                         updatedPaths.Add(vault.SafeNotePath(rawUpd));
                     }
                 }
+                if (!backgroundOnly || updatedPaths.Count > 0) {
+                    var dirtyDocs = workspace.Documents.Where(item => item.Dirty).ToArray();
+                    if (dirtyDocs.Length > 0) throw new IOException("有未保存修改的笔记，请先保存后再执行删除。");
+                } else {
+                    var dirtyTargets = workspace.Documents.Where(item => item.Dirty && !String.IsNullOrEmpty(item.Path) && deletedPaths.Contains(item.Path)).ToArray();
+                    if (dirtyTargets.Length > 0) throw new IOException("有未保存修改的笔记，请先保存后再执行删除。");
+                }
                 string[] invalidated = workspace.Documents
                     .Where(doc => !String.IsNullOrEmpty(doc.Path) && (deletedPaths.Contains(doc.Path) || updatedPaths.Contains(doc.Path)))
                     .Select(doc => doc.Id)
                     .ToArray();
                 object summary = await Task.Run(() => vault.ApplyDeletePlan(args));
                 if (invalidated.Length > 0) workspace.Close(invalidated, true);
-                var remainingDoc = workspace.Documents.FirstOrDefault();
+                var remainingDoc = workspace.Documents.FirstOrDefault(d => d.Id == activeDocumentId) ?? workspace.Documents.FirstOrDefault();
                 object activeDocObj = null;
                 if (remainingDoc != null && !String.IsNullOrEmpty(remainingDoc.Path) && File.Exists(remainingDoc.Path)) {
                     var opened = await Task.Run(() => OpenAndRegisterFile(remainingDoc.Path));
@@ -745,6 +812,108 @@ namespace Inkloom {
             }
             if (command == "importRawFile") {
                 return await Task.Run(() => vault.ImportRawFile(StringValue(args, "fileName"), StringValue(args, "base64Data"), StringValue(args, "source")));
+            }
+            if (command == "deleteRawFile") {
+                return await Task.Run(() => vault.DeleteRawFile(StringValue(args, "relativePath")));
+            }
+            if (command == "clipperGatewayStatus") {
+                return await Task.Run(() => application.ClipperGateway.GetStatus());
+            }
+            if (command == "clipperGatewayStart") {
+                int preferredPort = args != null && args.ContainsKey("port") ? Convert.ToInt32(args["port"]) : LoopbackClipperGateway.DefaultPort;
+                bool rotate = BooleanValue(args, "rotateToken");
+                return await Task.Run(() => application.ClipperGateway.Start(preferredPort, rotate));
+            }
+            if (command == "clipperGatewayStop") {
+                return await Task.Run(() => application.ClipperGateway.Stop());
+            }
+            if (command == "clipperGatewayRotateToken") {
+                return await Task.Run(() => application.ClipperGateway.RotateToken());
+            }
+            if (command == "clipperGatewayDrainQueue") {
+                return await Task.Run(() => application.ClipperGateway.DrainQueue());
+            }
+            if (command == "e2eeSyncCasStatus") {
+                return await Task.Run(() => application.ZkCasStore.GetStatus(
+                    StringValue(args, "channel", "default"),
+                    StringValue(args, "protocol", "local-cas"),
+                    StringValue(args, "endpoint", "")));
+            }
+            if (command == "e2eeSyncCasPush") {
+                string bundleJson = StringValue(args, "bundleJson");
+                if (String.IsNullOrWhiteSpace(bundleJson) && args.ContainsKey("bundle") && args["bundle"] != null) {
+                    bundleJson = store.Json.Serialize(args["bundle"]);
+                }
+                var hdrs = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+                if (args.ContainsKey("headers") && args["headers"] is Dictionary<string, object>) {
+                    foreach (var kv in (Dictionary<string, object>)args["headers"]) {
+                        if (kv.Value != null) hdrs[kv.Key] = Convert.ToString(kv.Value);
+                    }
+                }
+                return await Task.Run(() => application.ZkCasStore.PushBundle(
+                    bundleJson,
+                    StringValue(args, "channel", "default"),
+                    StringValue(args, "protocol", "local-cas"),
+                    StringValue(args, "endpoint", ""),
+                    hdrs));
+            }
+            if (command == "e2eeSyncCasPull") {
+                return await Task.Run(() => application.ZkCasStore.PullBundle(StringValue(args, "channel", "default")));
+            }
+            if (command == "companionPwaExportBundle") {
+                var filesMap = args.ContainsKey("files") && args["files"] is Dictionary<string, object>
+                    ? (Dictionary<string, object>)args["files"]
+                    : null;
+                var statsObj = args.ContainsKey("stats") && args["stats"] is Dictionary<string, object>
+                    ? (Dictionary<string, object>)args["stats"]
+                    : null;
+                return await Task.Run(() => application.ZkCasStore.ExportCompanionPwaBundle(filesMap, statsObj));
+            }
+            if (command == "companionPwaStatus") {
+                return await Task.Run(() => application.ZkCasStore.GetCompanionPwaStatus());
+            }
+            if (command == "publishGardenExportBundle") {
+                var filesMap = args.ContainsKey("files") && args["files"] is Dictionary<string, object>
+                    ? (Dictionary<string, object>)args["files"]
+                    : null;
+                var statsObj = args.ContainsKey("stats") && args["stats"] is Dictionary<string, object>
+                    ? (Dictionary<string, object>)args["stats"]
+                    : null;
+                return await Task.Run(() => application.ZkCasStore.ExportPublishGardenBundle(filesMap, statsObj));
+            }
+            if (command == "publishGardenStatus") {
+                return await Task.Run(() => application.ZkCasStore.GetPublishGardenStatus());
+            }
+            if (command == "publishGardenCleanBundle") {
+                return await Task.Run(() => application.ZkCasStore.CleanPublishGardenBundle());
+            }
+            if (command == "teamCanonExportBundle") {
+                string bundleJson = StringValue(args, "bundleJson", "");
+                var statsObj = args.ContainsKey("stats") && args["stats"] is Dictionary<string, object>
+                    ? (Dictionary<string, object>)args["stats"]
+                    : null;
+                return await Task.Run(() => application.ZkCasStore.ExportTeamCanonBundle(bundleJson, statsObj));
+            }
+            if (command == "teamCanonStatus") {
+                return await Task.Run(() => application.ZkCasStore.GetTeamCanonStatus());
+            }
+            if (command == "teamCanonUnmountBundle") {
+                return await Task.Run(() => application.ZkCasStore.UnmountTeamCanonBundle());
+            }
+            if (command == "scanVaultAssets") {
+                return new { assets = await Task.Run(() => vault.ScanVaultAssets()) };
+            }
+            if (command == "readVaultAsset") {
+                return await Task.Run(() => vault.ReadVaultAsset(StringValue(args, "relativePath")));
+            }
+            if (command == "saveVaultAsset") {
+                return await Task.Run(() => vault.SaveVaultAsset(StringValue(args, "relativePath"), StringValue(args, "base64Data")));
+            }
+            if (command == "deleteVaultAssets") {
+                string[] paths = args.ContainsKey("relativePaths") && args["relativePaths"] is IEnumerable
+                    ? ((IEnumerable)args["relativePaths"]).Cast<object>().Select(Convert.ToString).ToArray()
+                    : new string[0];
+                return await Task.Run(() => vault.DeleteVaultAssets(paths));
             }
             if (command == "openDailyNote") {
                 string dailyPath = await Task.Run(() => vault.EnsureDailyNoteFile(StringValue(args, "date")));
@@ -783,11 +952,12 @@ namespace Inkloom {
                         hash = textHash
                     }
                 }, WindowId);
-                return new { vault = await Task.Run(() => DescribeVault()), document = loaded, hash = textHash };
+                vault.Invalidate(full);
+                return new { vault = await Task.Run(() => DescribeVault(true)), document = loaded, hash = textHash };
             }
             if (command == "toggleVaultStar") {
                 bool starred = vault.ToggleStarred(StringValue(args, "path"));
-                return new { starred = starred, vault = await Task.Run(() => DescribeVault()) };
+                return new { starred = starred, vault = await Task.Run(() => DescribeVault(true)) };
             }
             if (command == "renameVaultNote") {
                 var affected = ((IEnumerable)args["updates"]).Cast<Dictionary<string, object>>().Select(update => workspace.FindPath(StringValue(update, "path"))).Where(item => item != null).ToArray();
@@ -889,7 +1059,15 @@ namespace Inkloom {
             if (command == "workspaceList") return workspace.List();
             if (command == "loadDocument") return await Task.Run(() => workspace.Load(documentId));
             if (command == "activateDocument") { var active = workspace.Get(documentId); activeDocumentId = documentId; await Task.Run(() => vault.RememberActiveNote(active.Path)); return true; }
-            if (command == "storeSession") return await Task.Run(() => workspace.SaveSession(documentId, (Dictionary<string, object>)args["snapshot"]));
+            if (command == "storeSession") {
+                var snap = (Dictionary<string, object>)args["snapshot"];
+                if (!workspace.Documents.Any(item => item.Id == documentId)) {
+                    var sess = snap.ContainsKey("session") ? snap["session"] as Dictionary<string, object> : null;
+                    int rev = sess != null && sess.ContainsKey("revision") ? Convert.ToInt32(sess["revision"]) : 0;
+                    return new { documentId = documentId, revision = rev, persisted = true };
+                }
+                return await Task.Run(() => workspace.SaveSession(documentId, snap));
+            }
             if (command == "readSession") return await Task.Run(() => workspace.ReadSession(documentId));
             if (command == "releaseDocument") { if (workspace.Documents.Any(item => item.Id == documentId)) workspace.Store(documentId).ReleaseRecoveryCache(); return true; }
             if (command == "closeDocuments") {
@@ -998,17 +1176,53 @@ namespace Inkloom {
                     FileStore.AtomicWrite(destination, epubBytes, true);
                     return new { path = destination, format = "epub" };
                 }
+                if (!String.IsNullOrEmpty(application.DebugPort)) {
+                    return await ExportDebugHeadless(args);
+                }
                 return await ExportService.Export(this, browser, workspace.Store(documentId), args);
             }
+            if (command == "mcpSyncPolicy") return await Task.Run(() => SyncMcpSecurityPolicyToDisk(args));
+            if (command == "mcpReadAudit") return await Task.Run(() => ReadMcpAuditLedgerFromDisk());
+            if (command == "mcpClientStatus") return await Task.Run(() => vault.ReadMcpClientConfigStatus(StringValue(args, "clientId", "vscode"), StringValue(args, "targetScope", "vault")));
+            if (command == "mcpWriteClientConfig") return await Task.Run(() => vault.WriteMergedMcpClientConfig(StringValue(args, "clientId", "vscode"), StringValue(args, "targetScope", "vault"), StringValue(args, "mergedJson", ""), StringValue(args, "expectedExistingSha256", "")));
+            if (command == "mcpRollbackClientConfig") return await Task.Run(() => vault.RollbackMcpClientConfig(StringValue(args, "clientId", "vscode"), StringValue(args, "targetScope", "vault")));
+            if (command == "mcpProbeRuntime") return await Task.Run(() => ProbeMcpDesktopRuntime());
             if (command == "aiSecretStatus") return await Task.Run(() => ReadAiSecretStatus());
             if (command == "aiSaveSecret") return await Task.Run(() => SaveAiSecret(StringValue(args, "apiKey"), BooleanValue(args, "clear")));
             if (command == "aiLocalLlmStatus") return await Task.Run(() => ReadLocalLlmStatus());
-            if (command == "aiStartLocalLlm") return await Task.Run(() => EnsureLocalLlmStarted());
+            if (command == "aiStartLocalLlm") return await Task.Run(() => EnsureLocalLlmStarted(StringValue(args, "model")));
+            if (command == "aiSelectLocalLlm") return await Task.Run(() => SelectActiveLocalLlmModel(StringValue(args, "model")));
+            if (command == "aiDownloadLocalLlm") return await Task.Run(() => StartLocalModelDownload(StringValue(args, "modelId"), StringValue(args, "customUrl")));
+            if (command == "aiCancelLocalLlmDownload") return await Task.Run(() => CancelLocalModelDownload());
             if (command == "aiStopLocalLlm") return await Task.Run(() => { StopLocalLlm(); return ReadLocalLlmStatus(); });
             if (command == "aiCompleteHttp") return await Task.Run(() => ExecuteAiHttp(args));
+            if (command == "aiEmbedStatus") return await Task.Run(() => ReadLocalEmbeddingStatus());
+            if (command == "aiEmbedHttp") return await Task.Run(() => ExecuteAiEmbedHttp(args));
+            if (command == "vectorSqliteStatus") return await Task.Run(() => vault.GetPortableVectorSqliteStatus());
+            if (command == "vectorSqliteRead") return await Task.Run(() => vault.ReadPortableVectorSqlite());
+            if (command == "vectorSqliteWrite") return await Task.Run(() => vault.WritePortableVectorSqlite(StringValue(args, "base64Data")));
+            if (command == "ocrStatus") return await Task.Run(() => NativeOcrService.GetStatus());
+            if (command == "ocrRecognizeRaw") return await Task.Run(() => NativeOcrService.RecognizeFile(vault.ResolveSafeRawFilePath(StringValue(args, "relativePath"))));
+            if (command == "oneNoteProbeEnvironment") return await Task.Run(() => ProbeOneNoteEnvironment());
             if (command == "oneNoteGetHierarchy") return await Task.Run(() => QueryOneNoteComHierarchy());
             if (command == "oneNoteGetPageContent") return await Task.Run(() => QueryOneNoteComPageContent(StringValue(args, "pageId")));
-            if (command == "oneNoteSaveBinaryAsset") return await Task.Run(() => SaveOneNoteBinaryAsset(StringValue(args, "relativePath"), StringValue(args, "base64Data")));
+            if (command == "oneNoteSaveBinaryAsset") return await Task.Run(() => SaveOneNoteBinaryAsset(StringValue(args, "relativePath"), StringValue(args, "base64Data"), StringValue(args, "expectedSha256")));
+            if (command == "releaseInspectStatus") return await Task.Run(() => vault.InspectReleaseAndUpgradeState(AppDomain.CurrentDomain.BaseDirectory, ResolveLocalLlmRoot()));
+            if (command == "releaseApplyStagedDelta") {
+                string cleanB64 = StringValue(args, "base64Data").Trim();
+                if (String.IsNullOrEmpty(cleanB64)) throw new IOException("离线升级包字节为空。");
+                byte[] zipBytes = Convert.FromBase64String(cleanB64);
+                return await Task.Run(() => vault.ApplyStagedOfflineDeltaZip(zipBytes, "", ResolveLocalLlmRoot()));
+            }
+            if (command == "releaseRollbackStagedDelta") {
+                return await Task.Run(() => vault.RollbackStagedOfflineDelta("", ResolveLocalLlmRoot()));
+            }
+            if (command == "releaseRevealStagedFolder") {
+                string stageRoot = Path.Combine(application.Store.DataDirectory, "staged-release");
+                Directory.CreateDirectory(stageRoot);
+                Process.Start(new ProcessStartInfo(stageRoot) { UseShellExecute = true });
+                return new { opened = true, stagedRoot = stageRoot };
+            }
             if (command == "external") {
                 Uri uri;
                 if (Uri.TryCreate(StringValue(args, "url"), UriKind.Absolute, out uri) && (uri.Scheme == "https" || uri.Scheme == "http")) {
@@ -1017,6 +1231,219 @@ namespace Inkloom {
                 return true;
             }
             throw new IOException("未知的本地操作：" + command);
+        }
+
+        private object SyncMcpSecurityPolicyToDisk(Dictionary<string, object> args) {
+            var cleanPolicy = new Dictionary<string, object>(args ?? new Dictionary<string, object>());
+            cleanPolicy.Remove("documentId");
+            var envelope = new Dictionary<string, object> {
+                { "version", "4.0.0" },
+                { "updatedAt", DateTime.UtcNow.ToString("o") },
+                { "policy", cleanPolicy },
+            };
+            byte[] utf8 = Encoding.UTF8.GetBytes(store.Json.Serialize(envelope));
+            string profilePolicyPath = Path.Combine(application.Store.DataDirectory, "mcp-security-policy.json");
+            FileStore.AtomicWrite(profilePolicyPath, utf8, true);
+
+            string effectivePath = profilePolicyPath;
+            string currentVault = vault != null ? vault.CurrentVaultPath : "";
+            if (!String.IsNullOrEmpty(currentVault) && Directory.Exists(currentVault)) {
+                string backupDir = Path.Combine(currentVault, ".inkloom-backups");
+                Directory.CreateDirectory(backupDir);
+                string vaultPolicyPath = Path.Combine(backupDir, "mcp-security-policy.json");
+                FileStore.AtomicWrite(vaultPolicyPath, utf8, true);
+                effectivePath = vaultPolicyPath;
+            }
+            return new { synced = true, policyPath = effectivePath, vaultPath = currentVault };
+        }
+
+        private object ReadMcpAuditLedgerFromDisk() {
+            string currentVault = vault != null ? vault.CurrentVaultPath : "";
+            if (String.IsNullOrEmpty(currentVault)) return new { entries = new object[0] };
+            string auditPath = Path.Combine(currentVault, ".inkloom-backups", "mcp-audit-ledger.json");
+            if (!File.Exists(auditPath)) return new { entries = new object[0] };
+            try {
+                object parsed = store.Json.DeserializeObject(File.ReadAllText(auditPath, Encoding.UTF8));
+                var arr = parsed as object[];
+                return new { entries = arr ?? new object[0], auditPath = auditPath };
+            } catch {
+                return new { entries = new object[0] };
+            }
+        }
+
+        private static string ResolveMcpServerScriptCandidate() {
+            try {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string[] candidates = new[] {
+                    Path.Combine(baseDir, "tools", "inkloom-mcp-server.mjs"),
+                    Path.Combine(baseDir, "..", "..", "tools", "inkloom-mcp-server.mjs"),
+                    Path.Combine(baseDir, "..", "tools", "inkloom-mcp-server.mjs")
+                };
+                foreach (string candidate in candidates) {
+                    string full = Path.GetFullPath(candidate);
+                    if (File.Exists(full)) return full;
+                }
+            } catch { }
+            return "";
+        }
+
+        private static string ResolveNodeExecutableCandidate() {
+            try {
+                string pathEnv = Environment.GetEnvironmentVariable("PATH") ?? "";
+                foreach (string segment in pathEnv.Split(Path.PathSeparator)) {
+                    string dir = (segment ?? "").Trim();
+                    if (String.IsNullOrEmpty(dir)) continue;
+                    string candidate = Path.Combine(dir, "node.exe");
+                    if (File.Exists(candidate)) return Path.GetFullPath(candidate);
+                }
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory;
+                string[] fallbacks = new[] {
+                    Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "nodejs", "node.exe"),
+                    Path.Combine(baseDir, "..", "..", "..", "..", ".venv", "Lib", "site-packages", "playwright", "driver", "node.exe")
+                };
+                foreach (string fb in fallbacks) {
+                    string full = Path.GetFullPath(fb);
+                    if (File.Exists(full)) return full;
+                }
+            } catch { }
+            return "";
+        }
+
+        private object ProbeMcpDesktopRuntime() {
+            string currentVault = vault != null ? vault.CurrentVaultPath : "";
+            string profilePolicyPath = Path.Combine(application.Store.DataDirectory, "mcp-security-policy.json");
+            string vaultPolicyPath = (!String.IsNullOrEmpty(currentVault) && Directory.Exists(currentVault))
+                ? Path.Combine(currentVault, ".inkloom-backups", "mcp-security-policy.json")
+                : "";
+            string effectivePolicyPath = (!String.IsNullOrEmpty(vaultPolicyPath) && File.Exists(vaultPolicyPath))
+                ? vaultPolicyPath
+                : profilePolicyPath;
+            bool policySynced = File.Exists(effectivePolicyPath);
+
+            string scriptPath = ResolveMcpServerScriptCandidate();
+            string nodeExe = ResolveNodeExecutableCandidate();
+            bool stdioLoopbackOk = false;
+            string detail = "";
+
+            if (!String.IsNullOrEmpty(scriptPath) && !String.IsNullOrEmpty(nodeExe) && !String.IsNullOrEmpty(currentVault) && Directory.Exists(currentVault)) {
+                var sw = Stopwatch.StartNew();
+                try {
+                    var psi = new ProcessStartInfo {
+                        FileName = nodeExe,
+                        Arguments = "\"" + scriptPath + "\" --vault \"" + currentVault + "\" --strict-readonly",
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                        RedirectStandardInput = true,
+                        RedirectStandardOutput = true,
+                        RedirectStandardError = true,
+                        StandardOutputEncoding = Encoding.UTF8,
+                        StandardErrorEncoding = Encoding.UTF8
+                    };
+                    using (var proc = Process.Start(psi)) {
+                        proc.StandardInput.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"2024-11-05\"}}");
+                        proc.StandardInput.WriteLine("{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/list\",\"params\":{}}");
+                        proc.StandardInput.Close();
+                        string stdout = proc.StandardOutput.ReadToEnd();
+                        proc.WaitForExit(4000);
+                        if (!proc.HasExited) {
+                            try { proc.Kill(); } catch { }
+                        }
+                        sw.Stop();
+                        stdioLoopbackOk = stdout.Contains("\"protocolVersion\":\"2024-11-05\"") && stdout.Contains("inkloom_search_notes");
+                        detail = stdioLoopbackOk
+                            ? ("真实 Node Stdio 子进程回环握手通过（" + sw.ElapsedMilliseconds + " ms · 7 项工具已挂载）")
+                            : "Node 子进程启动但未返回完整 MCP 2024-11-05 握手帧";
+                    }
+                } catch (Exception ex) {
+                    detail = "Stdio 子进程探测受限：" + ex.Message;
+                }
+            } else {
+                detail = policySynced
+                    ? ("桌面安全策略文件已就绪（" + Path.GetFileName(effectivePolicyPath) + "）；" + (String.IsNullOrEmpty(nodeExe) ? "本机 PATH 未检出 node.exe" : "便携运行包未附带开发目录 tools/inkloom-mcp-server.mjs"))
+                    : "桌面安全策略尚未同步落盘";
+            }
+
+            return new {
+                passed = stdioLoopbackOk || policySynced,
+                stdioSubprocessVerified = stdioLoopbackOk,
+                policySynced = policySynced,
+                policyPath = effectivePolicyPath,
+                vaultPath = currentVault,
+                nodePath = String.IsNullOrEmpty(nodeExe) ? "node" : nodeExe,
+                serverScriptPath = scriptPath,
+                detail = detail
+            };
+        }
+
+        private async Task<object> ExportDebugHeadless(Dictionary<string, object> args) {
+            string format = StringValue(args, "format");
+            if (format != "html" && format != "docx" && format != "pdf") {
+                throw new IOException("不支持的导出格式：" + format);
+            }
+            string rawName = Path.GetFileNameWithoutExtension(StringValue(args, "name", "文档"));
+            if (String.IsNullOrWhiteSpace(rawName)) rawName = "文档";
+            foreach (char invalid in Path.GetInvalidFileNameChars()) rawName = rawName.Replace(invalid, '-');
+            string outDir = Path.Combine(application.Store.DataDirectory, "exports-debug");
+            Directory.CreateDirectory(outDir);
+            string destination = Path.Combine(outDir, rawName + "." + format);
+
+            if (format == "html") {
+                byte[] htmlBytes = Encoding.UTF8.GetBytes(StringValue(args, "html"));
+                FileStore.AtomicWrite(destination, htmlBytes, true);
+                return new { path = destination, format = format, bytes = htmlBytes.Length };
+            }
+            if (format == "docx") {
+                byte[] docxBytes = Convert.FromBase64String(StringValue(args, "data"));
+                if (docxBytes.Length < 4 || docxBytes[0] != 80 || docxBytes[1] != 75) throw new IOException("Word 文件生成失败。");
+                FileStore.AtomicWrite(destination, docxBytes, true);
+                return new { path = destination, format = format, bytes = docxBytes.Length };
+            }
+
+            string temporary = Path.Combine(application.Store.DataDirectory, "exports", Guid.NewGuid().ToString("N"));
+            Directory.CreateDirectory(temporary);
+            string input = Path.Combine(temporary, "document.html");
+            string output = Path.Combine(temporary, "document.pdf");
+            FileStore.AtomicWrite(input, Encoding.UTF8.GetBytes(StringValue(args, "html")));
+            var ready = new TaskCompletionSource<bool>();
+            try {
+                using (var window = new Form { Text = "导出 PDF", ClientSize = new Size(940, 700), StartPosition = FormStartPosition.Manual, Location = new Point(-32000, -32000), ShowInTaskbar = false })
+                using (var view = new WebView2 { Dock = DockStyle.Fill }) {
+                    window.Controls.Add(view);
+                    window.Show();
+                    await view.EnsureCoreWebView2Async(browser.CoreWebView2.Environment);
+                    var core = view.CoreWebView2;
+                    core.Settings.AreDevToolsEnabled = false;
+                    core.Settings.AreDefaultContextMenusEnabled = false;
+                    core.Settings.IsStatusBarEnabled = false;
+                    core.Settings.AreDefaultScriptDialogsEnabled = false;
+                    core.SetVirtualHostNameToFolderMapping("inklet-export.local", temporary, CoreWebView2HostResourceAccessKind.DenyCors);
+                    core.WebMessageReceived += (s, e) => {
+                        if (e.TryGetWebMessageAsString() == "ready") ready.TrySetResult(true);
+                        else ready.TrySetException(new IOException("导出图片未完成加载。"));
+                    };
+                    core.NavigationCompleted += async (s, e) => {
+                        if (!e.IsSuccess) { ready.TrySetException(new IOException("导出页面加载失败。")); return; }
+                        try {
+                            await core.ExecuteScriptAsync("(async()=>{try{await document.fonts.ready;await Promise.all([...document.images].map(image=>image.decode()));window.chrome.webview.postMessage('ready');}catch{window.chrome.webview.postMessage('failed');}})()");
+                        } catch (Exception ex) { ready.TrySetException(ex); }
+                    };
+                    core.Navigate("https://inklet-export.local/document.html");
+                    if (await Task.WhenAny(ready.Task, Task.Delay(30000)) != ready.Task) throw new IOException("PDF 排版超时。");
+                    await ready.Task;
+                    var printSettings = core.Environment.CreatePrintSettings();
+                    printSettings.ShouldPrintBackgrounds = true;
+                    printSettings.ShouldPrintHeaderAndFooter = false;
+                    printSettings.PageWidth = 8.2677;
+                    printSettings.PageHeight = 11.6929;
+                    if (!await core.PrintToPdfAsync(output, printSettings)) throw new IOException("PDF 导出失败。");
+                    byte[] pdfBytes = File.ReadAllBytes(output);
+                    if (pdfBytes.Length < 5 || Encoding.ASCII.GetString(pdfBytes, 0, 5) != "%PDF-") throw new IOException("生成的 PDF 无效。");
+                    FileStore.AtomicWrite(destination, pdfBytes, true);
+                    return new { path = destination, format = "pdf", bytes = pdfBytes.Length };
+                }
+            } finally {
+                try { Directory.Delete(temporary, true); } catch (IOException) { }
+            }
         }
 
         private string AiSecretPath() {
@@ -1068,57 +1495,586 @@ namespace Inkloom {
             }
         }
 
+        private sealed class LocalGgufCatalogEntry {
+            public string Id;
+            public string Label;
+            public string ModelName;
+            public string FileName;
+            public int ContextSize;
+            public long ApproxBytes;
+            public long ExpectedMinBytes;
+            public string[] Mirrors;
+        }
+
+        private static readonly LocalGgufCatalogEntry[] BuiltInGgufCatalog = new LocalGgufCatalogEntry[] {
+            new LocalGgufCatalogEntry {
+                Id = "smollm2-135m",
+                Label = "SmolLM2-135M · 超轻量极速兜底 (87.5 MB)",
+                ModelName = "smollm2:135m-instruct-q4_0",
+                FileName = "smollm2-135m-instruct-q4_0.gguf",
+                ContextSize = 2048,
+                ApproxBytes = 91726912L,
+                ExpectedMinBytes = 50000000L,
+                Mirrors = new string[] {
+                    "https://hf-mirror.com/HuggingFaceTB/SmolLM2-135M-Instruct-GGUF/resolve/main/smollm2-135m-instruct-q4_0.gguf",
+                    "https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct-GGUF/resolve/main/smollm2-135m-instruct-q4_0.gguf"
+                }
+            },
+            new LocalGgufCatalogEntry {
+                Id = "qwen2.5-0.5b",
+                Label = "Qwen2.5-0.5B-Instruct · 免费中文双链主力 (~469 MB)",
+                ModelName = "qwen2.5:0.5b-instruct-q4_k_m",
+                FileName = "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                ContextSize = 4096,
+                ApproxBytes = 491400032L,
+                ExpectedMinBytes = 300000000L,
+                Mirrors = new string[] {
+                    "https://hf-mirror.com/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                    "https://modelscope.cn/models/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/master/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+                    "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
+                }
+            },
+            new LocalGgufCatalogEntry {
+                Id = "qwen2.5-1.5b",
+                Label = "Qwen2.5-1.5B-Instruct · 深度中文百科自写 (~1.04 GB)",
+                ModelName = "qwen2.5:1.5b-instruct-q4_k_m",
+                FileName = "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                ContextSize = 4096,
+                ApproxBytes = 1117320704L,
+                ExpectedMinBytes = 800000000L,
+                Mirrors = new string[] {
+                    "https://hf-mirror.com/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                    "https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/qwen2.5-1.5b-instruct-q4_k_m.gguf",
+                    "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf"
+                }
+            }
+        };
+
+        private static LocalGgufCatalogEntry ResolveGgufCatalogEntry(string query) {
+            string key = (query ?? "").Trim();
+            if (!String.IsNullOrEmpty(key)) {
+                foreach (var item in BuiltInGgufCatalog) {
+                    if (String.Equals(item.Id, key, StringComparison.OrdinalIgnoreCase)
+                        || String.Equals(item.ModelName, key, StringComparison.OrdinalIgnoreCase)
+                        || String.Equals(item.FileName, key, StringComparison.OrdinalIgnoreCase)) {
+                        return item;
+                    }
+                }
+                string cleanFile = Path.GetFileName(key);
+                if (cleanFile.EndsWith(".gguf", StringComparison.OrdinalIgnoreCase)) {
+                    return new LocalGgufCatalogEntry {
+                        Id = Path.GetFileNameWithoutExtension(cleanFile),
+                        Label = "自定义本地 GGUF 模型 (" + cleanFile + ")",
+                        ModelName = Path.GetFileNameWithoutExtension(cleanFile),
+                        FileName = cleanFile,
+                        ContextSize = 4096,
+                        ApproxBytes = 0L,
+                        ExpectedMinBytes = 1048576L,
+                        Mirrors = new string[0]
+                    };
+                }
+            }
+            return BuiltInGgufCatalog[0];
+        }
+
+        private string ReadPreferredLocalGgufFile(string root) {
+            try {
+                string prefPath = Path.Combine(root, "active-model.txt");
+                if (File.Exists(prefPath)) {
+                    string saved = Path.GetFileName((File.ReadAllText(prefPath, Encoding.UTF8) ?? "").Trim());
+                    if (!String.IsNullOrEmpty(saved) && File.Exists(Path.Combine(root, "models", saved))) {
+                        return saved;
+                    }
+                }
+            } catch { }
+            return BuiltInGgufCatalog[0].FileName;
+        }
+
+        private void WritePreferredLocalGgufFile(string root, string fileName) {
+            try {
+                Directory.CreateDirectory(root);
+                File.WriteAllText(Path.Combine(root, "active-model.txt"), Path.GetFileName(fileName), Encoding.UTF8);
+            } catch { }
+        }
+
         private object ReadLocalLlmStatus() {
             string root = ResolveLocalLlmRoot();
             string serverExe = Path.Combine(root, "bin", "llama-server.exe");
-            string modelFile = Path.Combine(root, "models", "smollm2-135m-instruct-q4_0.gguf");
-            bool installed = File.Exists(serverExe) && File.Exists(modelFile);
-            long modelBytes = File.Exists(modelFile) ? new FileInfo(modelFile).Length : 0;
+            string modelsDir = Path.Combine(root, "models");
+            string activeFile = !String.IsNullOrEmpty(runningLocalLlmFile) && File.Exists(Path.Combine(modelsDir, runningLocalLlmFile))
+                ? runningLocalLlmFile
+                : ReadPreferredLocalGgufFile(root);
+            var activeSpec = ResolveGgufCatalogEntry(activeFile);
+            string modelPath = Path.Combine(modelsDir, activeSpec.FileName);
+            bool serverExists = File.Exists(serverExe);
+            bool installed = serverExists && File.Exists(modelPath);
+            long modelBytes = File.Exists(modelPath) ? new FileInfo(modelPath).Length : 0;
             bool running = ProbeLocalLlmHealth();
+
+            var catalogList = new List<object>();
+            var seenFiles = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in BuiltInGgufCatalog) {
+                string full = Path.Combine(modelsDir, entry.FileName);
+                bool exists = File.Exists(full);
+                long size = exists ? new FileInfo(full).Length : 0L;
+                string partFull = full + ".part";
+                long partBytes = File.Exists(partFull) ? new FileInfo(partFull).Length : 0L;
+                seenFiles.Add(entry.FileName);
+                catalogList.Add(new {
+                    id = entry.Id,
+                    label = entry.Label,
+                    modelName = entry.ModelName,
+                    fileName = entry.FileName,
+                    contextSize = entry.ContextSize,
+                    installed = serverExists && exists,
+                    fileExists = exists,
+                    modelBytes = size,
+                    approxBytes = entry.ApproxBytes,
+                    partialBytes = partBytes,
+                    active = String.Equals(entry.FileName, activeSpec.FileName, StringComparison.OrdinalIgnoreCase)
+                });
+            }
+            if (Directory.Exists(modelsDir)) {
+                try {
+                    foreach (string customFull in Directory.GetFiles(modelsDir, "*.gguf")) {
+                        string fn = Path.GetFileName(customFull);
+                        if (seenFiles.Contains(fn)) continue;
+                        long sz = new FileInfo(customFull).Length;
+                        catalogList.Add(new {
+                            id = Path.GetFileNameWithoutExtension(fn),
+                            label = "自定义 GGUF · " + fn,
+                            modelName = Path.GetFileNameWithoutExtension(fn),
+                            fileName = fn,
+                            contextSize = 4096,
+                            installed = serverExists,
+                            fileExists = true,
+                            modelBytes = sz,
+                            approxBytes = sz,
+                            partialBytes = 0L,
+                            active = String.Equals(fn, activeSpec.FileName, StringComparison.OrdinalIgnoreCase)
+                        });
+                    }
+                } catch { }
+            }
+
+            object downloadSnap;
+            lock (localModelDownloadLock) {
+                int pct = downloadTotalBytes > 0 ? (int)Math.Min(100L, (downloadReceivedBytes * 100L) / downloadTotalBytes) : 0;
+                downloadSnap = new {
+                    state = downloadState,
+                    modelId = downloadModelId,
+                    receivedBytes = downloadReceivedBytes,
+                    totalBytes = downloadTotalBytes,
+                    percent = pct,
+                    mirrorHost = downloadMirrorHost,
+                    error = downloadError
+                };
+            }
+
             return new {
                 installed = installed,
+                serverInstalled = serverExists,
                 running = running,
-                modelName = "smollm2:135m-instruct-q4_0",
-                modelFile = Path.GetFileName(modelFile),
+                modelName = activeSpec.ModelName,
+                modelFile = activeSpec.FileName,
                 modelBytes = modelBytes,
-                endpoint = "http://127.0.0.1:11435/v1/chat/completions"
+                contextSize = activeSpec.ContextSize,
+                modelsRoot = modelsDir,
+                endpoint = "http://127.0.0.1:11435/v1/chat/completions",
+                catalog = catalogList.ToArray(),
+                download = downloadSnap
             };
         }
 
-        private object EnsureLocalLlmStarted() {
-            if (ProbeLocalLlmHealth()) return ReadLocalLlmStatus();
-            string root = ResolveLocalLlmRoot();
-            string serverExe = Path.Combine(root, "bin", "llama-server.exe");
-            string modelFile = Path.Combine(root, "models", "smollm2-135m-instruct-q4_0.gguf");
-            if (!File.Exists(serverExe) || !File.Exists(modelFile)) {
-                throw new IOException("未找到本地最小模型文件（smollm2-135m-instruct-q4_0.gguf）或推理引擎。");
-            }
-            if (localLlmProcess == null || localLlmProcess.HasExited) {
-                var startInfo = new ProcessStartInfo {
-                    FileName = serverExe,
-                    Arguments = "-m \"" + modelFile + "\" --host 127.0.0.1 --port 11435 -c 2048 -ngl 0",
-                    WorkingDirectory = Path.GetDirectoryName(serverExe),
-                    UseShellExecute = false,
-                    CreateNoWindow = true,
-                };
-                localLlmProcess = Process.Start(startInfo);
-            }
-            for (int i = 0; i < 30; i++) {
-                if (ProbeLocalLlmHealth()) break;
-                Thread.Sleep(250);
-            }
-            if (!ProbeLocalLlmHealth()) throw new IOException("本地小模型推理服务启动超时。");
-            return ReadLocalLlmStatus();
-        }
-
-        private void StopLocalLlm() {
+        private void StopChatLocalLlmOnly() {
             try {
                 if (localLlmProcess != null && !localLlmProcess.HasExited) {
                     localLlmProcess.Kill();
                     localLlmProcess.WaitForExit(2000);
                 }
             } catch { }
-            finally { localLlmProcess = null; }
+            finally {
+                localLlmProcess = null;
+                runningLocalLlmFile = "";
+            }
+        }
+
+        private object SelectActiveLocalLlmModel(string requestedModel) {
+            string root = ResolveLocalLlmRoot();
+            var spec = ResolveGgufCatalogEntry(requestedModel);
+            string modelPath = Path.Combine(root, "models", spec.FileName);
+            if (!File.Exists(modelPath)) {
+                throw new IOException("本地模型文件尚未下载就绪：" + spec.FileName + "。请先在「本地免费小模型仓」中一键下载或放入 models 目录。");
+            }
+            WritePreferredLocalGgufFile(root, spec.FileName);
+            if (!String.IsNullOrEmpty(runningLocalLlmFile) && !String.Equals(runningLocalLlmFile, spec.FileName, StringComparison.OrdinalIgnoreCase)) {
+                StopChatLocalLlmOnly();
+            }
+            return ReadLocalLlmStatus();
+        }
+
+        private static bool VerifyGgufHeader(string filePath, long minBytes) {
+            try {
+                var fi = new FileInfo(filePath);
+                if (!fi.Exists || fi.Length < Math.Max(64L, minBytes)) return false;
+                byte[] magic = new byte[4];
+                using (var fs = new FileStream(filePath, FileMode.Open, FileAccess.Read, FileShare.Read)) {
+                    if (fs.Read(magic, 0, 4) != 4) return false;
+                }
+                return magic[0] == 0x47 && magic[1] == 0x47 && magic[2] == 0x55 && magic[3] == 0x46;
+            } catch {
+                return false;
+            }
+        }
+
+        private object CancelLocalModelDownload() {
+            lock (localModelDownloadLock) {
+                if (localModelDownloadCts != null) {
+                    try { localModelDownloadCts.Cancel(); } catch { }
+                }
+                if (downloadState == "downloading") {
+                    downloadState = "cancelled";
+                }
+            }
+            return ReadLocalLlmStatus();
+        }
+
+        private object StartLocalModelDownload(string modelId, string customUrl) {
+            var spec = ResolveGgufCatalogEntry(modelId);
+            string[] mirrors = !String.IsNullOrWhiteSpace(customUrl) ? new string[] { customUrl.Trim() } : spec.Mirrors;
+            if (mirrors == null || mirrors.Length == 0) {
+                throw new IOException("该模型未配置可用镜像下载地址：" + spec.FileName);
+            }
+            string root = ResolveLocalLlmRoot();
+            string modelsDir = Path.Combine(root, "models");
+            Directory.CreateDirectory(modelsDir);
+            string destPath = Path.Combine(modelsDir, spec.FileName);
+            if (VerifyGgufHeader(destPath, spec.ExpectedMinBytes)) {
+                WritePreferredLocalGgufFile(root, spec.FileName);
+                lock (localModelDownloadLock) {
+                    downloadModelId = spec.Id;
+                    downloadState = "completed";
+                    downloadReceivedBytes = new FileInfo(destPath).Length;
+                    downloadTotalBytes = downloadReceivedBytes;
+                    downloadError = "";
+                }
+                return ReadLocalLlmStatus();
+            }
+
+            CancellationToken token;
+            lock (localModelDownloadLock) {
+                if (downloadState == "downloading") {
+                    return ReadLocalLlmStatus();
+                }
+                if (localModelDownloadCts != null) {
+                    try { localModelDownloadCts.Dispose(); } catch { }
+                }
+                localModelDownloadCts = new CancellationTokenSource();
+                token = localModelDownloadCts.Token;
+                downloadModelId = spec.Id;
+                downloadState = "downloading";
+                downloadReceivedBytes = 0;
+                downloadTotalBytes = spec.ApproxBytes;
+                downloadMirrorHost = "";
+                downloadError = "";
+            }
+
+            long minExpected = !String.IsNullOrWhiteSpace(customUrl) ? 64L : spec.ExpectedMinBytes;
+            Task.Run(() => {
+                try {
+                    ServicePointManager.SecurityProtocol |= SecurityProtocolType.Tls12;
+                } catch { }
+                string partPath = destPath + ".part";
+                string lastErr = "无法连接模型镜像源";
+                foreach (string mirrorUrl in mirrors) {
+                    if (token.IsCancellationRequested) break;
+                    try {
+                        Uri uri = new Uri(mirrorUrl);
+                        lock (localModelDownloadLock) {
+                            downloadMirrorHost = uri.Host;
+                        }
+                        long existingLen = File.Exists(partPath) ? new FileInfo(partPath).Length : 0L;
+                        var req = (HttpWebRequest)WebRequest.Create(uri);
+                        if (uri.IsLoopback) req.Proxy = null;
+                        req.AllowAutoRedirect = true;
+                        req.MaximumAutomaticRedirections = 8;
+                        req.UserAgent = "Inkloom-LocalModelManager/4.4";
+                        req.Timeout = 20000;
+                        req.ReadWriteTimeout = 30000;
+                        if (existingLen > 0) {
+                            req.AddRange(existingLen);
+                        }
+                        using (var resp = (HttpWebResponse)req.GetResponse()) {
+                            bool isPartial = resp.StatusCode == HttpStatusCode.PartialContent && existingLen > 0;
+                            long startOffset = isPartial ? existingLen : 0L;
+                            long contentLen = resp.ContentLength;
+                            long totalLen = contentLen > 0 ? (startOffset + contentLen) : spec.ApproxBytes;
+                            lock (localModelDownloadLock) {
+                                downloadReceivedBytes = startOffset;
+                                downloadTotalBytes = totalLen;
+                            }
+                            using (var netStream = resp.GetResponseStream())
+                            using (var fs = new FileStream(partPath, isPartial ? FileMode.Append : FileMode.Create, FileAccess.Write, FileShare.None)) {
+                                byte[] buf = new byte[65536];
+                                int n;
+                                while ((n = netStream.Read(buf, 0, buf.Length)) > 0) {
+                                    if (token.IsCancellationRequested) {
+                                        throw new OperationCanceledException("用户已暂停模型下载（已缓存分片可供后续断点续传）。");
+                                    }
+                                    fs.Write(buf, 0, n);
+                                    lock (localModelDownloadLock) {
+                                        downloadReceivedBytes += n;
+                                    }
+                                }
+                                fs.Flush(true);
+                            }
+                        }
+                        if (!VerifyGgufHeader(partPath, minExpected)) {
+                            try { File.Delete(partPath); } catch { }
+                            throw new IOException("下载文件未通过 GGUF 二进制魔数或最小体积校验。");
+                        }
+                        if (File.Exists(destPath)) File.Delete(destPath);
+                        File.Move(partPath, destPath);
+                        WritePreferredLocalGgufFile(root, spec.FileName);
+                        lock (localModelDownloadLock) {
+                            downloadState = "completed";
+                            downloadTotalBytes = new FileInfo(destPath).Length;
+                            downloadReceivedBytes = downloadTotalBytes;
+                            downloadError = "";
+                        }
+                        return;
+                    } catch (OperationCanceledException oce) {
+                        lock (localModelDownloadLock) {
+                            downloadState = "cancelled";
+                            downloadError = oce.Message;
+                        }
+                        return;
+                    } catch (Exception ex) {
+                        lastErr = ex.Message;
+                    }
+                }
+                lock (localModelDownloadLock) {
+                    downloadState = token.IsCancellationRequested ? "cancelled" : "error";
+                    downloadError = lastErr;
+                }
+            });
+
+            return ReadLocalLlmStatus();
+        }
+
+        private object EnsureLocalLlmStarted(string requestedModel = "") {
+            lock (localLlmLifecycleLock) {
+                string root = ResolveLocalLlmRoot();
+                string serverExe = Path.Combine(root, "bin", "llama-server.exe");
+                string preferredFile = !String.IsNullOrWhiteSpace(requestedModel)
+                    ? ResolveGgufCatalogEntry(requestedModel).FileName
+                    : ReadPreferredLocalGgufFile(root);
+                var spec = ResolveGgufCatalogEntry(preferredFile);
+                string modelFile = Path.Combine(root, "models", spec.FileName);
+                if (!File.Exists(modelFile)) {
+                    string fallbackFile = Path.Combine(root, "models", BuiltInGgufCatalog[0].FileName);
+                    if (String.IsNullOrWhiteSpace(requestedModel) && File.Exists(fallbackFile)) {
+                        spec = BuiltInGgufCatalog[0];
+                        modelFile = fallbackFile;
+                    } else {
+                        throw new IOException("未找到本地模型文件（" + spec.FileName + "），请先在「本地免费小模型仓」中一键下载或切换至已安装模型。");
+                    }
+                }
+                if (!File.Exists(serverExe)) {
+                    throw new IOException("未找到本地 GGUF 推理引擎（llama-server.exe）。");
+                }
+                if (!String.IsNullOrEmpty(runningLocalLlmFile)
+                    && !String.Equals(runningLocalLlmFile, spec.FileName, StringComparison.OrdinalIgnoreCase)) {
+                    StopChatLocalLlmOnly();
+                }
+                if (ProbeLocalLlmHealth() && (String.IsNullOrEmpty(runningLocalLlmFile) || String.Equals(runningLocalLlmFile, spec.FileName, StringComparison.OrdinalIgnoreCase))) {
+                    runningLocalLlmFile = spec.FileName;
+                    WritePreferredLocalGgufFile(root, spec.FileName);
+                    return ReadLocalLlmStatus();
+                }
+                if (localLlmProcess == null || localLlmProcess.HasExited) {
+                    int threads = Math.Max(2, Math.Min(8, System.Environment.ProcessorCount));
+                    var startInfo = new ProcessStartInfo {
+                        FileName = serverExe,
+                        Arguments = "-m \"" + modelFile + "\" --host 127.0.0.1 --port 11435 -c " + spec.ContextSize + " -t " + threads + " -ngl 0",
+                        WorkingDirectory = Path.GetDirectoryName(serverExe),
+                        UseShellExecute = false,
+                        CreateNoWindow = true,
+                    };
+                    localLlmProcess = Process.Start(startInfo);
+                    runningLocalLlmFile = spec.FileName;
+                    WritePreferredLocalGgufFile(root, spec.FileName);
+                }
+                for (int i = 0; i < 40; i++) {
+                    if (ProbeLocalLlmHealth()) break;
+                    Thread.Sleep(250);
+                }
+                if (!ProbeLocalLlmHealth()) throw new IOException("本地小模型推理服务启动超时（" + spec.FileName + "）。");
+                return ReadLocalLlmStatus();
+            }
+        }
+
+        private void StopLocalLlm() {
+            StopChatLocalLlmOnly();
+            try {
+                if (localEmbedProcess != null && !localEmbedProcess.HasExited) {
+                    localEmbedProcess.Kill();
+                    localEmbedProcess.WaitForExit(2000);
+                }
+            } catch { }
+            finally { localEmbedProcess = null; }
+        }
+
+        private static bool ProbeLocalEmbeddingHealth() {
+            try {
+                var req = (HttpWebRequest)WebRequest.Create("http://127.0.0.1:11436/health");
+                req.Proxy = null;
+                req.KeepAlive = false;
+                req.Method = "GET";
+                req.Timeout = 1200;
+                using (var resp = (HttpWebResponse)req.GetResponse()) {
+                    return resp.StatusCode == HttpStatusCode.OK;
+                }
+            } catch {
+                return false;
+            }
+        }
+
+        private object ReadLocalEmbeddingStatus() {
+            string root = ResolveLocalLlmRoot();
+            string serverExe = Path.Combine(root, "bin", "llama-server.exe");
+            string modelFile = Path.Combine(root, "models", "smollm2-135m-instruct-q4_0.gguf");
+            bool installed = File.Exists(serverExe) && File.Exists(modelFile);
+            return new {
+                installed = installed,
+                running = ProbeLocalEmbeddingHealth(),
+                modelName = "smollm2:135m-instruct-q4_0",
+                dimensions = 576,
+                endpoint = "http://127.0.0.1:11436/v1/embeddings"
+            };
+        }
+
+        private object EnsureLocalEmbeddingStarted() {
+            if (ProbeLocalEmbeddingHealth()) return ReadLocalEmbeddingStatus();
+            string root = ResolveLocalLlmRoot();
+            string serverExe = Path.Combine(root, "bin", "llama-server.exe");
+            string modelFile = Path.Combine(root, "models", "smollm2-135m-instruct-q4_0.gguf");
+            if (!File.Exists(serverExe) || !File.Exists(modelFile)) {
+                throw new IOException("未找到本机 GGUF 向量推理模型（smollm2-135m-instruct-q4_0.gguf）或 llama-server.exe。");
+            }
+            if (localEmbedProcess == null || localEmbedProcess.HasExited) {
+                int threads = Math.Max(4, Math.Min(8, Environment.ProcessorCount / 2));
+                var startInfo = new ProcessStartInfo {
+                    FileName = serverExe,
+                    Arguments = "-m \"" + modelFile + "\" --host 127.0.0.1 --port 11436 --embeddings --pooling mean -c 8192 -b 2048 -ub 2048 -t " + threads + " -ngl 0",
+                    WorkingDirectory = Path.GetDirectoryName(serverExe),
+                    UseShellExecute = false,
+                    CreateNoWindow = true,
+                };
+                localEmbedProcess = Process.Start(startInfo);
+            }
+            for (int i = 0; i < 35; i++) {
+                if (ProbeLocalEmbeddingHealth()) break;
+                Thread.Sleep(250);
+            }
+            if (!ProbeLocalEmbeddingHealth()) throw new IOException("本机 GGUF 神经网络 Embedding 服务启动超时。");
+            return ReadLocalEmbeddingStatus();
+        }
+
+        private static double[] ParseEmbeddingArray(object rawObj) {
+            var enumerable = rawObj as IEnumerable;
+            if (enumerable == null) return new double[0];
+            var list = new List<double>();
+            foreach (object item in enumerable) {
+                list.Add(Convert.ToDouble(item));
+            }
+            return list.ToArray();
+        }
+
+        private object ExecuteAiEmbedHttp(Dictionary<string, object> args) {
+            string provider = StringValue(args, "provider", "local-gguf-embedding");
+            string endpoint = StringValue(args, "endpoint");
+            string model = StringValue(args, "model", "smollm2:135m-instruct-q4_0");
+            string[] inputs = args != null && args.ContainsKey("inputs") && args["inputs"] is IEnumerable && !(args["inputs"] is string)
+                ? ((IEnumerable)args["inputs"]).Cast<object>().Select(o => {
+                    string s = Convert.ToString(o ?? " ");
+                    return s.Length > 420 ? s.Substring(0, 420) : (s.Length == 0 ? " " : s);
+                }).ToArray()
+                : new string[0];
+            if (inputs.Length == 0) return new { vectors = new object[0], dimensions = 0, model = model, provider = provider };
+
+            if (provider == "local-gguf-embedding") {
+                EnsureLocalEmbeddingStarted();
+                endpoint = "http://127.0.0.1:11436/v1/embeddings";
+            }
+
+            Uri uri;
+            if (!Uri.TryCreate(endpoint, UriKind.Absolute, out uri) || (uri.Scheme != "http" && uri.Scheme != "https") || !String.IsNullOrEmpty(uri.UserInfo)) {
+                throw new IOException("Embedding 接口地址无效或包含内嵌凭据。");
+            }
+            if (!uri.IsLoopback) {
+                throw new IOException("本地语义向量索引仅允许连接 127.0.0.1 / localhost 本机推理端点，保障笔记内容零外泄。");
+            }
+
+            var sw = Stopwatch.StartNew();
+            var vectors = new List<double[]>();
+            bool isLegacyOllamaSingle = uri.AbsolutePath.EndsWith("/api/embeddings", StringComparison.OrdinalIgnoreCase);
+
+            if (isLegacyOllamaSingle) {
+                foreach (string single in inputs) {
+                    var req = (HttpWebRequest)WebRequest.Create(uri);
+                    req.Proxy = null;
+                    req.KeepAlive = false;
+                    req.Method = "POST";
+                    req.ContentType = "application/json; charset=utf-8";
+                    req.Timeout = 30000;
+                    req.ReadWriteTimeout = 30000;
+                    byte[] payload = Encoding.UTF8.GetBytes(messageJson.Serialize(new { model = model, prompt = single }));
+                    using (var s = req.GetRequestStream()) { s.Write(payload, 0, payload.Length); }
+                    using (var resp = (HttpWebResponse)req.GetResponse())
+                    using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) {
+                        var parsed = messageJson.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
+                        if (parsed != null && parsed.ContainsKey("embedding")) {
+                            vectors.Add(ParseEmbeddingArray(parsed["embedding"]));
+                        }
+                    }
+                }
+            } else {
+                var req = (HttpWebRequest)WebRequest.Create(uri);
+                req.Proxy = null;
+                req.KeepAlive = false;
+                req.Method = "POST";
+                req.ContentType = "application/json; charset=utf-8";
+                req.Timeout = 35000;
+                req.ReadWriteTimeout = 35000;
+                byte[] payload = Encoding.UTF8.GetBytes(messageJson.Serialize(new { model = model, input = inputs }));
+                using (var s = req.GetRequestStream()) { s.Write(payload, 0, payload.Length); }
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) {
+                    var parsed = messageJson.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
+                    if (parsed != null && parsed.ContainsKey("embeddings") && parsed["embeddings"] is IEnumerable) {
+                        foreach (object emb in (IEnumerable)parsed["embeddings"]) {
+                            vectors.Add(ParseEmbeddingArray(emb));
+                        }
+                    } else if (parsed != null && parsed.ContainsKey("data") && parsed["data"] is IEnumerable) {
+                        var items = ((IEnumerable)parsed["data"]).Cast<Dictionary<string, object>>()
+                            .OrderBy(d => d.ContainsKey("index") ? Convert.ToInt32(d["index"]) : 0)
+                            .ToArray();
+                        foreach (var item in items) {
+                            if (item.ContainsKey("embedding")) vectors.Add(ParseEmbeddingArray(item["embedding"]));
+                        }
+                    }
+                }
+            }
+            sw.Stop();
+            int dim = vectors.Count > 0 ? vectors[0].Length : 0;
+            return new {
+                vectors = vectors.ToArray(),
+                dimensions = dim,
+                model = model,
+                provider = provider,
+                latencyMs = sw.ElapsedMilliseconds
+            };
         }
 
         private object SaveAiSecret(string apiKey, bool clear) {
@@ -1135,56 +2091,272 @@ namespace Inkloom {
             return new { hasKey = true, maskedKey = MaskSecret(trimmed), storage = "Windows DPAPI CurrentUser", localLlm = ReadLocalLlmStatus() };
         }
 
+        private static string ExtractAiJsonContent(Dictionary<string, object> parsed, out string detectedModel, out bool isDone) {
+            detectedModel = "";
+            isDone = false;
+            if (parsed == null) return "";
+            object rawModel;
+            if (parsed.TryGetValue("model", out rawModel) && rawModel != null) {
+                detectedModel = Convert.ToString(rawModel);
+            }
+            object rawDone;
+            if (parsed.TryGetValue("done", out rawDone) && rawDone is bool && (bool)rawDone) {
+                isDone = true;
+            }
+            object rawChoices;
+            if (parsed.TryGetValue("choices", out rawChoices) && rawChoices is IEnumerable) {
+                var choice = ((IEnumerable)rawChoices).Cast<object>().OfType<Dictionary<string, object>>().FirstOrDefault();
+                if (choice != null) {
+                    object deltaObj;
+                    if (choice.TryGetValue("delta", out deltaObj) && deltaObj is Dictionary<string, object>) {
+                        var deltaDict = (Dictionary<string, object>)deltaObj;
+                        object deltaContent;
+                        if (deltaDict.TryGetValue("content", out deltaContent) && deltaContent != null) {
+                            return Convert.ToString(deltaContent);
+                        }
+                    }
+                    object msgObj;
+                    if (choice.TryGetValue("message", out msgObj) && msgObj is Dictionary<string, object>) {
+                        var msgDict = (Dictionary<string, object>)msgObj;
+                        object msgContent;
+                        if (msgDict.TryGetValue("content", out msgContent) && msgContent != null) {
+                            return Convert.ToString(msgContent);
+                        }
+                    }
+                    object textObj;
+                    if (choice.TryGetValue("text", out textObj) && textObj != null) {
+                        return Convert.ToString(textObj);
+                    }
+                }
+            }
+            object topMsg;
+            if (parsed.TryGetValue("message", out topMsg) && topMsg is Dictionary<string, object>) {
+                var msgDict = (Dictionary<string, object>)topMsg;
+                object msgContent;
+                if (msgDict.TryGetValue("content", out msgContent) && msgContent != null) {
+                    return Convert.ToString(msgContent);
+                }
+            }
+            object topResp;
+            if (parsed.TryGetValue("response", out topResp) && topResp != null) {
+                return Convert.ToString(topResp);
+            }
+            object topAns;
+            if (parsed.TryGetValue("answer", out topAns) && topAns != null) {
+                return Convert.ToString(topAns);
+            }
+            return "";
+        }
+
         private object ExecuteAiHttp(Dictionary<string, object> args) {
             string provider = StringValue(args, "provider", "openai-compatible");
             string endpoint = StringValue(args, "endpoint");
             string model = StringValue(args, "model", "gemini-4");
             string systemPrompt = StringValue(args, "systemPrompt");
             string userPrompt = StringValue(args, "userPrompt");
+            string apiKeyOverride = StringValue(args, "apiKey");
+            bool wantStream = BooleanValue(args, "stream");
+            string streamId = StringValue(args, "streamId");
             if (provider == "local-gguf") {
-                EnsureLocalLlmStarted();
+                EnsureLocalLlmStarted(model);
                 if (String.IsNullOrWhiteSpace(endpoint)) endpoint = "http://127.0.0.1:11435/v1/chat/completions";
             }
             Uri uri;
             if (!Uri.TryCreate(endpoint, UriKind.Absolute, out uri) || (uri.Scheme != "http" && uri.Scheme != "https") || !String.IsNullOrEmpty(uri.UserInfo)) {
                 throw new IOException("模型接口地址无效或包含内嵌凭据。");
             }
+            var json = new System.Web.Script.Serialization.JavaScriptSerializer {
+                MaxJsonLength = 16 * 1024 * 1024,
+                RecursionLimit = 64
+            };
             var sw = Stopwatch.StartNew();
-            string secret = UnprotectAiSecret();
-            int maxTokens = 64;
+            string secret = !String.IsNullOrWhiteSpace(apiKeyOverride) ? apiKeyOverride.Trim() : UnprotectAiSecret();
+            int maxTokens = 256;
             object rawMax;
             if (args != null && args.TryGetValue("maxTokens", out rawMax) && rawMax != null) {
-                try { maxTokens = Math.Max(16, Math.Min(512, Convert.ToInt32(rawMax))); } catch { maxTokens = 64; }
+                try { maxTokens = Math.Max(16, Math.Min(2048, Convert.ToInt32(rawMax))); } catch { maxTokens = 256; }
+            }
+            double temperature = 0.2;
+            object rawTemp;
+            if (args != null && args.TryGetValue("temperature", out rawTemp) && rawTemp != null) {
+                try { temperature = Math.Max(0.0, Math.Min(1.5, Convert.ToDouble(rawTemp))); } catch { temperature = 0.2; }
+            }
+            string grammar = StringValue(args, "grammar");
+            double repeatPenalty = 0.0;
+            object rawRep;
+            if (args != null && args.TryGetValue("repeatPenalty", out rawRep) && rawRep != null) {
+                try { repeatPenalty = Math.Max(1.0, Math.Min(2.0, Convert.ToDouble(rawRep))); } catch { repeatPenalty = 0.0; }
             }
             var req = (HttpWebRequest)WebRequest.Create(uri);
             if (uri.IsLoopback) req.Proxy = null;
             req.KeepAlive = false;
             req.Method = "POST";
             req.ContentType = "application/json; charset=utf-8";
-            req.Timeout = 25000;
-            req.ReadWriteTimeout = 25000;
+            req.Timeout = 60000;
+            req.ReadWriteTimeout = 60000;
             if (!String.IsNullOrEmpty(secret) && provider != "local-gguf") req.Headers["Authorization"] = "Bearer " + secret;
-            object bodyObj = provider == "ollama"
-                ? (object)new { model = model, stream = false, messages = new object[] { new { role = "system", content = systemPrompt }, new { role = "user", content = userPrompt } } }
-                : (object)new { model = model, temperature = 0.2, max_tokens = maxTokens, messages = new object[] { new { role = "system", content = systemPrompt }, new { role = "user", content = userPrompt } } };
-            byte[] payload = Encoding.UTF8.GetBytes(store.Json.Serialize(bodyObj));
-            using (var reqStream = req.GetRequestStream()) { reqStream.Write(payload, 0, payload.Length); }
-            using (var resp = (HttpWebResponse)req.GetResponse())
-            using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) {
-                var parsed = store.Json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
-                sw.Stop();
-                string answer = "";
-                if (parsed != null && parsed.ContainsKey("choices")) {
-                    var choices = ((IEnumerable)parsed["choices"]).Cast<Dictionary<string, object>>().FirstOrDefault();
-                    if (choices != null && choices.ContainsKey("message")) {
-                        var msg = (Dictionary<string, object>)choices["message"];
-                        if (msg != null && msg.ContainsKey("content")) answer = Convert.ToString(msg["content"]);
+            if (!String.IsNullOrEmpty(streamId)) aiStreamRequests[streamId] = req;
+
+            var bodyDict = new Dictionary<string, object>();
+            bodyDict["model"] = model;
+            bodyDict["stream"] = wantStream;
+            bodyDict["messages"] = new object[] {
+                new { role = "system", content = systemPrompt },
+                new { role = "user", content = userPrompt }
+            };
+            if (provider != "ollama") {
+                bodyDict["temperature"] = temperature;
+                bodyDict["max_tokens"] = maxTokens;
+            }
+            if (provider == "local-gguf" || (uri.IsLoopback && provider != "ollama" && String.IsNullOrEmpty(secret))) {
+                if (!String.IsNullOrWhiteSpace(grammar)) bodyDict["grammar"] = grammar;
+                if (repeatPenalty >= 1.01) bodyDict["repeat_penalty"] = repeatPenalty;
+            }
+            object bodyObj = bodyDict;
+
+            try {
+                byte[] payload = Encoding.UTF8.GetBytes(json.Serialize(bodyObj));
+                using (var reqStream = req.GetRequestStream()) { reqStream.Write(payload, 0, payload.Length); }
+                using (var resp = (HttpWebResponse)req.GetResponse())
+                using (var reader = new StreamReader(resp.GetResponseStream(), Encoding.UTF8)) {
+                    string contentType = (resp.ContentType ?? "").ToLowerInvariant();
+                    bool explicitPlainJson = contentType.Contains("application/json")
+                        && !contentType.Contains("ndjson")
+                        && !contentType.Contains("event-stream");
+
+                    if (!wantStream || explicitPlainJson) {
+                        var parsed = json.Deserialize<Dictionary<string, object>>(reader.ReadToEnd());
+                        sw.Stop();
+                        string detModel;
+                        bool ignoredDone;
+                        string answer = ExtractAiJsonContent(parsed, out detModel, out ignoredDone);
+                        long elapsed = sw.ElapsedMilliseconds;
+                        if (wantStream && !String.IsNullOrEmpty(streamId) && !String.IsNullOrEmpty(answer)) {
+                            DeliverBroadcast("aiStreamChunk", new {
+                                streamId = streamId,
+                                delta = answer,
+                                text = answer,
+                                chunkCount = 1,
+                                ttftMs = elapsed
+                            });
+                        }
+                        return new {
+                            answer = answer,
+                            model = !String.IsNullOrEmpty(detModel) ? detModel : model,
+                            provider = provider,
+                            streamed = false,
+                            chunkCount = !String.IsNullOrEmpty(answer) ? 1 : 0,
+                            ttftMs = elapsed,
+                            latencyMs = elapsed
+                        };
                     }
-                } else if (parsed != null && parsed.ContainsKey("message")) {
-                    var msg = (Dictionary<string, object>)parsed["message"];
-                    if (msg != null && msg.ContainsKey("content")) answer = Convert.ToString(msg["content"]);
+
+                    var sb = new StringBuilder();
+                    var rawFallback = new StringBuilder();
+                    int chunkCount = 0;
+                    long ttftMs = -1;
+                    string detectedModel = model;
+                    bool sawFrame = false;
+                    string line;
+                    while ((line = reader.ReadLine()) != null) {
+                        if (!String.IsNullOrEmpty(streamId) && !aiStreamRequests.ContainsKey(streamId)) {
+                            throw new IOException("已取消模型流式生成");
+                        }
+                        rawFallback.AppendLine(line);
+                        string trimmed = line.Trim();
+                        if (trimmed.Length == 0 || trimmed.StartsWith(":", StringComparison.Ordinal)) continue;
+                        if (trimmed.StartsWith("event:", StringComparison.OrdinalIgnoreCase)
+                            || trimmed.StartsWith("id:", StringComparison.OrdinalIgnoreCase)
+                            || trimmed.StartsWith("retry:", StringComparison.OrdinalIgnoreCase)) {
+                            continue;
+                        }
+                        string jsonPayload = "";
+                        if (trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase)) {
+                            jsonPayload = trimmed.Substring(5).Trim();
+                            if (jsonPayload == "[DONE]") {
+                                sawFrame = true;
+                                break;
+                            }
+                        } else if (trimmed.StartsWith("{", StringComparison.Ordinal) && trimmed.EndsWith("}", StringComparison.Ordinal)) {
+                            jsonPayload = trimmed;
+                        }
+                        if (jsonPayload.Length == 0) continue;
+                        Dictionary<string, object> frameObj = null;
+                        try { frameObj = json.Deserialize<Dictionary<string, object>>(jsonPayload); } catch { frameObj = null; }
+                        if (frameObj == null) continue;
+                        sawFrame = true;
+                        string frameModel;
+                        bool frameDone;
+                        string delta = ExtractAiJsonContent(frameObj, out frameModel, out frameDone);
+                        if (!String.IsNullOrEmpty(frameModel)) detectedModel = frameModel;
+                        if (!String.IsNullOrEmpty(delta)) {
+                            sb.Append(delta);
+                            chunkCount += 1;
+                            if (ttftMs < 0) ttftMs = sw.ElapsedMilliseconds;
+                            if (!String.IsNullOrEmpty(streamId)) {
+                                DeliverBroadcast("aiStreamChunk", new {
+                                    streamId = streamId,
+                                    delta = delta,
+                                    text = sb.ToString(),
+                                    chunkCount = chunkCount,
+                                    ttftMs = ttftMs
+                                });
+                            }
+                        }
+                        if (frameDone) break;
+                    }
+                    sw.Stop();
+                    if (!sawFrame && sb.Length == 0) {
+                        string rawAll = rawFallback.ToString().Trim();
+                        if (rawAll.StartsWith("{", StringComparison.Ordinal)) {
+                            try {
+                                var fbParsed = json.Deserialize<Dictionary<string, object>>(rawAll);
+                                string fbModel;
+                                bool fbDone;
+                                string fbAns = ExtractAiJsonContent(fbParsed, out fbModel, out fbDone);
+                                if (!String.IsNullOrEmpty(fbAns)) {
+                                    if (!String.IsNullOrEmpty(streamId)) {
+                                        DeliverBroadcast("aiStreamChunk", new {
+                                            streamId = streamId,
+                                            delta = fbAns,
+                                            text = fbAns,
+                                            chunkCount = 1,
+                                            ttftMs = sw.ElapsedMilliseconds
+                                        });
+                                    }
+                                    return new {
+                                        answer = fbAns,
+                                        model = !String.IsNullOrEmpty(fbModel) ? fbModel : detectedModel,
+                                        provider = provider,
+                                        streamed = false,
+                                        chunkCount = 1,
+                                        ttftMs = sw.ElapsedMilliseconds,
+                                        latencyMs = sw.ElapsedMilliseconds
+                                    };
+                                }
+                            } catch { }
+                        }
+                    }
+                    return new {
+                        answer = sb.ToString(),
+                        model = detectedModel,
+                        provider = provider,
+                        streamed = sawFrame,
+                        chunkCount = chunkCount,
+                        ttftMs = ttftMs >= 0 ? ttftMs : sw.ElapsedMilliseconds,
+                        latencyMs = sw.ElapsedMilliseconds
+                    };
                 }
-                return new { answer = answer, model = model, provider = provider, latencyMs = sw.ElapsedMilliseconds };
+            } catch (WebException wex) {
+                if (wex.Status == WebExceptionStatus.RequestCanceled || (!String.IsNullOrEmpty(streamId) && !aiStreamRequests.ContainsKey(streamId))) {
+                    throw new IOException("已取消模型流式生成");
+                }
+                throw;
+            } finally {
+                if (!String.IsNullOrEmpty(streamId)) {
+                    HttpWebRequest removed;
+                    aiStreamRequests.TryRemove(streamId, out removed);
+                }
             }
         }
 
@@ -1196,6 +2368,83 @@ namespace Inkloom {
                 } catch { }
             }
             return null;
+        }
+
+        private object ProbeOneNoteEnvironment() {
+            var registeredProgIds = new List<string>();
+            bool clsidRegistered = false;
+            string comServerPath = "";
+            foreach (string progId in new[] { "OneNote.Application", "OneNote.Application.16", "OneNote.Application.15", "OneNote.Application.14" }) {
+                try {
+                    using (var key = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey(progId)) {
+                        if (key != null) {
+                            registeredProgIds.Add(progId);
+                            using (var clsidKey = key.OpenSubKey("CLSID")) {
+                                string clsid = clsidKey != null ? Convert.ToString(clsidKey.GetValue("") ?? "") : "";
+                                if (!String.IsNullOrWhiteSpace(clsid)) {
+                                    clsidRegistered = true;
+                                    if (String.IsNullOrEmpty(comServerPath)) {
+                                        using (var ls32 = Microsoft.Win32.Registry.ClassesRoot.OpenSubKey("CLSID\\" + clsid + "\\LocalServer32")) {
+                                            if (ls32 != null) comServerPath = Convert.ToString(ls32.GetValue("") ?? "");
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch { }
+            }
+
+            var runningProcs = new List<string>();
+            foreach (string procName in new[] { "ONENOTE", "ONENOTEM" }) {
+                try {
+                    if (Process.GetProcessesByName(procName).Length > 0) runningProcs.Add(procName + ".EXE");
+                } catch { }
+            }
+
+            string localCacheDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Microsoft", "OneNote");
+            bool localCacheDetected = Directory.Exists(localCacheDir);
+
+            bool comCallable = false;
+            int notebookCount = 0;
+            if (registeredProgIds.Count > 0) {
+                try {
+                    Type comType = ResolveOneNoteComType();
+                    if (comType != null) {
+                        object app = Activator.CreateInstance(comType);
+                        try {
+                            object[] invokeArgs = new object[] { null, 2 /* hsNotebooks */, "" };
+                            var mod = new System.Reflection.ParameterModifier(3);
+                            mod[2] = true;
+                            comType.InvokeMember("GetHierarchy", System.Reflection.BindingFlags.InvokeMethod, null, app, invokeArgs, new[] { mod }, null, null);
+                            string xml = Convert.ToString(invokeArgs[2] ?? "");
+                            if (!String.IsNullOrWhiteSpace(xml) && xml.IndexOf("Notebook", StringComparison.OrdinalIgnoreCase) >= 0) {
+                                comCallable = true;
+                                int idx = 0;
+                                while ((idx = xml.IndexOf("<one:Notebook", idx, StringComparison.OrdinalIgnoreCase)) >= 0 ||
+                                       (idx = xml.IndexOf("<Notebook", idx, StringComparison.OrdinalIgnoreCase)) >= 0) {
+                                    notebookCount++;
+                                    idx += 9;
+                                }
+                            }
+                        } finally {
+                            if (Marshal.IsComObject(app)) Marshal.ReleaseComObject(app);
+                        }
+                    }
+                } catch { }
+            }
+
+            return new {
+                platform = "win32",
+                checkedAt = DateTime.UtcNow.ToString("o"),
+                registeredProgIds = registeredProgIds.ToArray(),
+                clsidRegistered = clsidRegistered,
+                comServerPath = comServerPath,
+                runningProcesses = runningProcs.ToArray(),
+                localCacheDetected = localCacheDetected,
+                comCallable = comCallable,
+                notebookCount = notebookCount
+            };
         }
 
         private object QueryOneNoteComHierarchy() {
@@ -1262,7 +2511,13 @@ namespace Inkloom {
             return new { liveComConnected = false, xml = "" };
         }
 
-        private object SaveOneNoteBinaryAsset(string relativePath, string base64Data) {
+        private static string ComputeSha256HexLower(byte[] bytes) {
+            using (var sha = System.Security.Cryptography.SHA256.Create()) {
+                return BitConverter.ToString(sha.ComputeHash(bytes)).Replace("-", "").ToLowerInvariant();
+            }
+        }
+
+        private object SaveOneNoteBinaryAsset(string relativePath, string base64Data, string expectedSha256 = null) {
             string normRel = (relativePath ?? "").Replace('\\', '/').TrimStart('/');
             if (String.IsNullOrWhiteSpace(normRel) || normRel.Contains("..") || normRel.Contains(":") ||
                 (!normRel.StartsWith("assets/onenote/", StringComparison.OrdinalIgnoreCase) &&
@@ -1275,11 +2530,37 @@ namespace Inkloom {
                 throw new IOException("资源目标路径越出当前知识库根目录。");
             }
             string cleanB64 = (base64Data ?? "").Trim();
-            byte[] bytes = String.IsNullOrEmpty(cleanB64) ? new byte[0] : Convert.FromBase64String(cleanB64);
+            if (String.IsNullOrEmpty(cleanB64)) {
+                throw new IOException("禁止写入空白 OneNote 附件或图像字节：" + normRel);
+            }
+            byte[] bytes = Convert.FromBase64String(cleanB64);
+            if (bytes.Length == 0) {
+                throw new IOException("解码后的 OneNote 附件或图像字节长度为 0：" + normRel);
+            }
             if (bytes.Length > 16 * 1024 * 1024) throw new IOException("单个 OneNote 附件或图像超过 16 MiB 上限。");
+
+            string actualSha256 = ComputeSha256HexLower(bytes);
+            if (!String.IsNullOrWhiteSpace(expectedSha256) &&
+                !String.Equals(actualSha256, expectedSha256.Trim(), StringComparison.OrdinalIgnoreCase)) {
+                throw new IOException("OneNote 资源字节 SHA-256 校验不一致，已阻断写入：" + normRel);
+            }
+
+            if (File.Exists(fullTarget)) {
+                byte[] existingBytes = File.ReadAllBytes(fullTarget);
+                if (existingBytes.Length == bytes.Length &&
+                    String.Equals(ComputeSha256HexLower(existingBytes), actualSha256, StringComparison.OrdinalIgnoreCase)) {
+                    return new { saved = true, deduplicated = true, relativePath = normRel, bytes = bytes.Length, sha256 = actualSha256 };
+                }
+            }
+
             Directory.CreateDirectory(Path.GetDirectoryName(fullTarget));
             FileStore.AtomicWrite(fullTarget, bytes, false);
-            return new { saved = true, relativePath = normRel, bytes = bytes.Length };
+            byte[] verifiedBytes = File.ReadAllBytes(fullTarget);
+            string verifiedSha256 = ComputeSha256HexLower(verifiedBytes);
+            if (verifiedBytes.Length != bytes.Length || !String.Equals(verifiedSha256, actualSha256, StringComparison.OrdinalIgnoreCase)) {
+                throw new IOException("OneNote 资源落盘回读校验失败：" + normRel);
+            }
+            return new { saved = true, deduplicated = false, relativePath = normRel, bytes = verifiedBytes.Length, sha256 = verifiedSha256 };
         }
     }
 

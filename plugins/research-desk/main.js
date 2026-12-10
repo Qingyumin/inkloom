@@ -1,8 +1,9 @@
 import { createElement, Plus, BookOpen, Copy, FilePlus2, Layers, Highlighter, BookMarked, Check, ChevronLeft, ChevronRight, Upload, RotateCcw, Download } from 'lucide';
-import { researchSource, parseAcademicReferences, readingNote, documentExcerptNote, normalizeReaderBbox, computePageLayoutBlocks, extractTextFromPageRegion, renderPageRegionSvgThumbnail, parseDocumentSourceLink, detectDocumentHashDrift, syncDocumentSourceHashInMarkdown, searchDocumentSections, compileDocumentReadingNote, manuscriptNote, manuscriptChapterNote, appendManuscriptChapter, synchronizeManuscriptStructure, formatResearchCitation, compileHighlightsDigestMarkdown, compilePublicationManuscript, compileFolderManuscriptBinder } from '../../core/research-notes.mjs';
+import { researchSource, parseAcademicReferences, readingNote, documentExcerptNote, normalizeReaderBbox, computePageLayoutBlocks, extractTextFromPageRegion, renderPageRegionSvgThumbnail, parseDocumentSourceLink, detectDocumentHashDrift, syncDocumentSourceHashInMarkdown, searchDocumentSections, compileDocumentReadingNote, manuscriptNote, manuscriptChapterNote, appendManuscriptChapter, synchronizeManuscriptStructure, formatResearchCitation, compileHighlightsDigestMarkdown, compilePublicationManuscript, compileFolderManuscriptBinder, exportSourcesToCslJson, exportSourcesToBibtex, planCslJsonVaultSync, auditVaultCitations, buildSampleCslJsonText } from '../../core/research-notes.mjs';
 import { parseRawDocumentFile, buildSampleOfficeFileBytes, uint8ArrayToBase64 } from '../../core/raw-document-ingestor.mjs';
 import { compileEpub3PackageBytes } from '../../core/publication-presenter.mjs';
-import { renderRichMarkdownDocument } from '../ai-assistant/main.js';
+import { formatPdfBboxWikiLink } from '../../core/ingest-clipper-gateway.mjs';
+import { renderRichMarkdownDocument } from '../../app/src/shared/rich-markdown-view.js';
 
 function element(tag, className = '', text) { const node = document.createElement(tag); node.className = className; if (text !== undefined) node.textContent = text; return node; }
 function button(icon, name) { const node = element('button', 'icon-button'); node.type = 'button'; node.title = name; node.setAttribute('aria-label', name); node.append(createElement(icon, { width: 15, height: 15 })); return node; }
@@ -30,11 +31,14 @@ export function activate(api) {
     if (pendingReaderTarget?.relativePath) mode = 'reader';
     let readerExcerptTitleDraft = ''; let readerExcerptQuoteDraft = ''; let readerExcerptAnnotationDraft = ''; let readerExcerptStatusText = '';
     for (const [value, label, iconGlyph, tone] of [['source', '资料', BookOpen, 'teal'], ['reader', '原件精读', BookMarked, 'indigo'], ['reading', '札记', FilePlus2, 'blue'], ['excerpt', '摘录', Copy, 'rose'], ['highlights', '高亮批注', Highlighter, 'amber'], ['manuscript', '长稿', Layers, 'purple'], ['all', '全部', Plus, 'slate']]) {
+      const selected = value === mode;
       const tab = element('button', 'ux-pill-option');
       tab.type = 'button';
       tab.dataset.researchMode = value;
       tab.dataset.pillTone = tone;
       tab.setAttribute('role', 'tab');
+      tab.setAttribute('aria-selected', String(selected));
+      tab.tabIndex = selected ? 0 : -1;
       tab.append(createElement(iconGlyph, { width: 14, height: 14, 'aria-hidden': 'true' }), element('span', '', label));
       tab.onclick = () => { mode = value; page = 0; void refresh(); };
       tabs.append(tab);
@@ -46,9 +50,10 @@ export function activate(api) {
     const actionsPanel = element('div', 'ux-popover-panel'); actionsPanel.setAttribute('role', 'menu');
     const add = button(Plus, '登记资料'); add.id = 'research-add'; add.dataset.shortLabel = '登记资料';
     const importBibToggle = button(Upload, '导入 BibTeX / RIS'); importBibToggle.id = 'research-import-bib-toggle'; importBibToggle.dataset.shortLabel = '导入 Bib/RIS';
+    const cslLintToggle = button(BookMarked, 'Zotero CSL-JSON 互通与引文键巡检'); cslLintToggle.id = 'research-csl-lint-toggle'; cslLintToggle.dataset.shortLabel = 'CSL互通与巡检';
     const addManuscript = button(FilePlus2, '新建长稿'); addManuscript.id = 'research-add-manuscript'; addManuscript.dataset.shortLabel = '新建长稿';
     const folderBinderToggle = button(Layers, '多级目录汇编长稿'); folderBinderToggle.id = 'research-folder-binder-toggle'; folderBinderToggle.dataset.shortLabel = '目录汇编长稿';
-    actionsPanel.append(add, importBibToggle, addManuscript, folderBinderToggle);
+    actionsPanel.append(add, importBibToggle, cslLintToggle, addManuscript, folderBinderToggle);
     actionsMenu.append(actionsTrigger, actionsPanel);
     const controls = element('div', 'research-controls');
     controls.append(search, actionsMenu);
@@ -140,6 +145,32 @@ export function activate(api) {
     const fbSaveBtn = element('button', 'phase-command', '生成多级目录长稿总览'); fbSaveBtn.type = 'submit'; fbSaveBtn.id = 'folder-binder-save-btn';
     fbFooter.append(fbStatus, fbSaveBtn);
     folderBinderForm.append(fbFolderLabel, fbTitleLabel, fbFooter);
+
+    const cslPanel = element('div', 'research-form'); cslPanel.id = 'research-csl-panel'; cslPanel.hidden = true;
+    const cslHeadRow = element('div', 'research-form-footer research-wide');
+    const cslExportBtn = element('button', 'small-command', '导出 CSL-JSON (.json)'); cslExportBtn.type = 'button'; cslExportBtn.id = 'research-csl-export-btn';
+    const bibExportBtn = element('button', 'small-command', '导出 BibTeX (.bib)'); bibExportBtn.type = 'button'; bibExportBtn.id = 'research-bib-export-btn';
+    const cslFileInput = element('input'); cslFileInput.type = 'file'; cslFileInput.id = 'research-csl-file-input'; cslFileInput.accept = '.json,application/json,.bib,.ris'; cslFileInput.hidden = true;
+    const cslFileBtn = element('button', 'small-command', '选择 CSL-JSON 文件'); cslFileBtn.type = 'button'; cslFileBtn.id = 'research-csl-file-btn';
+    cslFileBtn.onclick = () => cslFileInput.click();
+    const cslSampleBtn = element('button', 'small-command', '填入 CSL-JSON 示例'); cslSampleBtn.type = 'button'; cslSampleBtn.id = 'research-csl-sample-btn';
+    cslHeadRow.append(element('small', '', 'Zotero / Mendeley 标准 CSL-JSON 题录双向互通（严格原样映射，缺失年份/作者/DOI 绝不编造）'), cslFileInput, cslExportBtn, bibExportBtn, cslFileBtn, cslSampleBtn);
+    const cslInputLabel = element('label', 'research-wide', 'CSL-JSON (.json) 题录交换内容');
+    const cslInput = element('textarea'); cslInput.id = 'research-csl-input'; cslInput.setAttribute('aria-label', 'CSL-JSON 题录交换内容');
+    cslInput.placeholder = '[{"id": "luhmann1992slipbox", "type": "article-journal", "title": "Communicating with Slip Boxes", ...}]';
+    cslInputLabel.append(cslInput);
+    const cslFooterRow = element('div', 'research-form-footer research-wide');
+    const cslStatus = element('small', '', '支持按 cite_key / DOI / 同名同年自动去重入库，或扫描全库文内 [@citekey] 引文键完整性'); cslStatus.id = 'research-csl-status';
+    const cslActionGroup = element('div', 'research-companion-actions');
+    const cslSyncBtn = element('button', 'phase-command', '同步 CSL-JSON 题录入库'); cslSyncBtn.type = 'button'; cslSyncBtn.id = 'research-csl-sync-btn';
+    const cslLintBtn = element('button', 'small-command', '巡检全库 [@citekey] 引文键'); cslLintBtn.type = 'button'; cslLintBtn.id = 'research-citation-lint-btn';
+    const cslFixKeysBtn = element('button', 'small-command', '一键补齐缺失 cite_key'); cslFixKeysBtn.type = 'button'; cslFixKeysBtn.id = 'research-fix-missing-citekeys-btn'; cslFixKeysBtn.disabled = true;
+    cslActionGroup.append(cslSyncBtn, cslLintBtn, cslFixKeysBtn);
+    cslFooterRow.append(cslStatus, cslActionGroup);
+    const cslLintStats = element('div', 'segmented-control ux-pill-bar research-wide'); cslLintStats.id = 'research-citation-lint-stats'; cslLintStats.hidden = true;
+    const cslLintList = element('div', 'ai-citation-list research-wide'); cslLintList.id = 'research-citation-lint-list'; cslLintList.hidden = true;
+    cslPanel.append(cslHeadRow, cslInputLabel, cslFooterRow, cslLintStats, cslLintList);
+    let lastCitationAudit = null;
     let citationStyle = 'wikilink';
     let lastCitedNote = null;
     let lastPublishedMsContext = null;
@@ -216,7 +247,7 @@ export function activate(api) {
     const pubPreview = element('article', 'ai-answer-box ai-formatted-answer'); pubPreview.id = 'manuscript-publication-preview';
     pubCard.append(pubHeader, pubPreview);
     const error = element('p', 'database-error'); error.id = 'research-error'; error.hidden = true; error.setAttribute('role', 'alert'); const list = element('div', 'research-list'); list.id = 'research-list';
-    const pagination = element('div', 'home-task-footer'); const previous = button(ChevronLeft, '研究资料上一页'); const next = button(ChevronRight, '研究资料下一页'); const count = element('span'); count.id = 'research-count'; pagination.append(previous, count, next); root.append(toolbar, form, bibForm, manuscriptForm, folderBinderForm, citationBar, pubCard, error, list, pagination); container.append(root);
+    const pagination = element('div', 'home-task-footer'); const previous = button(ChevronLeft, '研究资料上一页'); const next = button(ChevronRight, '研究资料下一页'); const count = element('span'); count.id = 'research-count'; pagination.append(previous, count, next); root.append(toolbar, form, bibForm, cslPanel, manuscriptForm, folderBinderForm, citationBar, pubCard, error, list, pagination); container.append(root);
     const fail = reason => { if (!scope.signal.aborted) { error.hidden = false; error.textContent = reason.message; } };
     async function persist(strict = false) { clearTimeout(draftTimer); if (!vaultKey) return; try { drafts = { ...drafts, [vaultKey]: { ...draft } }; await api.setSetting('drafts', drafts); draftState.textContent = '草稿已保存'; } catch (reason) { fail(reason); if (strict) throw reason; } }
     function fill() { for (const [key, input] of Object.entries(fields)) input.value = draft[key] || ''; }
@@ -257,12 +288,7 @@ export function activate(api) {
     folderBinderForm.onsubmit = async event => {
       event.preventDefault(); if (busy) return; lock(true); error.hidden = true;
       try {
-        const allNotes = await api.listNotes({ signal: scope.signal });
-        const loaded = [];
-        for (const item of allNotes) {
-          const rec = await api.read(item.id, { signal: scope.signal }).catch(() => null);
-          loaded.push({ ...item, source: rec?.source || '' });
-        }
+        const loaded = await loadAllVaultNotesWithSources();
         const binder = compileFolderManuscriptBinder(loaded, {
           folderPath: fbFolderInput.value,
           title: fbTitleInput.value,
@@ -283,10 +309,200 @@ export function activate(api) {
         }
       } catch (reason) { fail(reason); } finally { lock(false); if (!scope.signal.aborted) await refresh(); }
     };
-    add.onclick = () => { actionsMenu.open = false; manuscriptForm.hidden = true; bibForm.hidden = true; folderBinderForm.hidden = true; form.hidden = !form.hidden; if (!form.hidden) fields.title.focus(); };
-    importBibToggle.onclick = () => { actionsMenu.open = false; form.hidden = true; manuscriptForm.hidden = true; folderBinderForm.hidden = true; bibForm.hidden = !bibForm.hidden; if (!bibForm.hidden) bibInput.focus(); };
-    addManuscript.onclick = () => { actionsMenu.open = false; form.hidden = true; bibForm.hidden = true; folderBinderForm.hidden = true; manuscriptForm.hidden = !manuscriptForm.hidden; if (!manuscriptForm.hidden) msTitle.focus(); };
-    folderBinderToggle.onclick = () => { actionsMenu.open = false; form.hidden = true; bibForm.hidden = true; manuscriptForm.hidden = true; folderBinderForm.hidden = !folderBinderForm.hidden; if (!folderBinderForm.hidden) fbFolderInput.focus(); };
+    add.onclick = () => { actionsMenu.open = false; manuscriptForm.hidden = true; bibForm.hidden = true; cslPanel.hidden = true; folderBinderForm.hidden = true; form.hidden = !form.hidden; if (!form.hidden) fields.title.focus(); };
+    importBibToggle.onclick = () => { actionsMenu.open = false; form.hidden = true; manuscriptForm.hidden = true; cslPanel.hidden = true; folderBinderForm.hidden = true; bibForm.hidden = !bibForm.hidden; if (!bibForm.hidden) bibInput.focus(); };
+    cslLintToggle.onclick = () => { actionsMenu.open = false; form.hidden = true; bibForm.hidden = true; manuscriptForm.hidden = true; folderBinderForm.hidden = true; cslPanel.hidden = !cslPanel.hidden; if (!cslPanel.hidden) cslInput.focus(); };
+    addManuscript.onclick = () => { actionsMenu.open = false; form.hidden = true; bibForm.hidden = true; cslPanel.hidden = true; folderBinderForm.hidden = true; manuscriptForm.hidden = !manuscriptForm.hidden; if (!manuscriptForm.hidden) msTitle.focus(); };
+    folderBinderToggle.onclick = () => { actionsMenu.open = false; form.hidden = true; bibForm.hidden = true; cslPanel.hidden = true; manuscriptForm.hidden = true; folderBinderForm.hidden = !folderBinderForm.hidden; if (!folderBinderForm.hidden) fbFolderInput.focus(); };
+
+    async function loadAllVaultNotesWithSources() {
+      for (let attempt = 0; attempt < 3; attempt++) {
+        try {
+          const snap = await api.queryAi({ subkind: 'vault-notes-snapshot' }, { signal: scope.signal });
+          if (Array.isArray(snap?.notes)) return snap.notes;
+        } catch (err) {
+          if (err?.code === 'TASK_CANCELLED' && attempt < 2 && !scope.signal.aborted) {
+            await new Promise(resolve => setTimeout(resolve, 120));
+            continue;
+          }
+          throw err;
+        }
+      }
+      return [];
+    }
+
+    function downloadTextBlob(content, fileName, mimeType) {
+      const blob = new Blob([content], { type: mimeType });
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = fileName;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1200);
+    }
+
+    function renderCitationLintReport(audit) {
+      lastCitationAudit = audit;
+      cslFixKeysBtn.disabled = !audit.missingCiteKeySources.length;
+      cslLintStats.replaceChildren();
+      for (const [txt, tone] of [
+        [`题录库 ${audit.totalSources} 篇`, 'teal'],
+        [`已引用 ${audit.citedSourceCount} 篇`, 'emerald'],
+        [`断链引文键 ${audit.missingCitations.length} 项`, audit.missingCitations.length ? 'rose' : 'emerald'],
+        [`缺 cite_key ${audit.missingCiteKeySources.length} 篇`, audit.missingCiteKeySources.length ? 'amber' : 'blue'],
+        [`未引用题录 ${audit.uncitedSources.length} 篇`, 'purple'],
+      ]) {
+        const pill = element('span', 'ux-pill-option ai-sr-stat-pill', txt);
+        pill.dataset.pillTone = tone;
+        cslLintStats.append(pill);
+      }
+      cslLintStats.hidden = false;
+
+      cslLintList.replaceChildren();
+      for (const miss of audit.missingCitations) {
+        const card = element('div', 'ai-citation-card');
+        card.dataset.lintKind = 'missing-citation';
+        const firstOcc = miss.occurrences[0];
+        const jumpBtn = element('button', 'home-task-title', `❌ 缺失题录引文键 [@${miss.citeKey}]（共 ${miss.occurrences.length} 处 · 点击定位《${firstOcc.noteTitle}》第 ${firstOcc.lineNum} 行）`);
+        jumpBtn.type = 'button';
+        jumpBtn.onclick = () => api.open(firstOcc.noteId).catch(fail);
+        card.append(jumpBtn);
+        cslLintList.append(card);
+      }
+      for (const dup of audit.duplicateCiteKeys) {
+        const card = element('div', 'ai-citation-card');
+        card.dataset.lintKind = 'duplicate-citekey';
+        card.append(element('strong', '', `⚠ 重复 cite_key 冲突：${dup.citeKey}（涉及 ${dup.notes.map(n => `《${n.title}》`).join('、')}）`));
+        cslLintList.append(card);
+      }
+      for (const haz of audit.adjacentBracketHazards) {
+        const card = element('div', 'ai-citation-card');
+        card.dataset.lintKind = 'bracket-hazard';
+        const jumpBtn = element('button', 'home-task-title', `⚠ 紧邻数字方括号风险 ${haz.match}（《${haz.noteTitle}》第 ${haz.lineNum} 行，CommonMark 会解析为引用链接，建议中间加空格）`);
+        jumpBtn.type = 'button';
+        jumpBtn.onclick = () => api.open(haz.noteId).catch(fail);
+        card.append(jumpBtn);
+        cslLintList.append(card);
+      }
+      for (const keyless of audit.missingCiteKeySources) {
+        const card = element('div', 'ai-citation-card');
+        card.dataset.lintKind = 'missing-citekey-source';
+        const jumpBtn = element('button', 'home-task-title', `🏷 题录缺少 cite_key：《${keyless.title}》 → 建议键名 @${keyless.suggestedCiteKey}`);
+        jumpBtn.type = 'button';
+        jumpBtn.onclick = () => api.open(keyless.noteId).catch(fail);
+        card.append(jumpBtn);
+        cslLintList.append(card);
+      }
+      for (const okCite of audit.resolvedCitations) {
+        const card = element('div', 'ai-citation-card');
+        card.dataset.lintKind = 'resolved-citation';
+        const jumpBtn = element('button', 'home-task-title', `✅ 已配对 [@${okCite.citeKey}] → 《${okCite.sourceTitle}》（文内引用 ${okCite.occurrences.length} 次）`);
+        jumpBtn.type = 'button';
+        jumpBtn.onclick = () => api.open(okCite.sourceNoteId).catch(fail);
+        card.append(jumpBtn);
+        cslLintList.append(card);
+      }
+      if (!cslLintList.children.length) {
+        cslLintList.append(element('p', 'empty-state', '全库引文键与题录完全对齐，未发现断链或冲突。'));
+      }
+      cslLintList.hidden = false;
+    }
+
+    cslSampleBtn.onclick = () => {
+      cslInput.value = buildSampleCslJsonText();
+      cslStatus.textContent = '已填入 2 条标准 CSL-JSON 示例题录，可点击「同步 CSL-JSON 题录入库」验证去重入库';
+    };
+    cslFileInput.onchange = async () => {
+      const file = cslFileInput.files?.[0];
+      cslFileInput.value = '';
+      if (!file) return;
+      const text = await file.text();
+      cslInput.value = text;
+      try {
+        const parsed = parseAcademicReferences(text);
+        cslStatus.textContent = `已从 ${file.name} 识别 ${parsed.length} 条有效文献条目`;
+      } catch (err) {
+        cslStatus.textContent = err.message;
+      }
+    };
+    cslExportBtn.onclick = async () => {
+      if (busy) return; lock(true); error.hidden = true;
+      try {
+        const loaded = await loadAllVaultNotesWithSources();
+        const exported = exportSourcesToCslJson(loaded);
+        cslInput.value = exported.jsonText;
+        downloadTextBlob(exported.jsonText, exported.fileName, 'application/json;charset=utf-8');
+        cslStatus.textContent = `已导出 ${exported.itemCount} 条题录为 CSL-JSON (${exported.fileName})`;
+      } catch (reason) { fail(reason); }
+      finally { lock(false); cslFixKeysBtn.disabled = !lastCitationAudit?.missingCiteKeySources?.length; }
+    };
+    bibExportBtn.onclick = async () => {
+      if (busy) return; lock(true); error.hidden = true;
+      try {
+        const loaded = await loadAllVaultNotesWithSources();
+        const exported = exportSourcesToBibtex(loaded);
+        cslInput.value = exported.bibtexText;
+        downloadTextBlob(exported.bibtexText, exported.fileName, 'application/x-bibtex;charset=utf-8');
+        cslStatus.textContent = `已导出 ${exported.itemCount} 条题录为 BibTeX (${exported.fileName})`;
+      } catch (reason) { fail(reason); }
+      finally { lock(false); cslFixKeysBtn.disabled = !lastCitationAudit?.missingCiteKeySources?.length; }
+    };
+    cslSyncBtn.onclick = async () => {
+      if (busy) return; lock(true); error.hidden = true;
+      try {
+        const loaded = await loadAllVaultNotesWithSources();
+        const plan = planCslJsonVaultSync(loaded, cslInput.value);
+        for (const entry of plan.toCreate) {
+          const sourceMd = researchSource(entry);
+          const suffix = (entry.citeKey || crypto.randomUUID()).replace(/[^A-Za-z0-9_-]/g, '').slice(0, 18) || crypto.randomUUID().slice(0, 8);
+          const name = entry.title.slice(0, 44).replace(/[\[\]#|:：/\\]/g, '-') + ' ' + suffix;
+          await api.createNote(name, { folder: 'sources', source: sourceMd, background: true });
+        }
+        cslStatus.textContent = `同步完成：新入库 ${plan.toCreate.length} 条题录，自动跳过重复 ${plan.duplicatesSkipped.length} 条`;
+        mode = 'source';
+        page = 0;
+      } catch (reason) { fail(reason); }
+      finally {
+        lock(false);
+        cslFixKeysBtn.disabled = !lastCitationAudit?.missingCiteKeySources?.length;
+        if (!scope.signal.aborted) await refresh();
+      }
+    };
+    cslLintBtn.onclick = async () => {
+      if (busy) return; lock(true); error.hidden = true;
+      try {
+        const loaded = await loadAllVaultNotesWithSources();
+        const audit = auditVaultCitations(loaded);
+        renderCitationLintReport(audit);
+        cslStatus.textContent = `引文巡检完成：已配对 ${audit.resolvedCitations.length} 个引文键，断链 ${audit.missingCitations.length} 项，缺 cite_key 题录 ${audit.missingCiteKeySources.length} 篇`;
+      } catch (reason) { fail(reason); }
+      finally {
+        lock(false);
+        cslFixKeysBtn.disabled = !lastCitationAudit?.missingCiteKeySources?.length;
+      }
+    };
+    cslFixKeysBtn.onclick = async () => {
+      if (busy || !lastCitationAudit?.missingCiteKeySources?.length) return;
+      lock(true); error.hidden = true;
+      try {
+        let fixed = 0;
+        for (const item of lastCitationAudit.missingCiteKeySources) {
+          const rec = await api.read(item.noteId, { signal: scope.signal });
+          if (scope.signal.aborted) break;
+          await api.updateProperties(item.noteId, rec.version, { cite_key: item.suggestedCiteKey });
+          fixed++;
+        }
+        const loaded = await loadAllVaultNotesWithSources();
+        const audit = auditVaultCitations(loaded);
+        renderCitationLintReport(audit);
+        cslStatus.textContent = `已自动为 ${fixed} 篇资料补齐确定性 cite_key（未改动任何原始出版元数据）`;
+      } catch (reason) { fail(reason); }
+      finally {
+        lock(false);
+        cslFixKeysBtn.disabled = !lastCitationAudit?.missingCiteKeySources?.length;
+        if (!scope.signal.aborted) await refresh();
+      }
+    };
     pubSaveBtn.onclick = async () => {
       if (!currentPublication || busy) return; lock(true); error.hidden = true;
       try {
@@ -326,7 +542,11 @@ export function activate(api) {
       try {
         const data = await api.queryWorkspace({ researchMode: mode, highlightColor, researchText: search.value, researchPage: page }, { signal: scope.signal, key: 'research-desk' }); if (busy || scope.signal.aborted || token !== request) return; if (pointer) { deferred = true; return; }
         if (vaultKey !== data.vaultKey) { vaultKey = data.vaultKey; drafts = api.getSetting('drafts') || {}; draft = { title: '', kind: 'web', locator: '', author: '', year: '', text: '', ...(drafts[vaultKey] || {}) }; fill(); if (draft.title || draft.text) form.hidden = false; }
-        for (const tab of tabs.children) tab.setAttribute('aria-selected', String(tab.dataset.researchMode === mode));
+        for (const tab of tabs.children) {
+          const selected = tab.dataset.researchMode === mode;
+          tab.setAttribute('aria-selected', String(selected));
+          tab.tabIndex = selected ? 0 : -1;
+        }
         controls.hidden = mode === 'reader' || mode === 'highlights';
         if (mode !== 'manuscript') pubCard.hidden = true;
         if (mode === 'reader') {
@@ -334,8 +554,13 @@ export function activate(api) {
           if (scope.signal.aborted || token !== request) return;
           const readingDocs = Array.isArray(docResp?.rawFiles) ? docResp.rawFiles : [];
           const targetSnapshot = pendingReaderTarget ? { ...pendingReaderTarget } : null;
+          pendingReaderTarget = null;
           if (targetSnapshot?.relativePath) {
             currentReaderPath = targetSnapshot.relativePath;
+            if (targetSnapshot.bboxString) {
+              focusedJumpBboxString = targetSnapshot.bboxString;
+              readerLayoutMode = 'canvas';
+            }
           } else if (!currentReaderPath || !readingDocs.some(item => item.relativePath.toLowerCase() === currentReaderPath.toLowerCase())) {
             currentReaderPath = readingDocs[0]?.relativePath || '';
             readerSectionIndex = 0;
@@ -492,7 +717,13 @@ export function activate(api) {
             return;
           }
           if (scope.signal.aborted || token !== request) return;
-          const parsedDoc = await parseRawDocumentFile(rawRecord);
+          let parsedDoc = await parseRawDocumentFile(rawRecord);
+          if (parsedDoc.needsOpticalOcr && rawRecord.relativePath) {
+            const ocrResult = await api.aiConfig('ocr-recognize', { relativePath: rawRecord.relativePath }).catch(() => null);
+            if (ocrResult?.supported && Array.isArray(ocrResult.boxes) && ocrResult.boxes.length > 0) {
+              parsedDoc = await parseRawDocumentFile({ ...rawRecord, ocrResult });
+            }
+          }
           if (scope.signal.aborted || token !== request) return;
           const isPdf = /\.pdf$/i.test(rawRecord.relativePath);
           const sections = Array.isArray(parsedDoc.sections) && parsedDoc.sections.length
@@ -516,7 +747,6 @@ export function activate(api) {
               focusedJumpBboxString = targetSnapshot.bboxString;
               readerLayoutMode = 'canvas';
             }
-            pendingReaderTarget = null;
           }
           readerSectionIndex = Math.max(0, Math.min(sections.length - 1, readerSectionIndex));
           const currentSection = sections[readerSectionIndex];
@@ -531,6 +761,9 @@ export function activate(api) {
           const searchStats = searchDocumentSections(sections, readerSearchQuery);
           const allExcerptsResp = await api.queryWorkspace({ researchMode: 'excerpt', researchPage: 0 }, { signal: scope.signal, key: 'research-desk-reader-excerpts' }).catch(() => ({ research: [] }));
           const docExcerpts = (allExcerptsResp?.research || []).filter(item => item.sourceFile === rawRecord.relativePath || (typeof item.sourceReference === 'string' && item.sourceReference.includes(encodeURIComponent(rawRecord.relativePath))));
+          const docBacklinkCitations = isPdf
+            ? (window.__inkloomScanPdfCitations?.(rawRecord.relativePath) || [])
+            : [];
 
           const navControls = element('div', 'research-reader-nav-controls');
           const readerSearch = element('input', 'research-reader-search-input');
@@ -634,8 +867,26 @@ export function activate(api) {
 
           const toolsGroupView = element('div', 'ux-popover-group');
           toolsGroupView.append(spreadToggleBtn, zoomOutBtn, zoomResetBtn, zoomInBtn, fontDecBtn, fontIncBtn);
+          const copyPageWikiLinkBtn = element('button', 'research-reader-quote-btn', '🔗 复制坐标双链 [[#page&bbox]]');
+          copyPageWikiLinkBtn.type = 'button';
+          copyPageWikiLinkBtn.id = 'reader-copy-wikilink-btn';
+          copyPageWikiLinkBtn.hidden = !isPdf;
+          copyPageWikiLinkBtn.onclick = async () => {
+            readerToolsMenuOpenState = false;
+            readerToolsMenu.open = false;
+            const wl = formatPdfBboxWikiLink({
+              relativePath: rawRecord.relativePath,
+              page: currentPageNum,
+              bbox: activeReaderBbox || undefined,
+              title: parsedDoc.title || rawRecord.name,
+            });
+            await navigator.clipboard?.writeText?.(wl).catch(() => {});
+            readerExcerptStatusText = `已复制双链坐标：${wl}`;
+            const statusNode = root.querySelector('#reader-excerpt-status');
+            if (statusNode) statusNode.textContent = readerExcerptStatusText;
+          };
           const toolsGroupActions = element('div', 'ux-popover-group');
-          toolsGroupActions.append(openSplitBtn, quoteAllBtn, openReaderWinBtn);
+          toolsGroupActions.append(openSplitBtn, copyPageWikiLinkBtn, quoteAllBtn, openReaderWinBtn);
           const toolsGroupFiles = element('div', 'ux-popover-group');
           toolsGroupFiles.append(importBtn, samplePdfBtn, sampleEpubBtn, hashBadge);
           readerToolsPanel.append(toolsGroupView, toolsGroupActions, toolsGroupFiles);
@@ -667,7 +918,7 @@ export function activate(api) {
           const paragraphs = String(currentSection.text || '').split(/\r?\n+/).map(line => line.trim()).filter(Boolean);
           if (!paragraphs.length) paragraphs.push('（本页无文本段落）');
 
-          const aside = element('aside', 'research-reader-aside');
+          const aside = element('aside', 'research-reader-aside'); aside.setAttribute('aria-label', '阅读器摘录与溯源侧栏');
           const exForm = element('form', 'research-reader-excerpt-form'); exForm.id = 'reader-excerpt-form';
           const exFormTitle = element('h4', '', '创建可溯源摘录卡');
           const exProv = element('small', '', `出处锚点：${rawRecord.relativePath} · ${isPdf ? '第 ' + currentPageNum + ' 页' : currentCfi}`); exProv.id = 'reader-excerpt-provenance';
@@ -679,10 +930,24 @@ export function activate(api) {
           const bboxPreviewImg = element('img', 'reader-bbox-preview-img');
           bboxPreviewImg.id = 'reader-bbox-preview-img';
           bboxPreviewImg.alt = '区域版面快照预览';
+          const bboxCopyLinkBtn = element('button', 'research-reader-quote-btn', '🔗 复制坐标双链');
+          bboxCopyLinkBtn.type = 'button';
+          bboxCopyLinkBtn.id = 'reader-bbox-copy-wikilink-btn';
+          bboxCopyLinkBtn.onclick = async () => {
+            const wl = formatPdfBboxWikiLink({
+              relativePath: rawRecord.relativePath,
+              page: currentPageNum,
+              bbox: activeReaderBbox || undefined,
+              title: parsedDoc.title || rawRecord.name,
+            });
+            await navigator.clipboard?.writeText?.(wl).catch(() => {});
+            readerExcerptStatusText = `已复制双链坐标：${wl}`;
+            exStatus.textContent = readerExcerptStatusText;
+          };
           const bboxClearBtn = element('button', 'research-reader-quote-btn', '清除区域');
           bboxClearBtn.type = 'button';
           bboxClearBtn.id = 'reader-bbox-clear-btn';
-          bboxPreviewBox.append(bboxPreviewText, bboxPreviewImg, bboxClearBtn);
+          bboxPreviewBox.append(bboxPreviewText, bboxPreviewImg, bboxCopyLinkBtn, bboxClearBtn);
           const exTitleLabel = element('label', '', '摘录标题');
           const exTitleInput = element('input'); exTitleInput.type = 'text'; exTitleInput.id = 'reader-excerpt-title'; exTitleInput.setAttribute('aria-label', '摘录标题'); exTitleInput.maxLength = 160;
           exTitleInput.placeholder = `${parsedDoc.title || rawRecord.name} · ${isPdf ? '第 ' + currentPageNum + ' 页摘录' : currentSection.heading}`;
@@ -857,6 +1122,54 @@ export function activate(api) {
                 };
                 overlay.append(hlBox);
               } catch {}
+            }
+
+            const renderedBboxSet = new Set(
+              pageExcerpts
+                .map(ex => normalizeReaderBbox(ex.sourceBbox || parseDocumentSourceLink(ex.sourceReference || '')?.bboxString)?.bboxString)
+                .filter(Boolean),
+            );
+            const pageCitations = docBacklinkCitations.filter(cit => cit.page === pageSpec.pageNo && cit.bbox);
+            for (const cit of pageCitations) {
+              if (renderedBboxSet.has(cit.bboxString)) continue;
+              renderedBboxSet.add(cit.bboxString);
+              const citBox = element(
+                'button',
+                'reader-bbox-highlight is-backlink-citation' + (focusedJumpBboxString === cit.bboxString ? ' is-focused' : ''),
+              );
+              citBox.type = 'button';
+              citBox.dataset.bboxCiteNoteId = cit.noteId;
+              citBox.dataset.bboxCiteLine = String(cit.lineNum);
+              citBox.dataset.bboxCoords = cit.bboxString;
+              citBox.style.left = `${cit.bbox.x * 100}%`;
+              citBox.style.top = `${cit.bbox.y * 100}%`;
+              citBox.style.width = `${cit.bbox.w * 100}%`;
+              citBox.style.height = `${cit.bbox.h * 100}%`;
+              citBox.title = `反向引用：《${cit.noteTitle}》#L${cit.lineNum}（点击反向跳回笔记坐标行）`;
+              citBox.append(element('span', 'reader-bbox-tag', `↩ ${cit.noteTitle.slice(0, 12)} #L${cit.lineNum}`));
+              citBox.onclick = evt => {
+                evt.stopPropagation();
+                if (window.__inkloomOpenNoteAtOffset) {
+                  window.__inkloomOpenNoteAtOffset(cit.noteId, cit.charOffset, cit.lineNum).catch(fail);
+                } else {
+                  api.open(cit.noteId).catch(fail);
+                }
+              };
+              overlay.append(citBox);
+            }
+
+            if (pageSpec.primary && focusedJumpBboxString && !renderedBboxSet.has(focusedJumpBboxString)) {
+              const transientNorm = normalizeReaderBbox(focusedJumpBboxString);
+              if (transientNorm) {
+                const focusBox = element('div', 'reader-bbox-highlight is-focused');
+                focusBox.dataset.bboxCoords = transientNorm.bboxString;
+                focusBox.style.left = `${transientNorm.x * 100}%`;
+                focusBox.style.top = `${transientNorm.y * 100}%`;
+                focusBox.style.width = `${transientNorm.w * 100}%`;
+                focusBox.style.height = `${transientNorm.h * 100}%`;
+                focusBox.append(element('span', 'reader-bbox-tag', `目标坐标 ${transientNorm.label}`));
+                overlay.append(focusBox);
+              }
             }
 
             if (pageSpec.primary) {
@@ -1081,7 +1394,58 @@ export function activate(api) {
               excerptSec.append(exCard);
             }
           }
-          aside.append(exForm, excerptSec);
+          const backlinkCiteSec = element('div', 'research-reader-excerpts-section');
+          backlinkCiteSec.id = 'reader-backlink-citations-section';
+          backlinkCiteSec.hidden = !isPdf;
+          const citeHeadRow = element('div', 'research-reader-excerpt-card-head');
+          citeHeadRow.append(element('h4', '', `笔记反向坐标引用 (${docBacklinkCitations.length})`));
+          backlinkCiteSec.append(citeHeadRow);
+          if (!docBacklinkCitations.length) {
+            backlinkCiteSec.append(element('small', '', '在笔记中插入 [[raw/...pdf#page=N&bbox=x,y,w,h]] 即可在此双向瞬跳'));
+          } else {
+            const citeList = element('div', 'research-reader-backlink-list');
+            citeList.id = 'reader-backlink-citations-list';
+            for (const cit of docBacklinkCitations) {
+              const citCard = element('div', 'research-reader-excerpt-card');
+              citCard.dataset.citeNoteId = cit.noteId;
+              citCard.dataset.citePage = String(cit.page);
+              const cHead = element('div', 'research-reader-excerpt-card-head');
+              const jumpBackBtn = element('button', 'home-task-title', `↩ ${cit.noteTitle} · #L${cit.lineNum}`);
+              jumpBackBtn.type = 'button';
+              jumpBackBtn.dataset.readerBacklinkNoteJump = cit.noteId;
+              jumpBackBtn.onclick = () => {
+                if (window.__inkloomOpenNoteAtOffset) {
+                  window.__inkloomOpenNoteAtOffset(cit.noteId, cit.charOffset, cit.lineNum).catch(fail);
+                } else {
+                  api.open(cit.noteId).catch(fail);
+                }
+              };
+              const focusCanvasBtn = element(
+                'button',
+                'research-reader-quote-btn',
+                cit.bbox ? `定位 P.${cit.page} 框选` : `跳至 P.${cit.page}`,
+              );
+              focusCanvasBtn.type = 'button';
+              focusCanvasBtn.dataset.readerFocusCitation = `${cit.page}:${cit.bboxString || ''}`;
+              focusCanvasBtn.onclick = () => {
+                pendingReaderTarget = {
+                  relativePath: rawRecord.relativePath,
+                  page: cit.page,
+                  bboxString: cit.bboxString || '',
+                };
+                void refresh();
+              };
+              cHead.append(jumpBackBtn, focusCanvasBtn);
+              citCard.append(cHead);
+              if (cit.snippet) {
+                citCard.append(element('small', '', cit.snippet));
+              }
+              citeList.append(citCard);
+            }
+            backlinkCiteSec.append(citeList);
+          }
+
+          aside.append(exForm, backlinkCiteSec, excerptSec);
           workspace.append(paper, aside);
           stage.append(workspace);
           if (root.querySelector('#reader-tools-menu')?.open) readerToolsMenu.open = true;

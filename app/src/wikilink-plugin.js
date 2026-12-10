@@ -11,10 +11,24 @@ const calloutLabels = {
   CAUTION: '风险警示 (CAUTION)',
 };
 
-export function wikiLinkRangesInDoc(doc, resolveTarget, calloutStyle = 'soft', embedView, version = 0) {
+export function wikiLinkRangesInDoc(
+  doc,
+  resolveTarget,
+  calloutStyle = 'soft',
+  embedView,
+  version = 0,
+  dataviewView = null,
+  guardrailIssues = null,
+  basesQueryView = null,
+) {
   const decorations = [];
   let embedCount = 0;
+  let dataviewCount = 0;
+  let basesQueryCount = 0;
   const sharedBudget = { embeds: 0, characters: 0 };
+  const pendingGuardrails = Array.isArray(guardrailIssues) && guardrailIssues.length > 0
+    ? guardrailIssues.map(item => ({ ...item, matchedInPm: false }))
+    : [];
   doc.descendants((node, position) => {
     if (node.type.name === 'blockquote') {
       const firstChild = node.firstChild;
@@ -32,6 +46,46 @@ export function wikiLinkRangesInDoc(doc, resolveTarget, calloutStyle = 'soft', e
           decorations.push(Decoration.inline(position + 2, position + 2 + match[0].length, { class: 'callout-marker' }));
         }
       }
+    }
+    if (node.type.name === 'code_block' && dataviewView && /^\s*dataview(?:\s|$)/i.test(node.attrs?.params || '')) {
+      if (++dataviewCount <= 16) {
+        const dqlText = node.textContent || '';
+        decorations.push(Decoration.node(position, position + node.nodeSize, {
+          class: 'dataview-source-codeblock',
+          'data-dataview-codeblock': 'true',
+        }));
+        decorations.push(Decoration.widget(
+          position + node.nodeSize,
+          () => dataviewView(dqlText),
+          {
+            side: 1,
+            key: `dataview-${position}-${version}-${dqlText}`,
+            ignoreSelection: true,
+            stopEvent: () => true,
+          },
+        ));
+      }
+      return false;
+    }
+    if (node.type.name === 'code_block' && basesQueryView && /^\s*(?:inkloom-query|bases)(?:\s|$)/i.test(node.attrs?.params || '')) {
+      if (++basesQueryCount <= 16) {
+        const queryText = node.textContent || '';
+        decorations.push(Decoration.node(position, position + node.nodeSize, {
+          class: 'dataview-source-codeblock bases-source-codeblock',
+          'data-bases-codeblock': 'true',
+        }));
+        decorations.push(Decoration.widget(
+          position + node.nodeSize,
+          () => basesQueryView(queryText),
+          {
+            side: 1,
+            key: `bases-query-${position}-${version}-${queryText}`,
+            ignoreSelection: true,
+            stopEvent: () => true,
+          },
+        ));
+      }
+      return false;
     }
     if (node.type.spec.code || node.type.name === 'code_block' || node.type.name === 'front_matter') return false;
     if (!node.isTextblock) return;
@@ -83,6 +137,25 @@ export function wikiLinkRangesInDoc(doc, resolveTarget, calloutStyle = 'soft', e
           }));
         }
       }
+      if (!isHeading && pendingGuardrails.length > 0) {
+        const blockPlain = node.textContent || '';
+        for (const issue of pendingGuardrails) {
+          if (issue.matchedInPm || !issue.matchedText) continue;
+          if (issue.subject && !blockPlain.includes(issue.subject)) continue;
+          const idx = text.indexOf(issue.matchedText);
+          if (idx < 0) continue;
+          issue.matchedInPm = true;
+          const gFrom = start + idx;
+          const gTo = gFrom + issue.matchedText.length;
+          decorations.push(Decoration.inline(gFrom, gTo, {
+            nodeName: 'span',
+            class: `pm-kiwi-guardrail-mark is-${issue.kind}`,
+            'data-guardrail-id': issue.id,
+            'data-guardrail-kind': issue.kind,
+            title: `${issue.kindLabel}：点击查看证据或一键校准为「${issue.canonicalValue}」`,
+          }));
+        }
+      }
       text = '';
     };
     node.forEach((child, offset) => {
@@ -99,21 +172,47 @@ export function wikiLinkRangesInDoc(doc, resolveTarget, calloutStyle = 'soft', e
   return decorations;
 }
 
-export function wikiLinkPlugin({ resolveTarget, getCalloutStyle, onFollowLink, onHoverLink, onLeaveLink, onClickTag, embedView }) {
+export function wikiLinkPlugin({
+  resolveTarget,
+  getCalloutStyle,
+  onFollowLink,
+  onHoverLink,
+  onLeaveLink,
+  onClickTag,
+  embedView,
+  dataviewView,
+  basesQueryView,
+  getGuardrailIssues,
+  getGuardrailVersion,
+  onClickGuardrail,
+}) {
   let cachedDoc = null;
   let cachedVersion = -1;
+  let cachedGuardrailVer = -1;
   let cachedStyle = '';
   let decorations = DecorationSet.empty;
 
-  const rebuild = (doc, version = 0, style = 'soft') => {
-    if (cachedDoc === doc && cachedVersion === version && cachedStyle === style) return;
+  const rebuild = (doc, version = 0, style = 'soft', gVer = 0) => {
+    if (cachedDoc === doc && cachedVersion === version && cachedStyle === style && cachedGuardrailVer === gVer) return;
     cachedDoc = doc;
     cachedVersion = version;
     cachedStyle = style;
-    decorations = DecorationSet.create(doc, wikiLinkRangesInDoc(doc, resolveTarget, style, embedView, version));
+    cachedGuardrailVer = gVer;
+    const gIssues = getGuardrailIssues?.() || null;
+    decorations = DecorationSet.create(
+      doc,
+      wikiLinkRangesInDoc(doc, resolveTarget, style, embedView, version, dataviewView, gIssues, basesQueryView),
+    );
   };
 
   const activate = (view, event) => {
+    const guardrailEl = event.target.closest?.('[data-guardrail-id]');
+    if (guardrailEl && view.dom.contains(guardrailEl)) {
+      event.preventDefault();
+      event.stopPropagation();
+      onClickGuardrail?.(guardrailEl.dataset.guardrailId, guardrailEl.getBoundingClientRect());
+      return true;
+    }
     const wiki = event.target.closest?.('[data-wikilink-target],[data-wikilink-heading]');
     if (wiki && view.dom.contains(wiki)) {
       event.preventDefault();
@@ -141,8 +240,9 @@ export function wikiLinkPlugin({ resolveTarget, getCalloutStyle, onFollowLink, o
     props: {
       decorations(state) {
         const graphVersion = resolveTarget?.version?.() ?? 0;
+        const gVer = getGuardrailVersion?.() ?? 0;
         const style = getCalloutStyle?.() || 'soft';
-        rebuild(state.doc, graphVersion, style);
+        rebuild(state.doc, graphVersion, style, gVer);
         return decorations;
       },
       handleDOMEvents: {
@@ -206,6 +306,30 @@ export const SLASH_COMMANDS = [
   { id: 'mermaid', label: '🕸️ Mermaid 思维流程图', keywords: 'mermaid diagram 流程图 图表', subtitle: '插入可缩放预览的流程图代码块', template: '\n```mermaid\nflowchart LR\n  A[灵感落笔] --> B[双链连接]\n  B --> C[万象成图]\n```\n' },
   { id: 'math', label: '∑ LaTeX 数学公式块', keywords: 'math latex 公式 数学', subtitle: '插入独立居中数学公式 $$...$$', template: '\n$$\nR(v) = R_0 + \\alpha \\cdot \\ln(1 + \\deg(v))\n$$\n' },
   { id: 'code', label: '💻 高亮代码块 (Code Block)', keywords: 'code 代码 脚本', subtitle: '插入带语法高亮的代码块', template: '\n```javascript\n// 在此编写代码\nconsole.log("Inkloom 墨图");\n```\n' },
+  {
+    id: 'bases-query',
+    label: '🧮 声明式关系视图 (Bases Query)',
+    keywords: 'bases query table rollup formula 动态关系表 汇总 公式 视图',
+    subtitle: '插入跨双链 Rollup + 沙箱公式 + 可直接回写 YAML 的动态视图',
+    template: [
+      '',
+      '```inkloom-query',
+      'title: 动态关系与双链汇总视图',
+      'view: table',
+      'rollups:',
+      '  linked_words: "backlinks.sum(wordCount)"',
+      'formulas:',
+      '  impact_score: "round(wordCount / 100 + linked_words / 200 + degree * 2, 1)"',
+      'columns:',
+      '  - status',
+      '  - linked_words',
+      '  - impact_score',
+      'sort: impact_score desc',
+      'limit: 12',
+      '```',
+      '',
+    ].join('\n'),
+  },
   { id: 'date', label: '今日日期', keywords: 'date today 日期 今日 时间', subtitle: '', dynamicTemplate: () => localDate() + ' ' },
   ...SLASH_AI_COMMANDS.map(cmd => ({
     id: cmd.id,

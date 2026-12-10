@@ -298,8 +298,10 @@ export function transformSelectedTextWithAi(actionId, selectedText = '', options
         })();
     return {
       actionId,
+      mode: 'local-rule',
+      engineLabel: '本地规则整理（未连接模型）',
       output: polished,
-      summary: '已完成学术与结构化语序润色（保留双链与标签）',
+      summary: '已完成结构化语序与标点规整（保留双链与标签）',
     };
   }
 
@@ -310,24 +312,31 @@ export function transformSelectedTextWithAi(actionId, selectedText = '', options
     });
     return {
       actionId,
+      mode: 'local-rule',
+      engineLabel: '本地规则整理（未连接模型）',
       output: corePoints.join('\n'),
-      summary: `已浓缩为 ${corePoints.length} 条高密度核心要点`,
+      summary: `已按句段切分为 ${corePoints.length} 条要点`,
     };
   }
 
   if (actionId === 'expand') {
     const headSentence = sentences[0] || raw.slice(0, 120);
+    const followUp = sentences.slice(1).join(' ').trim();
     const expanded = [
       raw,
       '',
-      `> [!TIP] 深度展开与机制推演（${noteTitle}）`,
-      `> - **核心机理**：围绕「${headSentence.slice(0, 42)}」，其底层逻辑在于通过显式结构降低信息熵并建立可验证的因果链条。`,
-      `> - **适用边界**：在实际应用中需兼顾数据完整性与上下文约束${contextCite}。`,
+      `> [!TIP] 展开提纲（${noteTitle} · 本地结构脚手架）`,
+      `> - **核心论点**：${headSentence.slice(0, 64)}`,
+      followUp
+        ? `> - **延伸线索**：${followUp.slice(0, 80)}${contextCite}`
+        : `> - **待补证据与边界**：补充具体案例、观测指标或反例约束${contextCite}。`,
     ].join('\n');
     return {
       actionId,
+      mode: 'local-rule',
+      engineLabel: '本地规则整理（未连接模型）',
       output: expanded,
-      summary: '已补充底层机理推演与适用边界说明',
+      summary: '已生成本地结构展开提纲（连接模型可获取正文扩写）',
     };
   }
 
@@ -357,14 +366,20 @@ export function transformSelectedTextWithAi(actionId, selectedText = '', options
       const bilingual = [
         raw,
         '',
-        `> **Bilingual Reference / 学术英译对照**：`,
+        `> **核心术语双语标注（离线词表 · 连接模型后生成整段翻译）**：`,
         `> ${enSummary}`,
-        matchedPairs.length ? `> - **Key Terms**：${matchedPairs.join(' · ')}` : `> - **Context Note**：Translated from "${noteTitle}"`,
+        matchedPairs.length
+          ? `> - **命中术语**：${matchedPairs.join(' · ')}`
+          : `> - **说明**：未命中内置笔记术语词表（来源：《${noteTitle}》），请连接本地或在线模型获取全文翻译。`,
       ].join('\n');
       return {
         actionId,
+        mode: 'local-rule',
+        engineLabel: '本地规则整理（未连接模型）',
         output: bilingual,
-        summary: '已生成中英双语对照与核心术语标注',
+        summary: matchedPairs.length
+          ? `已标注 ${matchedPairs.length} 项核心术语英译（连接模型可获取整段翻译）`
+          : '离线模式仅支持术语词表标注（连接模型可获取整段翻译）',
       };
     }
     let zhText = raw;
@@ -373,8 +388,10 @@ export function transformSelectedTextWithAi(actionId, selectedText = '', options
     }
     return {
       actionId,
-      output: `${raw}\n\n> **中文对照解析**：${zhText}`,
-      summary: '已生成中文术语对照解析',
+      mode: 'local-rule',
+      engineLabel: '本地规则整理（未连接模型）',
+      output: `${raw}\n\n> **核心术语中文标注（离线词表）**：${zhText}`,
+      summary: '已生成离线术语中文标注（连接模型可获取整段翻译）',
     };
   }
 
@@ -388,6 +405,8 @@ export function transformSelectedTextWithAi(actionId, selectedText = '', options
     });
     return {
       actionId,
+      mode: 'local-rule',
+      engineLabel: '本地规则整理（未连接模型）',
       output: items.join('\n'),
       summary: `已提炼 ${items.length} 项可执行 Markdown 待办任务`,
     };
@@ -402,12 +421,14 @@ export function transformSelectedTextWithAi(actionId, selectedText = '', options
     const answer = colonMatch ? colonMatch[2].trim() : raw.replace(/\r?\n+/g, ' ').trim();
     return {
       actionId,
+      mode: 'local-rule',
+      engineLabel: '本地规则整理（未连接模型）',
       output: `Q: ${question}\nA: ${answer}`,
       summary: '已生成符合 SM-2 规范的 Q/A 间隔重复闪卡',
     };
   }
 
-  return { actionId, output: raw, summary: '已保持原文' };
+  return { actionId, mode: 'local-rule', engineLabel: '本地规则整理（未连接模型）', output: raw, summary: '已保持原文' };
 }
 
 export function buildInlineAiPrompt(actionId, selectedText = '', options = {}) {
@@ -420,9 +441,30 @@ export function buildInlineAiPrompt(actionId, selectedText = '', options = {}) {
     todo: '请从以下段落中提炼具体的可执行待办事项，使用 `- [ ] 任务内容` 格式直接输出：',
     flashcard: '请将以下段落转化为一张问答闪卡，严格使用 `Q: 问题\\nA: 答案` 格式输出：',
   };
+  const skillSuffix = String(options.skillDirective || '').trim();
   return {
-    systemPrompt: `你是 Inkloom 墨图原位写作副驾驶。当前笔记：《${noteTitle}》。只输出可直接插入编辑器的 Markdown 内容，不要寒暄。`,
+    systemPrompt: `你是 Inkloom 墨图原位写作副驾驶。当前笔记：《${noteTitle}》。只输出可直接插入编辑器的 Markdown 内容，不要寒暄。${skillSuffix ? `\n${skillSuffix}` : ''}`,
     userPrompt: `${instructions[actionId] || instructions.polish}\n\n${selectedText}`,
+  };
+}
+
+export function buildSlashAiPrompt(commandId, { source = '', cursorOffset = 0, noteTitle = '', relatedSnippets = [], skillDirective = '' } = {}) {
+  const text = String(source || '');
+  const safeOffset = Math.max(0, Math.min(cursorOffset, text.length));
+  const fm = parseFrontMatter(text);
+  const before = text.slice(Math.max(fm.bodyFrom, safeOffset - 1600), safeOffset).trim();
+  const cleanTitle = stripNumericPrefix(noteTitle || '当前笔记') || '当前笔记';
+  const citeHint = relatedSnippets[0]?.citation ? `\n可参考关联卡片：${relatedSnippets[0].citation}` : '';
+  const skillSuffix = String(skillDirective || '').trim();
+  const instructions = {
+    'ai-continue': '请紧接上文脉络自然续写 1~2 段或 2~3 条具体要点，保持原有术语与双链风格，不要写空洞套话，直接输出 Markdown：',
+    'ai-outline': '请提炼上文当前章节的 3~4 条结构化核心要点（使用 `> [!NOTE]` 引用块包裹），直接输出 Markdown：',
+    'ai-arguments': '请围绕上文议题分别给出「正方支撑论据（`> [!TIP]`）」与「反方边界/局限（`> [!WARNING]`）」，直接输出 Markdown：',
+    'ai-table': '请根据上文内容生成一张 3~4 列的对比或评估 Markdown 表格，直接输出表格本身：',
+  };
+  return {
+    systemPrompt: `你是 Inkloom 墨图原位写作副驾驶。当前笔记：《${cleanTitle}》。只输出可直接插入正文的纯粹 Markdown，不要解释或寒暄。${skillSuffix ? `\n${skillSuffix}` : ''}`,
+    userPrompt: `${instructions[commandId] || instructions['ai-continue']}${citeHint}\n\n上文内容：\n${before || cleanTitle}`,
   };
 }
 

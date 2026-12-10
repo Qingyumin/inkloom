@@ -1,4 +1,8 @@
 import { parseFrontMatter, stripNumericPrefix, localDate } from './vault-graph.mjs';
+import { computeSha256HexSync } from './crypto-sha256.mjs';
+import { parseMultimodalOcrDocument, reconstructMarkdownFromOcrBoxes } from './multimodal-ocr-embedding.mjs';
+
+export { computeSha256HexSync };
 
 const nodeZlib = typeof globalThis.process?.getBuiltinModule === 'function'
   ? globalThis.process.getBuiltinModule('node:zlib')
@@ -45,25 +49,7 @@ export function uint8ArrayToBase64(bytes) {
 }
 
 export function computeSimpleSha256Hex(input = '') {
-  const text = typeof input === 'string' ? input : new TextDecoder('utf-8', { fatal: false }).decode(input);
-  let h1 = 0xdeadbeef ^ text.length;
-  let h2 = 0x41c6ce57 ^ text.length;
-  let h3 = 0x9e3779b9 ^ text.length;
-  let h4 = 0x85ebca6b ^ text.length;
-  for (let i = 0; i < text.length; i++) {
-    const ch = text.charCodeAt(i);
-    h1 = Math.imul(h1 ^ ch, 2654435761);
-    h2 = Math.imul(h2 ^ ch, 1597334677);
-    h3 = Math.imul(h3 ^ (ch << 3), 2246822507);
-    h4 = Math.imul(h4 ^ (ch << 7), 3266489909);
-  }
-  h1 = Math.imul(h1 ^ (h1 >>> 16), 2246822507) ^ Math.imul(h2 ^ (h2 >>> 13), 3266489909);
-  h2 = Math.imul(h2 ^ (h2 >>> 16), 2246822507) ^ Math.imul(h1 ^ (h1 >>> 13), 3266489909);
-  h3 = Math.imul(h3 ^ (h3 >>> 16), 2246822507) ^ Math.imul(h4 ^ (h4 >>> 13), 3266489909);
-  h4 = Math.imul(h4 ^ (h4 >>> 16), 2246822507) ^ Math.imul(h3 ^ (h3 >>> 13), 3266489909);
-  return [h1, h2, h3, h4, h1 ^ h3, h2 ^ h4, h1 ^ h4, h2 ^ h3]
-    .map(v => (v >>> 0).toString(16).padStart(8, '0'))
-    .join('');
+  return computeSha256HexSync(input);
 }
 
 function inflateBytesSync(compressed, format = 'deflate-raw') {
@@ -762,110 +748,15 @@ function extractPdfTextFromStreams(u8, decompressStream) {
   return pageChunks;
 }
 
-function parseOcrTextAndTables(rawText = '', titleFallback = '扫描资料') {
-  const boxes = [];
-  for (const match of String(rawText || '').matchAll(/<text\b([^>]*)>([\s\S]*?)<\/text>/gi)) {
-    const attrs = match[1] || '';
-    const inner = match[2]
-      .replace(/<[^>]+>/g, ' ')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&amp;/g, '&')
-      .replace(/&quot;/g, '"')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!inner) continue;
-    const xMatch = /\bx\s*=\s*["']?([0-9.]+)/i.exec(attrs);
-    const yMatch = /\by\s*=\s*["']?([0-9.]+)/i.exec(attrs);
-    boxes.push({
-      x: xMatch ? Number(xMatch[1]) : 20,
-      y: yMatch ? Number(yMatch[1]) : (boxes.length + 1) * 24,
-      text: inner,
-    });
-  }
-  for (const match of String(rawText || '').matchAll(/%OCR_BOX\(\s*([0-9.]+)\s*,\s*([0-9.]+)\s*\)\s*:\s*([^\r\n]+)/g)) {
-    boxes.push({
-      x: Number(match[1]) || 0,
-      y: Number(match[2]) || 0,
-      text: match[3].trim(),
-    });
-  }
-  if (!boxes.length) return null;
-
-  boxes.sort((a, b) => (Math.abs(a.y - b.y) <= 10 ? a.x - b.x : a.y - b.y));
-  const rows = [];
-  for (const box of boxes) {
-    const lastRow = rows[rows.length - 1];
-    if (lastRow && Math.abs(box.y - lastRow.yAvg) <= 10) {
-      lastRow.items.push(box);
-      lastRow.yAvg = lastRow.items.reduce((s, it) => s + it.y, 0) / lastRow.items.length;
-    } else {
-      rows.push({ yAvg: box.y, items: [box] });
-    }
-  }
-  for (const row of rows) row.items.sort((a, b) => a.x - b.x);
-
-  const sections = [];
-  const tables = [];
-  let currentHeading = titleFallback;
-  let currentLines = [];
-  let pendingTableRows = [];
-
-  const flushTable = () => {
-    if (pendingTableRows.length >= 2) {
-      const mdTable = formatMarkdownTable(pendingTableRows);
-      if (mdTable) {
-        tables.push({ heading: currentHeading, rows: pendingTableRows, markdown: mdTable });
-        currentLines.push(mdTable);
-      }
-    } else if (pendingTableRows.length === 1) {
-      currentLines.push(pendingTableRows[0].join(' · '));
-    }
-    pendingTableRows = [];
-  };
-  const flushSec = () => {
-    flushTable();
-    const text = currentLines.join('\n\n').trim();
-    if (text) {
-      sections.push({
-        heading: currentHeading,
-        location: `OCR · ${currentHeading}`,
-        page: sections.length + 1,
-        text,
-      });
-    }
-    currentLines = [];
-  };
-
-  for (const row of rows) {
-    if (row.items.length >= 2) {
-      pendingTableRows.push(row.items.map(it => it.text));
-      continue;
-    }
-    flushTable();
-    const lineText = row.items[0].text;
-    if (/^(?:#{1,4}\s+|第?[一二三四五六七八九十0-9]+[章节部分、.]\s*)/.test(lineText) && lineText.length <= 48) {
-      flushSec();
-      currentHeading = lineText.replace(/^#+\s*/, '').trim();
-    } else {
-      currentLines.push(lineText);
-    }
-  }
-  flushSec();
-  if (!sections.length) return null;
-  return {
-    title: sections[0]?.heading || titleFallback,
-    sections,
-    tables,
-    markdown: sections.map(s => `## ${s.heading}\n\n${s.text}`).join('\n\n'),
-  };
-}
-
-function buildPdfParsedObject(pageChunks, titleFallback, rawBytes = null) {
-  if (!pageChunks.length && rawBytes) {
-    const rawStr = new TextDecoder('utf-8', { fatal: false }).decode(rawBytes);
-    const ocrParsed = parseOcrTextAndTables(rawStr, titleFallback);
-    if (ocrParsed) return ocrParsed;
+function buildPdfParsedObject(pageChunks, titleFallback, ocrResult = null) {
+  if (!pageChunks.length && ocrResult && ocrResult.supported && Array.isArray(ocrResult.boxes) && ocrResult.boxes.length > 0) {
+    const reconstructed = reconstructMarkdownFromOcrBoxes(ocrResult.boxes, { titleFallback });
+    return {
+      ...reconstructed,
+      ocrEngine: String(ocrResult.engine || 'Windows.Media.Ocr'),
+      extractionMode: 'native-optical-ocr',
+      needsOpticalOcr: false,
+    };
   }
   const sections = pageChunks.map((text, idx) => ({
     heading: `[Page ${idx + 1}] 第 ${idx + 1} 页内容`,
@@ -874,12 +765,13 @@ function buildPdfParsedObject(pageChunks, titleFallback, rawBytes = null) {
     text,
   }));
 
-  if (!sections.length) {
+  const isScannedWithoutText = sections.length === 0;
+  if (isScannedWithoutText) {
     sections.push({
-      heading: `${titleFallback} · PDF 元数据记录`,
+      heading: `${titleFallback} · 扫描版 PDF 待光学 OCR`,
       location: 'Page 1',
       page: 1,
-      text: '检测到该 PDF 未包含可直接提取的明文文本流（可能为扫描图片版 PDF），建议补充文字说明或 OCR 文本后再编译。',
+      text: '检测到该 PDF 未包含可直接提取的明文文本流（扫描图片版 PDF）。在 Windows 桌面版宿主中将自动调用系统内置 Windows.Media.Ocr 按页执行像素级光学识别；纯浏览器预览模式仅读取内嵌文本流。',
     });
   }
 
@@ -888,6 +780,9 @@ function buildPdfParsedObject(pageChunks, titleFallback, rawBytes = null) {
     sections,
     tables: [],
     markdown: sections.map(s => `## ${s.heading}\n\n${s.text}`).join('\n\n'),
+    ocrEngine: isScannedWithoutText ? 'unavailable-in-browser' : 'pdf-text-stream',
+    extractionMode: isScannedWithoutText ? 'pdf-scanned-needs-ocr' : 'pdf-text-stream',
+    needsOpticalOcr: isScannedWithoutText,
   };
 }
 
@@ -959,13 +854,13 @@ function parseEpubEntries(entries, titleFallback) {
   };
 }
 
-function parsePdfBytesSync(bytes, titleFallback) {
+function parsePdfBytesSync(bytes, titleFallback, ocrResult = null) {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
   const pageChunks = extractPdfTextFromStreams(u8, rawSlice => inflateBytesSync(rawSlice, 'deflate'));
-  return buildPdfParsedObject(pageChunks, titleFallback, u8);
+  return buildPdfParsedObject(pageChunks, titleFallback, ocrResult);
 }
 
-async function parsePdfBytes(bytes, titleFallback) {
+async function parsePdfBytes(bytes, titleFallback, ocrResult = null) {
   const u8 = bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes || []);
   const latin1 = new TextDecoder('latin1').decode(u8);
   const streamRegex = /<<([\s\S]*?)>>\s*stream\r?\n/g;
@@ -993,7 +888,7 @@ async function parsePdfBytes(bytes, titleFallback) {
     );
     pageChunks.push(...subChunks);
   }
-  return buildPdfParsedObject(pageChunks, titleFallback, u8);
+  return buildPdfParsedObject(pageChunks, titleFallback, ocrResult);
 }
 
 function parseHtmlText(rawHtml = '', titleFallback = '网页资料') {
@@ -1142,10 +1037,9 @@ export function parseRawDocumentFileSync(rawFile = {}) {
   } else if (format.type === 'xlsx') {
     parsed = parseXlsxEntries(unpackZipEntriesSync(bytes || new Uint8Array(0)), stem);
   } else if (format.type === 'pdf') {
-    parsed = parsePdfBytesSync(bytes || new Uint8Array(0), stem);
+    parsed = parsePdfBytesSync(bytes || new Uint8Array(0), stem, rawFile.ocrResult || null);
   } else if (format.type === 'image') {
-    const rawImgStr = textSource || (bytes ? new TextDecoder('utf-8', { fatal: false }).decode(bytes) : '');
-    parsed = parseOcrTextAndTables(rawImgStr, stem) || parsePlainOrMarkdownText(rawImgStr || `${stem} · 离线长图 OCR 解析`, stem);
+    parsed = parseMultimodalOcrDocument({ ...rawFile, bytes, source: textSource }, stem);
   } else if (format.type === 'csv') {
     parsed = parseDelimitedText(textSource, ',', stem);
   } else if (format.type === 'tsv') {
@@ -1168,6 +1062,9 @@ export function parseRawDocumentFileSync(rawFile = {}) {
     formatBadge: format.badge,
     sizeBytes: rawFile.sizeBytes ?? (bytes ? bytes.byteLength : textSource.length),
     sha256,
+    ocrEngine: parsed.ocrEngine || '',
+    extractionMode: parsed.extractionMode || '',
+    needsOpticalOcr: Boolean(parsed.needsOpticalOcr),
     sections: parsed.sections,
     tables: parsed.tables || [],
     entities: extraction.entities,
@@ -1178,7 +1075,7 @@ export function parseRawDocumentFileSync(rawFile = {}) {
 }
 
 /**
- * Unified Raw Document Parser: accepts `{ name, relativePath, source, base64Data, bytes }`
+ * Unified Raw Document Parser: accepts `{ name, relativePath, source, base64Data, bytes, ocrResult }`
  * and returns structured sections, tables, extracted entities/relations, and clean Markdown.
  */
 export async function parseRawDocumentFile(rawFile = {}) {
@@ -1212,10 +1109,9 @@ export async function parseRawDocumentFile(rawFile = {}) {
   } else if (format.type === 'xlsx') {
     parsed = parseXlsxEntries(await unpackZipEntries(bytes || new Uint8Array(0)), stem);
   } else if (format.type === 'pdf') {
-    parsed = await parsePdfBytes(bytes || new Uint8Array(0), stem);
+    parsed = await parsePdfBytes(bytes || new Uint8Array(0), stem, rawFile.ocrResult || null);
   } else if (format.type === 'image') {
-    const rawImgStr = textSource || (bytes ? new TextDecoder('utf-8', { fatal: false }).decode(bytes) : '');
-    parsed = parseOcrTextAndTables(rawImgStr, stem) || parsePlainOrMarkdownText(rawImgStr || `${stem} · 离线长图 OCR 解析`, stem);
+    parsed = parseMultimodalOcrDocument({ ...rawFile, bytes, source: textSource }, stem);
   } else if (format.type === 'csv') {
     parsed = parseDelimitedText(textSource, ',', stem);
   } else if (format.type === 'tsv') {
@@ -1238,6 +1134,9 @@ export async function parseRawDocumentFile(rawFile = {}) {
     formatBadge: format.badge,
     sizeBytes: rawFile.sizeBytes ?? (bytes ? bytes.byteLength : textSource.length),
     sha256,
+    ocrEngine: parsed.ocrEngine || '',
+    extractionMode: parsed.extractionMode || '',
+    needsOpticalOcr: Boolean(parsed.needsOpticalOcr),
     sections: parsed.sections,
     tables: parsed.tables || [],
     entities: extraction.entities,

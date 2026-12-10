@@ -208,7 +208,7 @@ test('queued index queries cancel promptly when their owner aborts', async () =>
   const next = await service.query({ id: 'next', scope: 'vault-a', version: snapshot.version, kind: 'notes' }); assert.equal(next.result.length, 2);
 });
 
-test('a hard query timeout terminates its worker and allows a new index and query', async () => {
+test('a hard query timeout terminates its worker and allows both auto-rehydration and explicit update', async () => {
   const raw = notes(2); const index = new IncrementalVaultIndex(); index.apply(raw); const workers = []; let stall = true;
   const client = new VaultIndexClient({
     queryBudgetMs: 10,
@@ -217,6 +217,10 @@ test('a hard query timeout terminates its worker and allows a new index and quer
   });
   await client.update({ vaultId: 'vault-a', notes: raw }, raw[0].id);
   await assert.rejects(() => client.query('notes'), { code: 'TASK_TIMEOUT' }); assert.equal(workers[0].stopped, 1);
-  stall = false; await client.update({ vaultId: 'vault-a', notes: raw }, raw[0].id);
+  // REMED-430-B: Subsequent query auto-respawns & rehydrates from lastSnapshot without manual refresh!
+  stall = false;
+  assert.deepEqual(await client.query('notes'), ['recovered']);
+  assert.equal(workers.length, 2);
+  await client.update({ vaultId: 'vault-a', notes: raw }, raw[0].id);
   assert.deepEqual(await client.query('notes'), ['recovered']); assert.equal(client.queries.diagnostics().pending, 0); client.dispose();
 });

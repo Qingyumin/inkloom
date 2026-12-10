@@ -32,18 +32,41 @@
       ]
     },
     {
-      "name": "lodash-es",
-      "version": "4.18.1",
-      "license": "MIT",
+      "name": "d3-transition",
+      "version": "3.0.1",
+      "license": "ISC",
       "files": [
-        "lodash-es-4.18.1-LICENSE"
+        "d3-transition-3.0.1-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/lodash-es/LICENSE",
-          "sha256": "f71e8ed126b46346494aad5486874cd8f0aafe95092ed67d2e3cb6110f939abc",
+          "path": "app/node_modules/d3-transition/LICENSE",
+          "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
           "supplementary": false,
-          "packageRepository": "lodash/lodash",
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/d3/d3-transition.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "d3-shape",
+      "version": "1.3.7",
+      "license": "BSD-3-Clause",
+      "files": [
+        "d3-shape-1.3.7-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/d3-sankey/node_modules/d3-shape/LICENSE",
+          "sha256": "7eea8533ea92bd8c32a901e89ecb0305890905bb12711449565ddff96891146d",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/d3/d3-shape.git"
+          },
           "declaredPackageCommit": null
         }
       ]
@@ -70,80 +93,237 @@
       ]
     },
     {
-      "name": "mermaid",
-      "version": "12.1.0",
+      "name": "lodash-es",
+      "version": "4.18.1",
       "license": "MIT",
       "files": [
-        "mermaid-12.1.0-LICENSE"
+        "lodash-es-4.18.1-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/mermaid/LICENSE",
-          "sha256": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
+          "path": "app/node_modules/lodash-es/LICENSE",
+          "sha256": "f71e8ed126b46346494aad5486874cd8f0aafe95092ed67d2e3cb6110f939abc",
+          "supplementary": false,
+          "packageRepository": "lodash/lodash",
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "roughjs",
+      "version": "4.6.4",
+      "license": "MIT",
+      "files": [
+        "roughjs-4.6.4-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@excalidraw/excalidraw/node_modules/roughjs/LICENSE",
+          "sha256": "dca9a392272606ac748ac0976a2a1133f14eef841c27beaa51a844d53c56a09d",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "https://github.com/mermaid-js/mermaid"
+            "url": "git+https://github.com/pshihn/rough.git"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "chevrotain",
-      "version": "13.2.0",
-      "license": "Apache-2.0",
+      "name": "hachure-fill",
+      "version": "0.5.2",
+      "license": "MIT",
       "files": [
-        "chevrotain-13.2.0-LICENSE.txt"
+        "hachure-fill-0.5.2-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/chevrotain/LICENSE.txt",
-          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "path": "app/node_modules/hachure-fill/LICENSE",
+          "sha256": "5e807b516a9be9229ed459880bf353a336e2d947867247290680d437017be391",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git://github.com/Chevrotain/chevrotain.git"
-          },
-          "declaredPackageCommit": "221fff76526021a3abba1068130f5e8a343fbaaf"
-        }
-      ]
-    },
-    {
-      "name": "d3-quadtree",
-      "version": "3.0.1",
-      "license": "ISC",
-      "files": [
-        "d3-quadtree-3.0.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/d3-quadtree/LICENSE",
-          "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/d3/d3-quadtree.git"
+            "url": "git+https://github.com/pshihn/hachure-fill.git"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "d3-chord",
-      "version": "3.0.1",
-      "license": "ISC",
+      "name": "path-data-parser",
+      "version": "0.1.0",
+      "license": "MIT",
       "files": [
-        "d3-chord-3.0.1-LICENSE"
+        "path-data-parser-0.1.0-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/d3-chord/LICENSE",
-          "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+          "path": "app/node_modules/path-data-parser/LICENSE",
+          "sha256": "e9754a00aebde654e80f40bcf41dab667d6a41dfbbd2912bcf14fb07d468bf71",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "https://github.com/d3/d3-chord.git"
+            "url": "git+https://github.com/pshihn/path-data-parser.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "points-on-curve",
+      "version": "0.2.0",
+      "license": "MIT",
+      "files": [
+        "points-on-curve-0.2.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@excalidraw/excalidraw/node_modules/roughjs/node_modules/points-on-curve/LICENSE",
+          "sha256": "e9754a00aebde654e80f40bcf41dab667d6a41dfbbd2912bcf14fb07d468bf71",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/pshihn/bezier-points.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "points-on-path",
+      "version": "0.2.1",
+      "license": "MIT",
+      "files": [
+        "points-on-path-0.2.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/points-on-path/LICENSE",
+          "sha256": "b6fc1f7f1d96a48bc97176f3dcef959e364c5c17ba44167511de421500a86c6c",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/pshihn/points-on-path.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "points-on-curve",
+      "version": "0.2.0",
+      "license": "MIT",
+      "files": [
+        "points-on-curve-0.2.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/points-on-curve/LICENSE",
+          "sha256": "e9754a00aebde654e80f40bcf41dab667d6a41dfbbd2912bcf14fb07d468bf71",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/pshihn/bezier-points.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "d3-shape",
+      "version": "3.2.0",
+      "license": "ISC",
+      "files": [
+        "d3-shape-3.2.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/d3-shape/LICENSE",
+          "sha256": "faa682e3e430941f958d26180458f5934a62f58dac4d70ccdd15608c15d0f884",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/d3/d3-shape.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "highlight.js",
+      "version": "11.11.2",
+      "license": "BSD-3-Clause",
+      "files": [
+        "highlight.js-11.11.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/highlight.js/LICENSE",
+          "sha256": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git://github.com/highlightjs/highlight.js.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@radix-ui/react-slot",
+      "version": "1.0.1",
+      "license": "MIT",
+      "files": [
+        "radix-ui__react-slot-1.0.1-LICENSE.txt"
+      ],
+      "inputs": [
+        {
+          "path": "licenses/upstream-overrides/radix-ui__react-slot-1.0.1-LICENSE.txt",
+          "sha256": "0e80a2d229d2fd4fc7e8636142ec5d0ff0bc031f14c15b682e2ac01dfd5b5138",
+          "supplementary": true,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/radix-ui/primitives.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/java",
+      "version": "1.1.4",
+      "license": "MIT",
+      "files": [
+        "lezer__java-1.1.4-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/java/LICENSE",
+          "sha256": "54bd812a6d334e0c438b78a43cea74b67e882739fd3450115ddc7c52be5706c1",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/lezer/java.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "cose-base",
+      "version": "1.0.3",
+      "license": "MIT",
+      "files": [
+        "cose-base-1.0.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/cose-base/LICENSE",
+          "sha256": "5fb3cf4a14c3c5af6e473a192df8bca10c77754e3a0c6492c79fb92a76a5478a",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/iVis-at-Bilkent/cose-base.git"
           },
           "declaredPackageCommit": null
         }
@@ -395,46 +575,6 @@
       ]
     },
     {
-      "name": "cose-base",
-      "version": "1.0.3",
-      "license": "MIT",
-      "files": [
-        "cose-base-1.0.3-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/cose-base/LICENSE",
-          "sha256": "5fb3cf4a14c3c5af6e473a192df8bca10c77754e3a0c6492c79fb92a76a5478a",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/iVis-at-Bilkent/cose-base.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "layout-base",
-      "version": "1.0.2",
-      "license": "MIT",
-      "files": [
-        "layout-base-1.0.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/layout-base/LICENSE",
-          "sha256": "eabb762d8a95109a39c9be3247325529a5239a7aca327d909c3ccdc41f3a06bf",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/iVis-at-Bilkent/layout-base.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
       "name": "d3",
       "version": "7.9.0",
       "license": "ISC",
@@ -635,60 +775,40 @@
       ]
     },
     {
-      "name": "d3-transition",
+      "name": "d3-chord",
       "version": "3.0.1",
       "license": "ISC",
       "files": [
-        "d3-transition-3.0.1-LICENSE"
+        "d3-chord-3.0.1-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/d3-transition/LICENSE",
+          "path": "app/node_modules/d3-chord/LICENSE",
           "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "https://github.com/d3/d3-transition.git"
+            "url": "https://github.com/d3/d3-chord.git"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "d3-ease",
-      "version": "3.0.1",
-      "license": "BSD-3-Clause",
-      "files": [
-        "d3-ease-3.0.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/d3-ease/LICENSE",
-          "sha256": "b989d9085148d21ff64a75e14462aefa06b2589a55553b07b1460c70081c7d08",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/d3/d3-ease.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "d3-timer",
-      "version": "3.0.1",
+      "name": "d3-path",
+      "version": "3.1.0",
       "license": "ISC",
       "files": [
-        "d3-timer-3.0.1-LICENSE"
+        "d3-path-3.1.0-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/d3-timer/LICENSE",
-          "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+          "path": "app/node_modules/d3-path/LICENSE",
+          "sha256": "a09b0d6d76e768fca2085fad05743ee81ddd11946bcda160a3cf5e1081a479aa",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "https://github.com/d3/d3-timer.git"
+            "url": "https://github.com/d3/d3-path.git"
           },
           "declaredPackageCommit": null
         }
@@ -875,6 +995,26 @@
       ]
     },
     {
+      "name": "d3-ease",
+      "version": "3.0.1",
+      "license": "BSD-3-Clause",
+      "files": [
+        "d3-ease-3.0.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/d3-ease/LICENSE",
+          "sha256": "b989d9085148d21ff64a75e14462aefa06b2589a55553b07b1460c70081c7d08",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/d3/d3-ease.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
       "name": "d3-fetch",
       "version": "3.0.1",
       "license": "ISC",
@@ -909,6 +1049,46 @@
           "packageRepository": {
             "type": "git",
             "url": "https://github.com/d3/d3-force.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "d3-quadtree",
+      "version": "3.0.1",
+      "license": "ISC",
+      "files": [
+        "d3-quadtree-3.0.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/d3-quadtree/LICENSE",
+          "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/d3/d3-quadtree.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "d3-timer",
+      "version": "3.0.1",
+      "license": "ISC",
+      "files": [
+        "d3-timer-3.0.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/d3-timer/LICENSE",
+          "sha256": "e008c5e25a6be382593089c29bfabbc553c6378eee02895aec46ce396cc404ee",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/d3/d3-timer.git"
           },
           "declaredPackageCommit": null
         }
@@ -969,26 +1149,6 @@
           "packageRepository": {
             "type": "git",
             "url": "https://github.com/d3/d3-hierarchy.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "d3-path",
-      "version": "3.1.0",
-      "license": "ISC",
-      "files": [
-        "d3-path-3.1.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/d3-path/LICENSE",
-          "sha256": "a09b0d6d76e768fca2085fad05743ee81ddd11946bcda160a3cf5e1081a479aa",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/d3/d3-path.git"
           },
           "declaredPackageCommit": null
         }
@@ -1115,26 +1275,6 @@
       ]
     },
     {
-      "name": "d3-shape",
-      "version": "3.2.0",
-      "license": "ISC",
-      "files": [
-        "d3-shape-3.2.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/d3-shape/LICENSE",
-          "sha256": "faa682e3e430941f958d26180458f5934a62f58dac4d70ccdd15608c15d0f884",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/d3/d3-shape.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
       "name": "d3-zoom",
       "version": "3.0.0",
       "license": "ISC",
@@ -1209,46 +1349,6 @@
           "packageRepository": {
             "type": "git",
             "url": "https://github.com/mbostock/internmap.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "d3-shape",
-      "version": "1.3.7",
-      "license": "BSD-3-Clause",
-      "files": [
-        "d3-shape-1.3.7-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/d3-sankey/node_modules/d3-shape/LICENSE",
-          "sha256": "7eea8533ea92bd8c32a901e89ecb0305890905bb12711449565ddff96891146d",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/d3/d3-shape.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "d3-path",
-      "version": "1.0.9",
-      "license": "BSD-3-Clause",
-      "files": [
-        "d3-path-1.0.9-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/d3-sankey/node_modules/d3-path/LICENSE",
-          "sha256": "b8265327ab678f554800e71188b1cc6b1ff57522e292d2b1c0be66f27cf328b6",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/d3/d3-path.git"
           },
           "declaredPackageCommit": null
         }
@@ -3100,26 +3200,6 @@
       ]
     },
     {
-      "name": "@radix-ui/react-slot",
-      "version": "1.0.1",
-      "license": "MIT",
-      "files": [
-        "radix-ui__react-slot-1.0.1-LICENSE.txt"
-      ],
-      "inputs": [
-        {
-          "path": "licenses/upstream-overrides/radix-ui__react-slot-1.0.1-LICENSE.txt",
-          "sha256": "0e80a2d229d2fd4fc7e8636142ec5d0ff0bc031f14c15b682e2ac01dfd5b5138",
-          "supplementary": true,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/radix-ui/primitives.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
       "name": "@radix-ui/react-roving-focus",
       "version": "1.0.2",
       "license": "MIT",
@@ -4112,126 +4192,6 @@
       ]
     },
     {
-      "name": "roughjs",
-      "version": "4.6.4",
-      "license": "MIT",
-      "files": [
-        "roughjs-4.6.4-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@excalidraw/excalidraw/node_modules/roughjs/LICENSE",
-          "sha256": "dca9a392272606ac748ac0976a2a1133f14eef841c27beaa51a844d53c56a09d",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/pshihn/rough.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "hachure-fill",
-      "version": "0.5.2",
-      "license": "MIT",
-      "files": [
-        "hachure-fill-0.5.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/hachure-fill/LICENSE",
-          "sha256": "5e807b516a9be9229ed459880bf353a336e2d947867247290680d437017be391",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/pshihn/hachure-fill.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "path-data-parser",
-      "version": "0.1.0",
-      "license": "MIT",
-      "files": [
-        "path-data-parser-0.1.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/path-data-parser/LICENSE",
-          "sha256": "e9754a00aebde654e80f40bcf41dab667d6a41dfbbd2912bcf14fb07d468bf71",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/pshihn/path-data-parser.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "points-on-curve",
-      "version": "0.2.0",
-      "license": "MIT",
-      "files": [
-        "points-on-curve-0.2.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@excalidraw/excalidraw/node_modules/roughjs/node_modules/points-on-curve/LICENSE",
-          "sha256": "e9754a00aebde654e80f40bcf41dab667d6a41dfbbd2912bcf14fb07d468bf71",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/pshihn/bezier-points.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "points-on-path",
-      "version": "0.2.1",
-      "license": "MIT",
-      "files": [
-        "points-on-path-0.2.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/points-on-path/LICENSE",
-          "sha256": "b6fc1f7f1d96a48bc97176f3dcef959e364c5c17ba44167511de421500a86c6c",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/pshihn/points-on-path.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "points-on-curve",
-      "version": "0.2.0",
-      "license": "MIT",
-      "files": [
-        "points-on-curve-0.2.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/points-on-curve/LICENSE",
-          "sha256": "e9754a00aebde654e80f40bcf41dab667d6a41dfbbd2912bcf14fb07d468bf71",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/pshihn/bezier-points.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
       "name": "sass",
       "version": "1.51.0",
       "license": "MIT",
@@ -4614,95 +4574,56 @@
       ]
     },
     {
-      "name": "highlight.js",
-      "version": "11.11.2",
-      "license": "BSD-3-Clause",
-      "files": [
-        "highlight.js-11.11.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/highlight.js/LICENSE",
-          "sha256": "6c081431591d9df696c82dc598fe1423765b8a299b200ed00b281afd0f64c490",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git://github.com/highlightjs/highlight.js.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "gridstack",
-      "version": "12.3.3",
+      "name": "@fullcalendar/daygrid",
+      "version": "6.1.19",
       "license": "MIT",
       "files": [
-        "gridstack-12.3.3-LICENSE"
+        "fullcalendar__daygrid-6.1.19-LICENSE.md"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/gridstack/LICENSE",
-          "sha256": "28d28a6e0b5c6ebca8759b162a644c31cea28aab591060c0d95c7737d8456764",
+          "path": "app/node_modules/@fullcalendar/daygrid/LICENSE.md",
+          "sha256": "4c0b0dae26c99e3b11be70b990a703be4deb75e21884104582e0e217786d3209",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git+https://github.com/gridstack/gridstack.js.git"
+            "url": "https://github.com/fullcalendar/fullcalendar.git",
+            "directory": "packages/daygrid"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "@codemirror/legacy-modes",
-      "version": "6.5.4",
+      "name": "dagre-d3-es",
+      "version": "7.0.14",
       "license": "MIT",
       "files": [
-        "codemirror__legacy-modes-6.5.4-LICENSE"
+        "dagre-d3-es-7.0.14-LICENSE.md"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/@codemirror/legacy-modes/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "path": "app/node_modules/dagre-d3-es/LICENSE.md",
+          "sha256": "d01eb84ccce437dbf5fd40853bceea0f287930920acea066597a4a25ead63858",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git+https://code.haverbeke.berlin/codemirror/legacy-modes.git"
+            "url": "git+https://github.com/tbo47/dagre-es.git"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "uuid",
-      "version": "14.0.2",
-      "license": "MIT",
-      "files": [
-        "uuid-14.0.2-LICENSE.md"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/uuid/LICENSE.md",
-          "sha256": "beaa6b04fb82e41dd2ad679e19e27953afb5999b1abbb455b6564e78ebfeb332",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/uuidjs/uuid.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@chevrotain/gast",
+      "name": "chevrotain",
       "version": "13.2.0",
       "license": "Apache-2.0",
       "files": [
-        "chevrotain__gast-13.2.0-LICENSE.txt"
+        "chevrotain-13.2.0-LICENSE.txt"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/@chevrotain/gast/LICENSE.txt",
+          "path": "app/node_modules/chevrotain/LICENSE.txt",
           "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
           "supplementary": false,
           "packageRepository": {
@@ -4714,21 +4635,18 @@
       ]
     },
     {
-      "name": "@codemirror/autocomplete",
-      "version": "6.20.3",
-      "license": "MIT",
+      "name": "yaml",
+      "version": "2.9.1",
+      "license": "ISC",
       "files": [
-        "codemirror__autocomplete-6.20.3-LICENSE"
+        "yaml-2.9.1-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/@codemirror/autocomplete/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "path": "app/node_modules/yaml/LICENSE",
+          "sha256": "5bba27375d93e9119f76c1015f7672cf9ad5f70952296e0842fb2243d6376869",
           "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/codemirror/autocomplete.git"
-          },
+          "packageRepository": "github:eemeli/yaml",
           "declaredPackageCommit": null
         }
       ]
@@ -4748,6 +4666,43 @@
           "packageRepository": {
             "type": "git",
             "url": "git+https://code.haverbeke.berlin/lezer/lr.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "postcss",
+      "version": "8.5.29",
+      "license": "MIT",
+      "files": [
+        "postcss-8.5.29-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/postcss/LICENSE",
+          "sha256": "5be1f3465bba68a626777f984878814aaf35e7ef8e9fd314d469bcf887050fb8",
+          "supplementary": false,
+          "packageRepository": "postcss/postcss",
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@braintree/sanitize-url",
+      "version": "7.1.2",
+      "license": "MIT",
+      "files": [
+        "braintree__sanitize-url-7.1.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@braintree/sanitize-url/LICENSE",
+          "sha256": "0984740e0c3d725c8044dec7edcefe1dbce180ef5a7bc710c251e19607000158",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/braintree/sanitize-url.git"
           },
           "declaredPackageCommit": null
         }
@@ -4775,116 +4730,98 @@
       ]
     },
     {
-      "name": "react-dom",
-      "version": "18.3.1",
+      "name": "@codemirror/legacy-modes",
+      "version": "6.5.4",
       "license": "MIT",
       "files": [
-        "react-dom-18.3.1-LICENSE"
+        "codemirror__legacy-modes-6.5.4-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/react-dom/LICENSE",
-          "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/facebook/react.git",
-            "directory": "packages/react-dom"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "postcss",
-      "version": "8.5.29",
-      "license": "MIT",
-      "files": [
-        "postcss-8.5.29-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/postcss/LICENSE",
-          "sha256": "5be1f3465bba68a626777f984878814aaf35e7ef8e9fd314d469bcf887050fb8",
-          "supplementary": false,
-          "packageRepository": "postcss/postcss",
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "layout-base",
-      "version": "2.0.1",
-      "license": "MIT",
-      "files": [
-        "layout-base-2.0.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/cytoscape-fcose/node_modules/layout-base/LICENSE",
-          "sha256": "eabb762d8a95109a39c9be3247325529a5239a7aca327d909c3ccdc41f3a06bf",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/iVis-at-Bilkent/layout-base.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-css",
-      "version": "6.3.1",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-css-6.3.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-css/LICENSE",
+          "path": "app/node_modules/@codemirror/legacy-modes/LICENSE",
           "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "https://github.com/codemirror/lang-css.git"
+            "url": "git+https://code.haverbeke.berlin/codemirror/legacy-modes.git"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "mdurl",
-      "version": "2.1.0",
+      "name": "markdown-it",
+      "version": "15.0.2",
       "license": "MIT",
       "files": [
-        "mdurl-2.1.0-LICENSE"
+        "markdown-it-15.0.2-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/mdurl/LICENSE",
-          "sha256": "6b6a356c4337e2446841f30f3cdf7e7023af8c5260b5e347c0f987b9f6aa2644",
+          "path": "app/node_modules/markdown-it/LICENSE",
+          "sha256": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473",
+          "supplementary": false,
+          "packageRepository": "markdown-it/markdown-it",
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "mermaid",
+      "version": "12.1.0",
+      "license": "MIT",
+      "files": [
+        "mermaid-12.1.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/mermaid/LICENSE",
+          "sha256": "ec9fb67dcb25eccc416ed56e1aab819222c805a2a4bfe4cb19e7556bf2ffde80",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git+https://github.com/markdown-it/mdurl.git"
+            "url": "https://github.com/mermaid-js/mermaid"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "yaml",
-      "version": "2.9.1",
-      "license": "ISC",
+      "name": "prosemirror-transform",
+      "version": "1.12.2",
+      "license": "MIT",
       "files": [
-        "yaml-2.9.1-LICENSE"
+        "prosemirror-transform-1.12.2-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/yaml/LICENSE",
-          "sha256": "5bba27375d93e9119f76c1015f7672cf9ad5f70952296e0842fb2243d6376869",
+          "path": "app/node_modules/prosemirror-transform/LICENSE",
+          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
           "supplementary": false,
-          "packageRepository": "github:eemeli/yaml",
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/prosemirror/prosemirror-transform.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "prosemirror-view",
+      "version": "1.42.6",
+      "license": "MIT",
+      "files": [
+        "prosemirror-view-1.42.6-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/prosemirror-view/LICENSE",
+          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/prosemirror/prosemirror-view.git"
+          },
           "declaredPackageCommit": null
         }
       ]
@@ -4905,6 +4842,27 @@
             "type": "git",
             "url": "https://github.com/fullcalendar/fullcalendar.git",
             "directory": "packages/interaction"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "react-dom",
+      "version": "18.3.1",
+      "license": "MIT",
+      "files": [
+        "react-dom-18.3.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/react-dom/LICENSE",
+          "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/facebook/react.git",
+            "directory": "packages/react-dom"
           },
           "declaredPackageCommit": null
         }
@@ -4932,20 +4890,157 @@
       ]
     },
     {
-      "name": "entities",
-      "version": "6.0.1",
-      "license": "BSD-2-Clause",
+      "name": "@codemirror/lang-json",
+      "version": "6.0.2",
+      "license": "MIT",
       "files": [
-        "entities-6.0.1-LICENSE"
+        "codemirror__lang-json-6.0.2-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/parse5/node_modules/entities/LICENSE",
-          "sha256": "cb992345949ccd6e8394b2cd6c465f7b897c864f845937dbf64e8997f389e164",
+          "path": "app/node_modules/@codemirror/lang-json/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git://github.com/fb55/entities.git"
+            "url": "https://github.com/codemirror/lang-json.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "postcss-value-parser",
+      "version": "4.2.0",
+      "license": "MIT",
+      "files": [
+        "postcss-value-parser-4.2.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/postcss-value-parser/LICENSE",
+          "sha256": "3687447039151857a6ba378db062172c7f33d4aa70a615c87a43a9c50e990485",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/TrySound/postcss-value-parser.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/sass",
+      "version": "1.1.0",
+      "license": "MIT",
+      "files": [
+        "lezer__sass-1.1.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/sass/LICENSE",
+          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/lezer-parser/sass.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/go",
+      "version": "1.0.1",
+      "license": "MIT",
+      "files": [
+        "lezer__go-1.0.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/go/LICENSE",
+          "sha256": "54bd812a6d334e0c438b78a43cea74b67e882739fd3450115ddc7c52be5706c1",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/lezer-parser/go.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "uuid",
+      "version": "14.0.2",
+      "license": "MIT",
+      "files": [
+        "uuid-14.0.2-LICENSE.md"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/uuid/LICENSE.md",
+          "sha256": "beaa6b04fb82e41dd2ad679e19e27953afb5999b1abbb455b6564e78ebfeb332",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/uuidjs/uuid.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "crelt",
+      "version": "1.0.7",
+      "license": "MIT",
+      "files": [
+        "crelt-1.0.7-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/crelt/LICENSE",
+          "sha256": "23852ebf6aef7fadffc92514b3c5df163a8651f2c3ed0dbb494cb49d93bd5de5",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/marijn/crelt.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "uc.micro",
+      "version": "3.0.0",
+      "license": "MIT",
+      "files": [
+        "uc.micro-3.0.0-LICENSE.txt"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/uc.micro/LICENSE.txt",
+          "sha256": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a",
+          "supplementary": false,
+          "packageRepository": "markdown-it/uc.micro",
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "gridstack",
+      "version": "12.3.3",
+      "license": "MIT",
+      "files": [
+        "gridstack-12.3.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/gridstack/LICENSE",
+          "sha256": "28d28a6e0b5c6ebca8759b162a644c31cea28aab591060c0d95c7737d8456764",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/gridstack/gridstack.js.git"
           },
           "declaredPackageCommit": null
         }
@@ -4972,81 +5067,80 @@
       ]
     },
     {
-      "name": "rrule",
-      "version": "2.8.1",
-      "license": "BSD-3-Clause",
-      "files": [
-        "rrule-2.8.1-LICENCE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/rrule/LICENCE",
-          "sha256": "6c12f89b62fce4d9a75629a68086f1bcf0192a2ce678d2caadd9f86aa1a0fa58",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git://github.com/jakubroztocil/rrule.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "markdown-it-texmath",
-      "version": "1.0.0",
+      "name": "prosemirror-markdown",
+      "version": "1.13.8",
       "license": "MIT",
       "files": [
-        "markdown-it-texmath-1.0.0-license.txt"
+        "prosemirror-markdown-1.13.8-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/markdown-it-texmath/license.txt",
-          "sha256": "655a4d5721dabe668d3ef640d5587d44534d370e7dc256d4f33740278dc710d5",
+          "path": "app/node_modules/prosemirror-markdown/LICENSE",
+          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git://github.com/goessner/markdown-it-texmath.git"
+            "url": "git+https://code.haverbeke.berlin/prosemirror/prosemirror-markdown.git"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "roughjs",
-      "version": "4.6.6",
+      "name": "parse5",
+      "version": "7.3.0",
       "license": "MIT",
       "files": [
-        "roughjs-4.6.6-LICENSE"
+        "parse5-7.3.0-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/roughjs/LICENSE",
-          "sha256": "dca9a392272606ac748ac0976a2a1133f14eef841c27beaa51a844d53c56a09d",
+          "path": "app/node_modules/parse5/LICENSE",
+          "sha256": "8c535800331e1e4439835555b3f9edc7fe9dee2fab0d8bbbd5a982e8b8343d4d",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git+https://github.com/pshihn/rough.git"
+            "url": "git://github.com/inikulin/parse5.git"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "@fontsource/literata",
-      "version": "5.3.0",
-      "license": "OFL-1.1",
+      "name": "@codemirror/commands",
+      "version": "6.11.1",
+      "license": "MIT",
       "files": [
-        "fontsource__literata-5.3.0-LICENSE"
+        "codemirror__commands-6.11.1-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/@fontsource/literata/LICENSE",
-          "sha256": "9895ebc015226accf416b758ac1ca02a2fb4f83a89d316791ef697c3dc0852aa",
+          "path": "app/node_modules/@codemirror/commands/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git+https://github.com/fontsource/font-files.git",
-            "directory": "fonts/google/literata"
+            "url": "git+https://code.haverbeke.berlin/codemirror/commands.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-sql",
+      "version": "6.10.0",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-sql-6.10.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-sql/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-sql.git"
           },
           "declaredPackageCommit": null
         }
@@ -5093,1321 +5187,6 @@
       ]
     },
     {
-      "name": "@codemirror/lang-html",
-      "version": "6.4.12",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-html-6.4.12-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-html/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/codemirror/lang-html.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "dagre-d3-es",
-      "version": "7.0.14",
-      "license": "MIT",
-      "files": [
-        "dagre-d3-es-7.0.14-LICENSE.md"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/dagre-d3-es/LICENSE.md",
-          "sha256": "d01eb84ccce437dbf5fd40853bceea0f287930920acea066597a4a25ead63858",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/tbo47/dagre-es.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "postcss-value-parser",
-      "version": "4.2.0",
-      "license": "MIT",
-      "files": [
-        "postcss-value-parser-4.2.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/postcss-value-parser/LICENSE",
-          "sha256": "3687447039151857a6ba378db062172c7f33d4aa70a615c87a43a9c50e990485",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/TrySound/postcss-value-parser.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "lowlight",
-      "version": "3.3.0",
-      "license": "MIT",
-      "files": [
-        "lowlight-3.3.0-license"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/lowlight/license",
-          "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
-          "supplementary": false,
-          "packageRepository": "wooorm/lowlight",
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "preact",
-      "version": "10.12.1",
-      "license": "MIT",
-      "files": [
-        "preact-10.12.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/preact/LICENSE",
-          "sha256": "1fe6958409c8c257a70c587a18b6f7f412b179b456630790d30b2ec9a8e4b7d4",
-          "supplementary": false,
-          "packageRepository": "preactjs/preact",
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "prosemirror-transform",
-      "version": "1.12.2",
-      "license": "MIT",
-      "files": [
-        "prosemirror-transform-1.12.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/prosemirror-transform/LICENSE",
-          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/prosemirror/prosemirror-transform.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "prosemirror-tables",
-      "version": "1.8.5",
-      "license": "MIT",
-      "files": [
-        "prosemirror-tables-1.8.5-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/prosemirror-tables/LICENSE",
-          "sha256": "d1d2046ebbe6362f9ad8fd4d62e9074f2553f289c0e1de895a650f10ba5f4239",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/ProseMirror/prosemirror-tables.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/python",
-      "version": "1.1.19",
-      "license": "MIT",
-      "files": [
-        "lezer__python-1.1.19-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/python/LICENSE",
-          "sha256": "54bd812a6d334e0c438b78a43cea74b67e882739fd3450115ddc7c52be5706c1",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/lezer/python.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "react",
-      "version": "18.3.1",
-      "license": "MIT",
-      "files": [
-        "react-18.3.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/react/LICENSE",
-          "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/facebook/react.git",
-            "directory": "packages/react"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/sass",
-      "version": "1.1.0",
-      "license": "MIT",
-      "files": [
-        "lezer__sass-1.1.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/sass/LICENSE",
-          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/lezer-parser/sass.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/xml",
-      "version": "1.0.6",
-      "license": "MIT",
-      "files": [
-        "lezer__xml-1.0.6-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/xml/LICENSE",
-          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/lezer-parser/xml.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "style-mod",
-      "version": "4.1.4",
-      "license": "MIT",
-      "files": [
-        "style-mod-4.1.4-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/style-mod/LICENSE",
-          "sha256": "cb4474e26547397169061d3586c00022cda5330a1b64fa13e872319f3b63aff1",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/marijn/style-mod.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "parse5",
-      "version": "7.3.0",
-      "license": "MIT",
-      "files": [
-        "parse5-7.3.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/parse5/LICENSE",
-          "sha256": "8c535800331e1e4439835555b3f9edc7fe9dee2fab0d8bbbd5a982e8b8343d4d",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git://github.com/inikulin/parse5.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "uc.micro",
-      "version": "3.0.0",
-      "license": "MIT",
-      "files": [
-        "uc.micro-3.0.0-LICENSE.txt"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/uc.micro/LICENSE.txt",
-          "sha256": "483acb265f182907d1caf6cff9c16c96f31325ed23792832cc5d8b12d5f88c8a",
-          "supplementary": false,
-          "packageRepository": "markdown-it/uc.micro",
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/javascript",
-      "version": "1.5.6",
-      "license": "MIT",
-      "files": [
-        "lezer__javascript-1.5.6-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/javascript/LICENSE",
-          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/lezer/javascript.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/php",
-      "version": "1.0.6",
-      "license": "MIT",
-      "files": [
-        "lezer__php-1.0.6-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/php/LICENSE",
-          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/lezer/php.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-wast",
-      "version": "6.0.2",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-wast-6.0.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-wast/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-wast.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/yaml",
-      "version": "1.0.4",
-      "license": "MIT",
-      "files": [
-        "lezer__yaml-1.0.4-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/yaml/LICENSE",
-          "sha256": "8cb910abd2a5463466b7c31958b39d6787ebf9e9f299598266b814bc90dd076b",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/lezer-parser/yaml.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-python",
-      "version": "6.2.1",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-python-6.2.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-python/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-python.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/cpp",
-      "version": "1.1.6",
-      "license": "MIT",
-      "files": [
-        "lezer__cpp-1.1.6-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/cpp/LICENSE",
-          "sha256": "54bd812a6d334e0c438b78a43cea74b67e882739fd3450115ddc7c52be5706c1",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/lezer/cpp.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "cytoscape-fcose",
-      "version": "2.2.0",
-      "license": "MIT",
-      "files": [
-        "cytoscape-fcose-2.2.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/cytoscape-fcose/LICENSE",
-          "sha256": "2837634f403949215760fcdd2fa1ed0c64875d02099ecc8318c704b852f1421d",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/iVis-at-Bilkent/cytoscape.js-fcose.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@fullcalendar/core",
-      "version": "6.1.19",
-      "license": "MIT",
-      "files": [
-        "fullcalendar__core-6.1.19-LICENSE.md"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@fullcalendar/core/LICENSE.md",
-          "sha256": "4c0b0dae26c99e3b11be70b990a703be4deb75e21884104582e0e217786d3209",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/fullcalendar/fullcalendar.git",
-            "directory": "packages/core"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "prosemirror-markdown",
-      "version": "1.13.8",
-      "license": "MIT",
-      "files": [
-        "prosemirror-markdown-1.13.8-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/prosemirror-markdown/LICENSE",
-          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/prosemirror/prosemirror-markdown.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "w3c-keyname",
-      "version": "2.2.8",
-      "license": "MIT",
-      "files": [
-        "w3c-keyname-2.2.8-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/w3c-keyname/LICENSE",
-          "sha256": "869c30f368eb08735e779027b9f4bc9fea2f39624351856aebe42741f0bc0884",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/marijnh/w3c-keyname.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/json",
-      "version": "1.0.3",
-      "license": "MIT",
-      "files": [
-        "lezer__json-1.0.3-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/json/LICENSE",
-          "sha256": "7e744ae18ef84389d576469a5781172b0d50b7981111109f6da7cbc6b4188288",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/lezer-parser/json.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@fullcalendar/daygrid",
-      "version": "6.1.19",
-      "license": "MIT",
-      "files": [
-        "fullcalendar__daygrid-6.1.19-LICENSE.md"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@fullcalendar/daygrid/LICENSE.md",
-          "sha256": "4c0b0dae26c99e3b11be70b990a703be4deb75e21884104582e0e217786d3209",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/fullcalendar/fullcalendar.git",
-            "directory": "packages/daygrid"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "devlop",
-      "version": "1.1.0",
-      "license": "MIT",
-      "files": [
-        "devlop-1.1.0-license"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/devlop/license",
-          "sha256": "6f296a5eccc1dc96714bb94ebaa9cac25b0a1467d74cc5263ac4d0646ab01f62",
-          "supplementary": false,
-          "packageRepository": "wooorm/devlop",
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/language",
-      "version": "6.12.4",
-      "license": "MIT",
-      "files": [
-        "codemirror__language-6.12.4-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/language/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/codemirror/language.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/language-data",
-      "version": "6.5.2",
-      "license": "MIT",
-      "files": [
-        "codemirror__language-data-6.5.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/language-data/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/language-data.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "comlink",
-      "version": "4.4.2",
-      "license": "Apache-2.0",
-      "files": [
-        "comlink-4.4.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/comlink/LICENSE",
-          "sha256": "bcf29b4fd3ec2cb5f9d40a0866da446f6da62170d2ccedf4aeca9cf9406dd20c",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/GoogleChromeLabs/comlink.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@braintree/sanitize-url",
-      "version": "7.1.2",
-      "license": "MIT",
-      "files": [
-        "braintree__sanitize-url-7.1.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@braintree/sanitize-url/LICENSE",
-          "sha256": "0984740e0c3d725c8044dec7edcefe1dbce180ef5a7bc710c251e19607000158",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/braintree/sanitize-url.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-php",
-      "version": "6.0.2",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-php-6.0.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-php/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-php.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "prosemirror-schema-list",
-      "version": "1.5.1",
-      "license": "MIT",
-      "files": [
-        "prosemirror-schema-list-1.5.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/prosemirror-schema-list/LICENSE",
-          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git://github.com/prosemirror/prosemirror-schema-list.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "markdown-it",
-      "version": "15.0.2",
-      "license": "MIT",
-      "files": [
-        "markdown-it-15.0.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/markdown-it/LICENSE",
-          "sha256": "792c48c5a849a15fdf9e37e8bcf9e6d1dd13b32b46c642a748a0a46a9919d473",
-          "supplementary": false,
-          "packageRepository": "markdown-it/markdown-it",
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-vue",
-      "version": "0.1.3",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-vue-0.1.3-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-vue/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-vue.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-jinja",
-      "version": "6.0.1",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-jinja-6.0.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-jinja/LICENSE",
-          "sha256": "b4e0493aa23478551cb0107827041574f9eb2eba010c72b28c158260e99e011b",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/codemirror/lang-jinja.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@chevrotain/utils",
-      "version": "13.2.0",
-      "license": "Apache-2.0",
-      "files": [
-        "chevrotain__utils-13.2.0-LICENSE.txt"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@chevrotain/utils/LICENSE.txt",
-          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git://github.com/Chevrotain/chevrotain.git"
-          },
-          "declaredPackageCommit": "221fff76526021a3abba1068130f5e8a343fbaaf"
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-go",
-      "version": "6.0.1",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-go-6.0.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-go/LICENSE",
-          "sha256": "8ac9cfc9c82c397298c2139028d2474d8e0470f2092a97edddccf353bc5d4d36",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-go.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@upsetjs/venn.js",
-      "version": "2.0.0",
-      "license": "MIT",
-      "files": [
-        "upsetjs__venn.js-2.0.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@upsetjs/venn.js/LICENSE",
-          "sha256": "6a3508febf2cfccfee96597394543a6154a4bb0b1f91f28404be42c09e9fcb54",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/upsetjs/venn.js.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "prosemirror-view",
-      "version": "1.42.6",
-      "license": "MIT",
-      "files": [
-        "prosemirror-view-1.42.6-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/prosemirror-view/LICENSE",
-          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/prosemirror/prosemirror-view.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "scheduler",
-      "version": "0.23.2",
-      "license": "MIT",
-      "files": [
-        "scheduler-0.23.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/scheduler/LICENSE",
-          "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/facebook/react.git",
-            "directory": "packages/scheduler"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-cpp",
-      "version": "6.0.3",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-cpp-6.0.3-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-cpp/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-cpp.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@fontsource/manrope",
-      "version": "5.3.0",
-      "license": "OFL-1.1",
-      "files": [
-        "fontsource__manrope-5.3.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@fontsource/manrope/LICENSE",
-          "sha256": "d826ab6583b12c26807d8716a545bdbbb672df04f48608a364ba9efdbe501c30",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/fontsource/font-files.git",
-            "directory": "fonts/google/manrope"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-json",
-      "version": "6.0.2",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-json-6.0.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-json/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-json.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/markdown",
-      "version": "1.7.2",
-      "license": "MIT",
-      "files": [
-        "lezer__markdown-1.7.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/markdown/LICENSE",
-          "sha256": "54bd812a6d334e0c438b78a43cea74b67e882739fd3450115ddc7c52be5706c1",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/lezer/markdown.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "picocolors",
-      "version": "1.1.1",
-      "license": "ISC",
-      "files": [
-        "picocolors-1.1.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/picocolors/LICENSE",
-          "sha256": "6582629e2979466878f6014313dcc2f3756c9616148682227ce3063dde310750",
-          "supplementary": false,
-          "packageRepository": "alexeyraspopov/picocolors",
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-xml",
-      "version": "6.1.0",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-xml-6.1.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-xml/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-xml.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/go",
-      "version": "1.0.1",
-      "license": "MIT",
-      "files": [
-        "lezer__go-1.0.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/go/LICENSE",
-          "sha256": "54bd812a6d334e0c438b78a43cea74b67e882739fd3450115ddc7c52be5706c1",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/lezer-parser/go.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "dompurify",
-      "version": "3.4.16",
-      "license": "(MPL-2.0 OR Apache-2.0)",
-      "files": [
-        "dompurify-3.4.16-LICENSE",
-        "dompurify-3.4.16-LICENSE-MPL"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/dompurify/LICENSE",
-          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git://github.com/cure53/DOMPurify.git"
-          },
-          "declaredPackageCommit": null
-        },
-        {
-          "path": "app/node_modules/dompurify/LICENSE-MPL",
-          "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git://github.com/cure53/DOMPurify.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-markdown",
-      "version": "6.5.2",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-markdown-6.5.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-markdown/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/codemirror/lang-markdown.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "crelt",
-      "version": "1.0.7",
-      "license": "MIT",
-      "files": [
-        "crelt-1.0.7-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/crelt/LICENSE",
-          "sha256": "23852ebf6aef7fadffc92514b3c5df163a8651f2c3ed0dbb494cb49d93bd5de5",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/marijn/crelt.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-rust",
-      "version": "6.0.2",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-rust-6.0.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-rust/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-rust.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/commands",
-      "version": "6.11.1",
-      "license": "MIT",
-      "files": [
-        "codemirror__commands-6.11.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/commands/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/codemirror/commands.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "docx",
-      "version": "9.8.1",
-      "license": "MIT",
-      "files": [
-        "docx-9.8.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/docx/LICENSE",
-          "sha256": "b5b2364c0c95a26b2a2399d7e706a61acac680be1d5b180b00592ee85830bffb",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/dolanmiu/docx.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "nanoid",
-      "version": "3.3.20",
-      "license": "MIT",
-      "files": [
-        "nanoid-3.3.20-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/nanoid/LICENSE",
-          "sha256": "da4db1480d9beea3483a2eda5c53b22238d0827d57da162b48f122e04d2d9987",
-          "supplementary": false,
-          "packageRepository": "ai/nanoid",
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-java",
-      "version": "6.0.2",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-java-6.0.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-java/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-java.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@marijn/find-cluster-break",
-      "version": "1.0.4",
-      "license": "MIT",
-      "files": [
-        "marijn__find-cluster-break-1.0.4-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@marijn/find-cluster-break/LICENSE",
-          "sha256": "9360b00fdd091f05c783b568bdd46c679c41b72415599252de98949462ea1acb",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/marijn/find-cluster-break.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "orderedmap",
-      "version": "2.1.1",
-      "license": "MIT",
-      "files": [
-        "orderedmap-2.1.1-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/orderedmap/LICENSE",
-          "sha256": "869c30f368eb08735e779027b9f4bc9fea2f39624351856aebe42741f0bc0884",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/marijnh/orderedmap.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-yaml",
-      "version": "6.1.3",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-yaml-6.1.3-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-yaml/LICENSE",
-          "sha256": "8ac9cfc9c82c397298c2139028d2474d8e0470f2092a97edddccf353bc5d4d36",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/codemirror/lang-yaml.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/html",
-      "version": "1.3.13",
-      "license": "MIT",
-      "files": [
-        "lezer__html-1.3.13-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/html/LICENSE",
-          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/lezer-parser/html.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "prosemirror-commands",
-      "version": "1.7.2",
-      "license": "MIT",
-      "files": [
-        "prosemirror-commands-1.7.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/prosemirror-commands/LICENSE",
-          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/prosemirror/prosemirror-commands.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "prosemirror-keymap",
-      "version": "1.2.3",
-      "license": "MIT",
-      "files": [
-        "prosemirror-keymap-1.2.3-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/prosemirror-keymap/LICENSE",
-          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git://github.com/prosemirror/prosemirror-keymap.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-sass",
-      "version": "6.0.2",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-sass-6.0.2-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-sass/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-sass.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-angular",
-      "version": "0.1.4",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-angular-0.1.4-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-angular/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-angular.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "prosemirror-model",
-      "version": "1.25.12",
-      "license": "MIT",
-      "files": [
-        "prosemirror-model-1.25.12-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/prosemirror-model/LICENSE",
-          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/prosemirror/prosemirror-model.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "cose-base",
-      "version": "2.2.0",
-      "license": "MIT",
-      "files": [
-        "cose-base-2.2.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/cytoscape-fcose/node_modules/cose-base/LICENSE",
-          "sha256": "5fb3cf4a14c3c5af6e473a192df8bca10c77754e3a0c6492c79fb92a76a5478a",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/iVis-at-Bilkent/cose-base.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
       "name": "punycode.js",
       "version": "2.3.1",
       "license": "MIT",
@@ -6422,146 +5201,6 @@
           "packageRepository": {
             "type": "git",
             "url": "https://github.com/mathiasbynens/punycode.js.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-javascript",
-      "version": "6.2.5",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-javascript-6.2.5-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-javascript/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/codemirror/lang-javascript.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/css",
-      "version": "1.3.8",
-      "license": "MIT",
-      "files": [
-        "lezer__css-1.3.8-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/css/LICENSE",
-          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/lezer/css.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-liquid",
-      "version": "6.3.3",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-liquid-6.3.3-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-liquid/LICENSE",
-          "sha256": "eef03b313cffb45dc43cc7f0c99dcb3b3f48dc39b4ea659c4a13fdcefbab7213",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/codemirror/lang-liquid.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/rust",
-      "version": "1.0.3",
-      "license": "MIT",
-      "files": [
-        "lezer__rust-1.0.3-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/rust/LICENSE",
-          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/lezer/rust.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@codemirror/lang-sql",
-      "version": "6.10.0",
-      "license": "MIT",
-      "files": [
-        "codemirror__lang-sql-6.10.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@codemirror/lang-sql/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "https://github.com/codemirror/lang-sql.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "@lezer/common",
-      "version": "1.5.3",
-      "license": "MIT",
-      "files": [
-        "lezer__common-1.5.3-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/@lezer/common/LICENSE",
-          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://code.haverbeke.berlin/lezer/common.git"
-          },
-          "declaredPackageCommit": null
-        }
-      ]
-    },
-    {
-      "name": "linkify-it",
-      "version": "6.1.0",
-      "license": "MIT",
-      "files": [
-        "linkify-it-6.1.0-LICENSE"
-      ],
-      "inputs": [
-        {
-          "path": "app/node_modules/linkify-it/LICENSE",
-          "sha256": "95e3f7f0e81e9b4940cdfaa1956aaff5e4dfd2fb1565041e7c78eb9a606f23e3",
-          "supplementary": false,
-          "packageRepository": {
-            "type": "git",
-            "url": "git+https://github.com/markdown-it/linkify-it.git"
           },
           "declaredPackageCommit": null
         }
@@ -6608,80 +5247,123 @@
       ]
     },
     {
-      "name": "@codemirror/state",
-      "version": "6.7.6",
+      "name": "@codemirror/lang-xml",
+      "version": "6.1.0",
       "license": "MIT",
       "files": [
-        "codemirror__state-6.7.6-LICENSE"
+        "codemirror__lang-xml-6.1.0-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/@codemirror/state/LICENSE",
+          "path": "app/node_modules/@codemirror/lang-xml/LICENSE",
           "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git+https://code.haverbeke.berlin/codemirror/state.git"
+            "url": "https://github.com/codemirror/lang-xml.git"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "@codemirror/lang-less",
-      "version": "6.0.2",
+      "name": "scheduler",
+      "version": "0.23.2",
       "license": "MIT",
       "files": [
-        "codemirror__lang-less-6.0.2-LICENSE"
+        "scheduler-0.23.2-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/@codemirror/lang-less/LICENSE",
-          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "path": "app/node_modules/scheduler/LICENSE",
+          "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "https://github.com/codemirror/lang-less.git"
+            "url": "https://github.com/facebook/react.git",
+            "directory": "packages/scheduler"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "@lezer/highlight",
-      "version": "1.2.5",
+      "name": "cytoscape-fcose",
+      "version": "2.2.0",
       "license": "MIT",
       "files": [
-        "lezer__highlight-1.2.5-LICENSE"
+        "cytoscape-fcose-2.2.0-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/@lezer/highlight/LICENSE",
-          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
+          "path": "app/node_modules/cytoscape-fcose/LICENSE",
+          "sha256": "2837634f403949215760fcdd2fa1ed0c64875d02099ecc8318c704b852f1421d",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git+https://code.haverbeke.berlin/lezer/highlight.git"
+            "url": "https://github.com/iVis-at-Bilkent/cytoscape.js-fcose.git"
           },
           "declaredPackageCommit": null
         }
       ]
     },
     {
-      "name": "@lezer/java",
-      "version": "1.1.4",
-      "license": "MIT",
+      "name": "@fontsource/literata",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
       "files": [
-        "lezer__java-1.1.4-LICENSE"
+        "fontsource__literata-5.3.0-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/@lezer/java/LICENSE",
-          "sha256": "54bd812a6d334e0c438b78a43cea74b67e882739fd3450115ddc7c52be5706c1",
+          "path": "app/node_modules/@fontsource/literata/LICENSE",
+          "sha256": "9895ebc015226accf416b758ac1ca02a2fb4f83a89d316791ef697c3dc0852aa",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "git+https://code.haverbeke.berlin/lezer/java.git"
+            "url": "git+https://github.com/fontsource/font-files.git",
+            "directory": "fonts/google/literata"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "entities",
+      "version": "6.0.1",
+      "license": "BSD-2-Clause",
+      "files": [
+        "entities-6.0.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/parse5/node_modules/entities/LICENSE",
+          "sha256": "cb992345949ccd6e8394b2cd6c465f7b897c864f845937dbf64e8997f389e164",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git://github.com/fb55/entities.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@tanstack/table-core",
+      "version": "8.21.3",
+      "license": "MIT",
+      "files": [
+        "tanstack__table-core-8.21.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@tanstack/table-core/LICENSE",
+          "sha256": "9db3f8ddd7031ab264b99bec49c221155d0c8649b53dd4aa007f2041d36cdf5f",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/TanStack/table.git",
+            "directory": "packages/table-core"
           },
           "declaredPackageCommit": null
         }
@@ -6708,21 +5390,1339 @@
       ]
     },
     {
-      "name": "@tanstack/table-core",
-      "version": "8.21.3",
+      "name": "roughjs",
+      "version": "4.6.6",
       "license": "MIT",
       "files": [
-        "tanstack__table-core-8.21.3-LICENSE"
+        "roughjs-4.6.6-LICENSE"
       ],
       "inputs": [
         {
-          "path": "app/node_modules/@tanstack/table-core/LICENSE",
-          "sha256": "9db3f8ddd7031ab264b99bec49c221155d0c8649b53dd4aa007f2041d36cdf5f",
+          "path": "app/node_modules/roughjs/LICENSE",
+          "sha256": "dca9a392272606ac748ac0976a2a1133f14eef841c27beaa51a844d53c56a09d",
           "supplementary": false,
           "packageRepository": {
             "type": "git",
-            "url": "https://github.com/TanStack/table.git",
-            "directory": "packages/table-core"
+            "url": "git+https://github.com/pshihn/rough.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@chevrotain/utils",
+      "version": "13.2.0",
+      "license": "Apache-2.0",
+      "files": [
+        "chevrotain__utils-13.2.0-LICENSE.txt"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@chevrotain/utils/LICENSE.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git://github.com/Chevrotain/chevrotain.git"
+          },
+          "declaredPackageCommit": "221fff76526021a3abba1068130f5e8a343fbaaf"
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-yaml",
+      "version": "6.1.3",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-yaml-6.1.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-yaml/LICENSE",
+          "sha256": "8ac9cfc9c82c397298c2139028d2474d8e0470f2092a97edddccf353bc5d4d36",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/codemirror/lang-yaml.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-vue",
+      "version": "0.1.3",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-vue-0.1.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-vue/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-vue.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "markdown-it-texmath",
+      "version": "1.0.0",
+      "license": "MIT",
+      "files": [
+        "markdown-it-texmath-1.0.0-license.txt"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/markdown-it-texmath/license.txt",
+          "sha256": "655a4d5721dabe668d3ef640d5587d44534d370e7dc256d4f33740278dc710d5",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git://github.com/goessner/markdown-it-texmath.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/css",
+      "version": "1.3.8",
+      "license": "MIT",
+      "files": [
+        "lezer__css-1.3.8-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/css/LICENSE",
+          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/lezer/css.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-angular",
+      "version": "0.1.4",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-angular-0.1.4-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-angular/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-angular.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-sass",
+      "version": "6.0.2",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-sass-6.0.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-sass/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-sass.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "preact",
+      "version": "10.12.1",
+      "license": "MIT",
+      "files": [
+        "preact-10.12.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/preact/LICENSE",
+          "sha256": "1fe6958409c8c257a70c587a18b6f7f412b179b456630790d30b2ec9a8e4b7d4",
+          "supplementary": false,
+          "packageRepository": "preactjs/preact",
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "react",
+      "version": "18.3.1",
+      "license": "MIT",
+      "files": [
+        "react-18.3.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/react/LICENSE",
+          "sha256": "52412d7bc7ce4157ea628bbaacb8829e0a9cb3c58f57f99176126bc8cf2bfc85",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/facebook/react.git",
+            "directory": "packages/react"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "rrule",
+      "version": "2.8.1",
+      "license": "BSD-3-Clause",
+      "files": [
+        "rrule-2.8.1-LICENCE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/rrule/LICENCE",
+          "sha256": "6c12f89b62fce4d9a75629a68086f1bcf0192a2ce678d2caadd9f86aa1a0fa58",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git://github.com/jakubroztocil/rrule.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/yaml",
+      "version": "1.0.4",
+      "license": "MIT",
+      "files": [
+        "lezer__yaml-1.0.4-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/yaml/LICENSE",
+          "sha256": "8cb910abd2a5463466b7c31958b39d6787ebf9e9f299598266b814bc90dd076b",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/lezer-parser/yaml.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "style-mod",
+      "version": "4.1.4",
+      "license": "MIT",
+      "files": [
+        "style-mod-4.1.4-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/style-mod/LICENSE",
+          "sha256": "cb4474e26547397169061d3586c00022cda5330a1b64fa13e872319f3b63aff1",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/marijn/style-mod.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "d3-path",
+      "version": "1.0.9",
+      "license": "BSD-3-Clause",
+      "files": [
+        "d3-path-1.0.9-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/d3-sankey/node_modules/d3-path/LICENSE",
+          "sha256": "b8265327ab678f554800e71188b1cc6b1ff57522e292d2b1c0be66f27cf328b6",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/d3/d3-path.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-cpp",
+      "version": "6.0.3",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-cpp-6.0.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-cpp/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-cpp.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-markdown",
+      "version": "6.5.2",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-markdown-6.5.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-markdown/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/codemirror/lang-markdown.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@marijn/find-cluster-break",
+      "version": "1.0.4",
+      "license": "MIT",
+      "files": [
+        "marijn__find-cluster-break-1.0.4-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@marijn/find-cluster-break/LICENSE",
+          "sha256": "9360b00fdd091f05c783b568bdd46c679c41b72415599252de98949462ea1acb",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/marijn/find-cluster-break.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@chevrotain/gast",
+      "version": "13.2.0",
+      "license": "Apache-2.0",
+      "files": [
+        "chevrotain__gast-13.2.0-LICENSE.txt"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@chevrotain/gast/LICENSE.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git://github.com/Chevrotain/chevrotain.git"
+          },
+          "declaredPackageCommit": "221fff76526021a3abba1068130f5e8a343fbaaf"
+        }
+      ]
+    },
+    {
+      "name": "@upsetjs/venn.js",
+      "version": "2.0.0",
+      "license": "MIT",
+      "files": [
+        "upsetjs__venn.js-2.0.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@upsetjs/venn.js/LICENSE",
+          "sha256": "6a3508febf2cfccfee96597394543a6154a4bb0b1f91f28404be42c09e9fcb54",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/upsetjs/venn.js.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@fontsource/manrope",
+      "version": "5.3.0",
+      "license": "OFL-1.1",
+      "files": [
+        "fontsource__manrope-5.3.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@fontsource/manrope/LICENSE",
+          "sha256": "d826ab6583b12c26807d8716a545bdbbb672df04f48608a364ba9efdbe501c30",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/fontsource/font-files.git",
+            "directory": "fonts/google/manrope"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "prosemirror-commands",
+      "version": "1.7.2",
+      "license": "MIT",
+      "files": [
+        "prosemirror-commands-1.7.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/prosemirror-commands/LICENSE",
+          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/prosemirror/prosemirror-commands.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "prosemirror-model",
+      "version": "1.25.12",
+      "license": "MIT",
+      "files": [
+        "prosemirror-model-1.25.12-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/prosemirror-model/LICENSE",
+          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/prosemirror/prosemirror-model.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-liquid",
+      "version": "6.3.3",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-liquid-6.3.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-liquid/LICENSE",
+          "sha256": "eef03b313cffb45dc43cc7f0c99dcb3b3f48dc39b4ea659c4a13fdcefbab7213",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/codemirror/lang-liquid.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "picocolors",
+      "version": "1.1.1",
+      "license": "ISC",
+      "files": [
+        "picocolors-1.1.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/picocolors/LICENSE",
+          "sha256": "6582629e2979466878f6014313dcc2f3756c9616148682227ce3063dde310750",
+          "supplementary": false,
+          "packageRepository": "alexeyraspopov/picocolors",
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-python",
+      "version": "6.2.1",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-python-6.2.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-python/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-python.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "cose-base",
+      "version": "2.2.0",
+      "license": "MIT",
+      "files": [
+        "cose-base-2.2.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/cytoscape-fcose/node_modules/cose-base/LICENSE",
+          "sha256": "5fb3cf4a14c3c5af6e473a192df8bca10c77754e3a0c6492c79fb92a76a5478a",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/iVis-at-Bilkent/cose-base.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "prosemirror-tables",
+      "version": "1.8.5",
+      "license": "MIT",
+      "files": [
+        "prosemirror-tables-1.8.5-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/prosemirror-tables/LICENSE",
+          "sha256": "d1d2046ebbe6362f9ad8fd4d62e9074f2553f289c0e1de895a650f10ba5f4239",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/ProseMirror/prosemirror-tables.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "linkify-it",
+      "version": "6.1.0",
+      "license": "MIT",
+      "files": [
+        "linkify-it-6.1.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/linkify-it/LICENSE",
+          "sha256": "95e3f7f0e81e9b4940cdfaa1956aaff5e4dfd2fb1565041e7c78eb9a606f23e3",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/markdown-it/linkify-it.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "dompurify",
+      "version": "3.4.16",
+      "license": "(MPL-2.0 OR Apache-2.0)",
+      "files": [
+        "dompurify-3.4.16-LICENSE",
+        "dompurify-3.4.16-LICENSE-MPL"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/dompurify/LICENSE",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git://github.com/cure53/DOMPurify.git"
+          },
+          "declaredPackageCommit": null
+        },
+        {
+          "path": "app/node_modules/dompurify/LICENSE-MPL",
+          "sha256": "fab3dd6bdab226f1c08630b1dd917e11fcb4ec5e1e020e2c16f83a0a13863e85",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git://github.com/cure53/DOMPurify.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-less",
+      "version": "6.0.2",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-less-6.0.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-less/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-less.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "prosemirror-keymap",
+      "version": "1.2.3",
+      "license": "MIT",
+      "files": [
+        "prosemirror-keymap-1.2.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/prosemirror-keymap/LICENSE",
+          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git://github.com/prosemirror/prosemirror-keymap.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/language",
+      "version": "6.12.4",
+      "license": "MIT",
+      "files": [
+        "codemirror__language-6.12.4-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/language/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/codemirror/language.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "layout-base",
+      "version": "1.0.2",
+      "license": "MIT",
+      "files": [
+        "layout-base-1.0.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/layout-base/LICENSE",
+          "sha256": "eabb762d8a95109a39c9be3247325529a5239a7aca327d909c3ccdc41f3a06bf",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/iVis-at-Bilkent/layout-base.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "w3c-keyname",
+      "version": "2.2.8",
+      "license": "MIT",
+      "files": [
+        "w3c-keyname-2.2.8-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/w3c-keyname/LICENSE",
+          "sha256": "869c30f368eb08735e779027b9f4bc9fea2f39624351856aebe42741f0bc0884",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/marijnh/w3c-keyname.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/html",
+      "version": "1.3.13",
+      "license": "MIT",
+      "files": [
+        "lezer__html-1.3.13-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/html/LICENSE",
+          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/lezer-parser/html.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "mdurl",
+      "version": "2.1.0",
+      "license": "MIT",
+      "files": [
+        "mdurl-2.1.0-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/mdurl/LICENSE",
+          "sha256": "6b6a356c4337e2446841f30f3cdf7e7023af8c5260b5e347c0f987b9f6aa2644",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/markdown-it/mdurl.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/markdown",
+      "version": "1.7.2",
+      "license": "MIT",
+      "files": [
+        "lezer__markdown-1.7.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/markdown/LICENSE",
+          "sha256": "54bd812a6d334e0c438b78a43cea74b67e882739fd3450115ddc7c52be5706c1",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/lezer/markdown.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/highlight",
+      "version": "1.2.5",
+      "license": "MIT",
+      "files": [
+        "lezer__highlight-1.2.5-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/highlight/LICENSE",
+          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/lezer/highlight.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/common",
+      "version": "1.5.3",
+      "license": "MIT",
+      "files": [
+        "lezer__common-1.5.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/common/LICENSE",
+          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/lezer/common.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-rust",
+      "version": "6.0.2",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-rust-6.0.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-rust/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-rust.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/language-data",
+      "version": "6.5.2",
+      "license": "MIT",
+      "files": [
+        "codemirror__language-data-6.5.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/language-data/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/language-data.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "comlink",
+      "version": "4.4.2",
+      "license": "Apache-2.0",
+      "files": [
+        "comlink-4.4.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/comlink/LICENSE",
+          "sha256": "bcf29b4fd3ec2cb5f9d40a0866da446f6da62170d2ccedf4aeca9cf9406dd20c",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/GoogleChromeLabs/comlink.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-go",
+      "version": "6.0.1",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-go-6.0.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-go/LICENSE",
+          "sha256": "8ac9cfc9c82c397298c2139028d2474d8e0470f2092a97edddccf353bc5d4d36",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-go.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "prosemirror-schema-list",
+      "version": "1.5.1",
+      "license": "MIT",
+      "files": [
+        "prosemirror-schema-list-1.5.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/prosemirror-schema-list/LICENSE",
+          "sha256": "ef0b452ced6304db2ce78ca66de1fc7b97bab05bc1750c95df359ed3fe1d65c8",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git://github.com/prosemirror/prosemirror-schema-list.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-java",
+      "version": "6.0.2",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-java-6.0.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-java/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-java.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/cpp",
+      "version": "1.1.6",
+      "license": "MIT",
+      "files": [
+        "lezer__cpp-1.1.6-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/cpp/LICENSE",
+          "sha256": "54bd812a6d334e0c438b78a43cea74b67e882739fd3450115ddc7c52be5706c1",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/lezer/cpp.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "nanoid",
+      "version": "3.3.20",
+      "license": "MIT",
+      "files": [
+        "nanoid-3.3.20-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/nanoid/LICENSE",
+          "sha256": "da4db1480d9beea3483a2eda5c53b22238d0827d57da162b48f122e04d2d9987",
+          "supplementary": false,
+          "packageRepository": "ai/nanoid",
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@fullcalendar/core",
+      "version": "6.1.19",
+      "license": "MIT",
+      "files": [
+        "fullcalendar__core-6.1.19-LICENSE.md"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@fullcalendar/core/LICENSE.md",
+          "sha256": "4c0b0dae26c99e3b11be70b990a703be4deb75e21884104582e0e217786d3209",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/fullcalendar/fullcalendar.git",
+            "directory": "packages/core"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "orderedmap",
+      "version": "2.1.1",
+      "license": "MIT",
+      "files": [
+        "orderedmap-2.1.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/orderedmap/LICENSE",
+          "sha256": "869c30f368eb08735e779027b9f4bc9fea2f39624351856aebe42741f0bc0884",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/marijnh/orderedmap.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/javascript",
+      "version": "1.5.6",
+      "license": "MIT",
+      "files": [
+        "lezer__javascript-1.5.6-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/javascript/LICENSE",
+          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/lezer/javascript.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/xml",
+      "version": "1.0.6",
+      "license": "MIT",
+      "files": [
+        "lezer__xml-1.0.6-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/xml/LICENSE",
+          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/lezer-parser/xml.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/json",
+      "version": "1.0.3",
+      "license": "MIT",
+      "files": [
+        "lezer__json-1.0.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/json/LICENSE",
+          "sha256": "7e744ae18ef84389d576469a5781172b0d50b7981111109f6da7cbc6b4188288",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/lezer-parser/json.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "lowlight",
+      "version": "3.3.0",
+      "license": "MIT",
+      "files": [
+        "lowlight-3.3.0-license"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/lowlight/license",
+          "sha256": "dd1081884a92952802f4803110a6bb543acea9a814c786d58605b4c1219b5ebb",
+          "supplementary": false,
+          "packageRepository": "wooorm/lowlight",
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-wast",
+      "version": "6.0.2",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-wast-6.0.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-wast/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-wast.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-javascript",
+      "version": "6.2.5",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-javascript-6.2.5-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-javascript/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/codemirror/lang-javascript.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/autocomplete",
+      "version": "6.20.3",
+      "license": "MIT",
+      "files": [
+        "codemirror__autocomplete-6.20.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/autocomplete/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/codemirror/autocomplete.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "docx",
+      "version": "9.8.1",
+      "license": "MIT",
+      "files": [
+        "docx-9.8.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/docx/LICENSE",
+          "sha256": "b5b2364c0c95a26b2a2399d7e706a61acac680be1d5b180b00592ee85830bffb",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/dolanmiu/docx.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/rust",
+      "version": "1.0.3",
+      "license": "MIT",
+      "files": [
+        "lezer__rust-1.0.3-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/rust/LICENSE",
+          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/lezer/rust.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "layout-base",
+      "version": "2.0.1",
+      "license": "MIT",
+      "files": [
+        "layout-base-2.0.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/cytoscape-fcose/node_modules/layout-base/LICENSE",
+          "sha256": "eabb762d8a95109a39c9be3247325529a5239a7aca327d909c3ccdc41f3a06bf",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://github.com/iVis-at-Bilkent/layout-base.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/python",
+      "version": "1.1.19",
+      "license": "MIT",
+      "files": [
+        "lezer__python-1.1.19-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/python/LICENSE",
+          "sha256": "54bd812a6d334e0c438b78a43cea74b67e882739fd3450115ddc7c52be5706c1",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/lezer/python.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "devlop",
+      "version": "1.1.0",
+      "license": "MIT",
+      "files": [
+        "devlop-1.1.0-license"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/devlop/license",
+          "sha256": "6f296a5eccc1dc96714bb94ebaa9cac25b0a1467d74cc5263ac4d0646ab01f62",
+          "supplementary": false,
+          "packageRepository": "wooorm/devlop",
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-html",
+      "version": "6.4.12",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-html-6.4.12-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-html/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/codemirror/lang-html.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-php",
+      "version": "6.0.2",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-php-6.0.2-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-php/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-php.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/state",
+      "version": "6.7.6",
+      "license": "MIT",
+      "files": [
+        "codemirror__state-6.7.6-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/state/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/codemirror/state.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-css",
+      "version": "6.3.1",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-css-6.3.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-css/LICENSE",
+          "sha256": "05c6130cda97e7600ca91427a41e8a065efcf82365fc0293e7de80faec494c07",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "https://github.com/codemirror/lang-css.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@lezer/php",
+      "version": "1.0.6",
+      "license": "MIT",
+      "files": [
+        "lezer__php-1.0.6-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@lezer/php/LICENSE",
+          "sha256": "568902fb66eaf1f11750e966b33fd7b5d7c618e65af09f35ef843635bcf5f1ba",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/lezer/php.git"
+          },
+          "declaredPackageCommit": null
+        }
+      ]
+    },
+    {
+      "name": "@codemirror/lang-jinja",
+      "version": "6.0.1",
+      "license": "MIT",
+      "files": [
+        "codemirror__lang-jinja-6.0.1-LICENSE"
+      ],
+      "inputs": [
+        {
+          "path": "app/node_modules/@codemirror/lang-jinja/LICENSE",
+          "sha256": "b4e0493aa23478551cb0107827041574f9eb2eba010c72b28c158260e99e011b",
+          "supplementary": false,
+          "packageRepository": {
+            "type": "git",
+            "url": "git+https://code.haverbeke.berlin/codemirror/lang-jinja.git"
           },
           "declaredPackageCommit": null
         }

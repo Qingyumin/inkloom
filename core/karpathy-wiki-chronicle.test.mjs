@@ -557,3 +557,60 @@ test('ALGO-001..007, Karpathy raw->wiki compiler and single-column Cognitive Evo
   assert.ok(extractedRels[0].line >= 4);
   assert.equal(extractVaultEntityRelations(entityRelNotes, [], [extractedRels[0].pairKey]).length, 0);
 });
+
+test('REMED-430-A percolation avoids artificial 0.64 floor, omits fake 0.342 tensions, and preserves custom user H2 sections', () => {
+  const unrelatedNotes = [
+    {
+      id: 'u1',
+      name: 'note-alpha.md',
+      title: 'Sourdough Hydration Log',
+      cleanTitle: 'Sourdough Hydration Log',
+      relativePath: 'cooking/note-alpha.md',
+      folder: 'cooking',
+      tags: ['烘焙实验'],
+      source: '# Sourdough\n\nAutolyse flour and water for forty minutes at room temperature.\n',
+    },
+    {
+      id: 'u2',
+      name: 'note-beta.md',
+      title: 'Lattice Gauge Field Notes',
+      cleanTitle: 'Lattice Gauge Field Notes',
+      relativePath: 'cooking/note-beta.md',
+      folder: 'cooking',
+      tags: ['烘焙实验'],
+      source: '# Lattice\n\nWilson loops measure non-abelian confinement on discrete spacetime.\n',
+    },
+  ];
+  const { clusters, tensions } = analyzePercolationAndTension(unrelatedNotes);
+  assert.equal(clusters.length, 1);
+  assert.ok(clusters[0].phi < 0.62, `expected disconnected unrelated pair phi < 0.62, got ${clusters[0].phi}`);
+  assert.equal(clusters[0].phaseState, 'accumulating');
+  assert.equal(tensions.length, 0, 'non-conflicting notes must not fabricate a 0.342 tension pair');
+
+  const existingWikiWithCustomSections = [
+    '---',
+    'title: "Wiki · 供应链核心机制与脉络"',
+    '---',
+    '',
+    '# Wiki · 供应链核心机制与脉络',
+    '',
+    '## 一、 专题综合概述（Executive Synthesis）',
+    '旧版自动概述。',
+    '',
+    '## ✍️ 人工研读批注',
+    '保留第一段人工批注。',
+    '',
+    '## 车间参数实测记录',
+    '- 产线 A 安全系数：1.65',
+    '',
+    '## 四、 上下游双链脉络与原始证据索引（L2 Evidence Pointers）',
+    '- **所属总目录**：[[wiki/index|返回]]',
+  ].join('\n');
+
+  const preserved = extractPreservedUserAnnotations(existingWikiWithCustomSections);
+  assert.match(preserved, /## ✍️ 人工研读批注/);
+  assert.match(preserved, /## 车间参数实测记录/);
+  assert.match(preserved, /产线 A 安全系数：1\.65/);
+  assert.doesNotMatch(preserved, /旧版自动概述/);
+  assert.doesNotMatch(preserved, /上下游双链脉络/);
+});

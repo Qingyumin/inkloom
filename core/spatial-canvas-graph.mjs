@@ -675,7 +675,12 @@ export function convertJsonCanvasToWhiteboardScene(canvasInput = {}, vaultNotes 
     if (!edge || !nodeBoxById.has(edge.fromNode) || !nodeBoxById.has(edge.toNode)) return;
     const fromBox = nodeBoxById.get(edge.fromNode);
     const toBox = nodeBoxById.get(edge.toNode);
+    const safeFromId = String(edge.fromNode).replace(/[^A-Za-z0-9_-]/g, '') || `node-${idx}`;
+    const safeToId = String(edge.toNode).replace(/[^A-Za-z0-9_-]/g, '') || `node-${idx}`;
     const safeEdgeId = String(edge.id || `edge-${idx}`).replace(/[^A-Za-z0-9_-]/g, '') || `edge-${idx}`;
+    const arrowId = `jc-edge-${safeEdgeId}-${idx}`;
+    const labelText = typeof edge.label === 'string' ? edge.label.trim().slice(0, 120) : '';
+    const labelElId = labelText ? `jc-edge-lbl-${safeEdgeId}-${idx}` : '';
     const startX = fromBox.x + fromBox.width;
     const startY = fromBox.y + Math.round(fromBox.height / 2);
     const endX = toBox.x;
@@ -683,7 +688,7 @@ export function convertJsonCanvasToWhiteboardScene(canvasInput = {}, vaultNotes 
     const dx = endX - startX;
     const dy = endY - startY;
     elements.push({
-      id: `jc-edge-${safeEdgeId}-${idx}`,
+      id: arrowId,
       type: 'arrow',
       x: startX,
       y: startY,
@@ -704,17 +709,56 @@ export function convertJsonCanvasToWhiteboardScene(canvasInput = {}, vaultNotes 
       version: 1,
       versionNonce: 6000 + idx * 37,
       isDeleted: false,
-      boundElements: null,
+      boundElements: labelElId ? [{ id: labelElId, type: 'text' }] : null,
       updated: now,
       link: null,
       locked: false,
       points: [[0, 0], [dx, dy]],
       lastCommittedPoint: null,
-      startBinding: null,
-      endBinding: null,
+      startBinding: { elementId: `jc-rect-${safeFromId}`, focus: 0, gap: 4 },
+      endBinding: { elementId: `jc-rect-${safeToId}`, focus: 0, gap: 4 },
       startArrowhead: null,
       endArrowhead: 'arrow',
     });
+    if (labelText) {
+      const midX = Math.round((startX + endX) / 2) - 36;
+      const midY = Math.round((startY + endY) / 2) - 12;
+      elements.push({
+        id: labelElId,
+        type: 'text',
+        x: midX,
+        y: midY,
+        width: 84,
+        height: 24,
+        angle: 0,
+        strokeColor: '#1e293b',
+        backgroundColor: 'transparent',
+        fillStyle: 'solid',
+        strokeWidth: 1,
+        strokeStyle: 'solid',
+        roughness: 0,
+        opacity: 100,
+        groupIds: [],
+        frameId: null,
+        roundness: null,
+        seed: 7000 + idx * 17,
+        version: 1,
+        versionNonce: 8000 + idx * 31,
+        isDeleted: false,
+        boundElements: null,
+        updated: now,
+        link: null,
+        locked: false,
+        fontSize: 13,
+        fontFamily: 1,
+        text: labelText,
+        textAlign: 'center',
+        verticalAlign: 'middle',
+        containerId: arrowId,
+        originalText: labelText,
+        lineHeight: 1.25,
+      });
+    }
   });
 
   return {

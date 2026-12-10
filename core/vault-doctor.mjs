@@ -193,175 +193,1108 @@ export function normalizeNoteHealthAndObsidianSyntax(note, { today = localDate()
 }
 
 /* ============================================================================
- * MAJOR-230 (2.3.0): Obsidian Dataview DQL Live Query Engine &
- * Notion / Logseq / Obsidian Multi-Source Lossless Migration Engine
+ * MAJOR-230 & REMED-360 (3.6.0): Obsidian Dataview DQL Tokenizer,
+ * Recursive-Descent Boolean WHERE Evaluator & Multi-Source Migration Engine
  * ========================================================================== */
 
+export class DataviewSyntaxError extends Error {
+  constructor(message, { position = -1, query = '' } = {}) {
+    super(message);
+    this.name = 'DataviewSyntaxError';
+    this.code = 'DATAVIEW_SYNTAX_ERROR';
+    this.position = position;
+    this.query = query;
+  }
+}
+
+const SUPPORTED_DATAVIEW_FUNCTIONS = new Set([
+  'contains',
+  'icontains',
+  'econtains',
+  'startswith',
+  'endswith',
+  'lower',
+  'upper',
+  'length',
+  'empty',
+  'nonempty',
+  'date',
+  'number',
+  'string',
+  'round',
+  'min',
+  'max',
+  'coalesce',
+  'default',
+  'regexmatch',
+]);
+
+function tokenizeDataviewExpr(expr = '', fullQuery = '') {
+  const src = String(expr || '');
+  const tokens = [];
+  let i = 0;
+
+  while (i < src.length) {
+    const ch = src[i];
+    if (/\s/.test(ch)) {
+      i++;
+      continue;
+    }
+
+    if (ch === '"' || ch === "'") {
+      const quote = ch;
+      const start = i++;
+      let val = '';
+      let closed = false;
+      while (i < src.length) {
+        const c = src[i++];
+        if (c === '\\' && i < src.length) {
+          const esc = src[i++];
+          val += esc === 'n' ? '\n' : esc === 't' ? '\t' : esc;
+        } else if (c === quote) {
+          closed = true;
+          break;
+        } else {
+          val += c;
+        }
+      }
+      if (!closed) {
+        throw new DataviewSyntaxError(`字符串字面量未闭合（起始位置 ${start}）`, { position: start, query: fullQuery || src });
+      }
+      tokens.push({ type: 'string', value: val, pos: start });
+      continue;
+    }
+
+    if (ch === '[' && src[i + 1] === '[') {
+      const start = i;
+      const closeIdx = src.indexOf(']]', i + 2);
+      if (closeIdx < 0) {
+        throw new DataviewSyntaxError(`双链字面量 [[...]] 未闭合（位置 ${start}）`, { position: start, query: fullQuery || src });
+      }
+      const inner = src.slice(i + 2, closeIdx).split('|')[0].split('#')[0].trim();
+      tokens.push({ type: 'wikilink', value: inner, pos: start });
+      i = closeIdx + 2;
+      continue;
+    }
+
+    if (ch === '#') {
+      const start = i++;
+      let tag = '';
+      while (i < src.length && /[A-Za-z0-9_/\u4e00-\u9fa5-]/.test(src[i])) {
+        tag += src[i++];
+      }
+      if (!tag) {
+        throw new DataviewSyntaxError(`标签字面量 # 后缺少标签名（位置 ${start}）`, { position: start, query: fullQuery || src });
+      }
+      tokens.push({ type: 'tag', value: tag, pos: start });
+      continue;
+    }
+
+    // Check ISO date literal YYYY-MM-DD before plain number
+    const isoMatch = /^(\d{4}-\d{2}-\d{2})(?![A-Za-z0-9_])/.exec(src.slice(i));
+    if (isoMatch) {
+      tokens.push({ type: 'date', value: isoMatch[1], pos: i });
+      i += isoMatch[1].length;
+      continue;
+    }
+
+    const numMatch = /^(\d+(?:\.\d+)?)/.exec(src.slice(i));
+    if (numMatch) {
+      tokens.push({ type: 'number', value: Number(numMatch[1]), pos: i });
+      i += numMatch[1].length;
+      continue;
+    }
+
+    // Multi-char & single-char operators (reject JS strict === / !== explicitly)
+    if (src.startsWith('===', i) || src.startsWith('!==', i)) {
+      throw new DataviewSyntaxError(
+        `不支持运算符「${src.slice(i, i + 3)}」，Dataview DQL 请使用「=」或「!=」（位置 ${i}）`,
+        { position: i, query: fullQuery || src },
+      );
+    }
+    const twoChar = src.slice(i, i + 2);
+    if (['>=', '<=', '!=', '<>', '==', '&&', '||'].includes(twoChar)) {
+      tokens.push({ type: 'op', value: twoChar, pos: i });
+      i += 2;
+      continue;
+    }
+    if (['=', '>', '<', '!', '+', '-'].includes(ch)) {
+      tokens.push({ type: 'op', value: ch, pos: i });
+      i++;
+      continue;
+    }
+    if (['(', ')', '[', ']', ','].includes(ch)) {
+      tokens.push({ type: 'punct', value: ch, pos: i });
+      i++;
+      continue;
+    }
+
+    const identMatch = /^([A-Za-z_\u4e00-\u9fa5][A-Za-z0-9_.\u4e00-\u9fa5-]*)/.exec(src.slice(i));
+    if (identMatch) {
+      const raw = identMatch[1];
+      const upper = raw.toUpperCase();
+      if (upper === 'AND' || upper === 'OR' || upper === 'NOT') {
+        tokens.push({ type: 'kw', value: upper, pos: i });
+      } else if (upper === 'TRUE' || upper === 'FALSE') {
+        tokens.push({ type: 'boolean', value: upper === 'TRUE', pos: i });
+      } else if (upper === 'NULL' || upper === 'NONE') {
+        tokens.push({ type: 'null', value: null, pos: i });
+      } else {
+        tokens.push({ type: 'ident', value: raw, pos: i });
+      }
+      i += raw.length;
+      continue;
+    }
+
+    throw new DataviewSyntaxError(`无法识别的字符「${ch}」（位置 ${i}）`, { position: i, query: fullQuery || src });
+  }
+
+  return tokens;
+}
+
+export function compileDataviewWhereAst(expr = '', fullQuery = '') {
+  const trimmed = String(expr || '').trim();
+  if (!trimmed) return null;
+  const tokens = tokenizeDataviewExpr(trimmed, fullQuery);
+  if (!tokens.length) return null;
+
+  let cursor = 0;
+  const peek = () => tokens[cursor] || null;
+  const consume = () => tokens[cursor++] || null;
+
+  const failAt = (tok, msg) => {
+    throw new DataviewSyntaxError(msg, { position: tok ? tok.pos : trimmed.length, query: fullQuery || trimmed });
+  };
+
+  function parseOr() {
+    let left = parseAnd();
+    while (peek() && ((peek().type === 'kw' && peek().value === 'OR') || (peek().type === 'op' && peek().value === '||'))) {
+      consume();
+      if (!peek()) failAt(null, '逻辑运算符 OR 后缺少右侧表达式');
+      const right = parseAnd();
+      left = { kind: 'logical', op: 'or', left, right };
+    }
+    return left;
+  }
+
+  function parseAnd() {
+    let left = parseNot();
+    while (peek() && ((peek().type === 'kw' && peek().value === 'AND') || (peek().type === 'op' && peek().value === '&&'))) {
+      consume();
+      if (!peek()) failAt(null, '逻辑运算符 AND 后缺少右侧表达式');
+      const right = parseNot();
+      left = { kind: 'logical', op: 'and', left, right };
+    }
+    return left;
+  }
+
+  function parseNot() {
+    const t = peek();
+    if (t && ((t.type === 'kw' && t.value === 'NOT') || (t.type === 'op' && t.value === '!'))) {
+      consume();
+      if (!peek()) failAt(t, '逻辑非运算符 NOT / ! 后缺少操作数');
+      return { kind: 'not', operand: parseNot() };
+    }
+    return parseComparison();
+  }
+
+  function parseComparison() {
+    const left = parseAdditive();
+    const t = peek();
+    if (t && t.type === 'op' && ['=', '==', '!=', '<>', '>', '>=', '<', '<='].includes(t.value)) {
+      const opTok = consume();
+      if (!peek()) failAt(opTok, `比较运算符「${opTok.value}」后缺少右侧比较值`);
+      const right = parseAdditive();
+      const next = peek();
+      if (next && next.type === 'op' && ['=', '==', '!=', '<>', '>', '>=', '<', '<='].includes(next.value)) {
+        failAt(next, `不支持连续比较运算符「${next.value}」，请使用 AND 连接多个条件`);
+      }
+      const normOp = opTok.value === '==' ? '=' : opTok.value === '<>' ? '!=' : opTok.value;
+      return { kind: 'compare', op: normOp, left, right };
+    }
+    return left;
+  }
+
+  function parseAdditive() {
+    let left = parseUnary();
+    while (peek() && peek().type === 'op' && (peek().value === '+' || peek().value === '-')) {
+      const opTok = consume();
+      if (!peek()) failAt(opTok, `算术运算符「${opTok.value}」后缺少右侧操作数`);
+      const right = parseUnary();
+      left = { kind: 'binary', op: opTok.value, left, right };
+    }
+    return left;
+  }
+
+  function parseUnary() {
+    const t = peek();
+    if (t && t.type === 'op' && t.value === '-') {
+      consume();
+      if (!peek()) failAt(t, '负号「-」后缺少数值或字段');
+      return { kind: 'negate', operand: parseUnary() };
+    }
+    return parsePrimary();
+  }
+
+  function parsePrimary() {
+    const t = peek();
+    if (!t) failAt(null, '表达式不完整，缺少字段或字面量');
+
+    if (t.type === 'punct' && t.value === '(') {
+      consume();
+      if (peek()?.type === 'punct' && peek()?.value === ')') {
+        failAt(t, '空括号 () 不是有效的条件表达式');
+      }
+      const inner = parseOr();
+      const close = consume();
+      if (!close || close.type !== 'punct' || close.value !== ')') {
+        failAt(t, '括号未闭合，缺少右括号「)」');
+      }
+      return inner;
+    }
+
+    if (t.type === 'punct' && t.value === '[') {
+      consume();
+      const items = [];
+      if (!(peek()?.type === 'punct' && peek()?.value === ']')) {
+        items.push(parseOr());
+        while (peek()?.type === 'punct' && peek()?.value === ',') {
+          consume();
+          items.push(parseOr());
+        }
+      }
+      const close = consume();
+      if (!close || close.type !== 'punct' || close.value !== ']') {
+        failAt(t, '数组字面量未闭合，缺少「]」');
+      }
+      return { kind: 'array', items };
+    }
+
+    if (['string', 'number', 'boolean', 'null', 'date', 'tag', 'wikilink'].includes(t.type)) {
+      consume();
+      return { kind: 'literal', dataType: t.type, value: t.value };
+    }
+
+    if (t.type === 'ident') {
+      consume();
+      if (peek()?.type === 'punct' && peek()?.value === '(') {
+        consume(); // '('
+        const fnName = t.value.toLowerCase();
+        if (!SUPPORTED_DATAVIEW_FUNCTIONS.has(fnName)) {
+          failAt(t, `不支持的 Dataview 函数「${t.value}()」`);
+        }
+        const args = [];
+        if (!(peek()?.type === 'punct' && peek()?.value === ')')) {
+          args.push(parseOr());
+          while (peek()?.type === 'punct' && peek()?.value === ',') {
+            consume();
+            args.push(parseOr());
+          }
+        }
+        const close = consume();
+        if (!close || close.type !== 'punct' || close.value !== ')') {
+          failAt(t, `函数调用「${t.value}(...」缺少闭合右括号「)」`);
+        }
+        validateFunctionArity(fnName, args, t, failAt);
+        return { kind: 'call', name: fnName, args };
+      }
+      return { kind: 'field', name: t.value };
+    }
+
+    failAt(t, `意外的语法标记「${t.value}」`);
+  }
+
+  const ast = parseOr();
+  if (cursor < tokens.length) {
+    const leftover = tokens[cursor];
+    failAt(leftover, `WHERE 子句存在无法解析的多余标记「${leftover.value}」（请检查是否遗漏运算符或引号）`);
+  }
+  return ast;
+}
+
+function validateFunctionArity(fnName, args, tok, failAt) {
+  const twoArgFns = new Set(['contains', 'icontains', 'econtains', 'startswith', 'endswith', 'regexmatch', 'default']);
+  const oneArgFns = new Set(['lower', 'upper', 'length', 'empty', 'nonempty', 'date', 'number', 'string']);
+  if (twoArgFns.has(fnName) && args.length !== 2) {
+    failAt(tok, `函数「${fnName}()」需要恰好 2 个参数，实际传入 ${args.length} 个`);
+  }
+  if (oneArgFns.has(fnName) && args.length !== 1) {
+    failAt(tok, `函数「${fnName}()」需要恰好 1 个参数，实际传入 ${args.length} 个`);
+  }
+  if (fnName === 'round' && (args.length < 1 || args.length > 2)) {
+    failAt(tok, `函数「round()」需要 1 至 2 个参数`);
+  }
+  if ((fnName === 'min' || fnName === 'max' || fnName === 'coalesce') && args.length < 1) {
+    failAt(tok, `函数「${fnName}()」至少需要 1 个参数`);
+  }
+  if (fnName === 'regexmatch' && args[0]?.kind === 'literal' && args[0].dataType === 'string') {
+    try {
+      new RegExp(args[0].value, 'i');
+    } catch (err) {
+      failAt(tok, `函数「regexmatch()」中的正则表达式无效：${err.message}`);
+    }
+  }
+}
+
+function compileDataviewFromAst(fromExpr = '', fullQuery = '') {
+  const trimmed = String(fromExpr || '').trim();
+  if (!trimmed) return null;
+  const tokens = tokenizeDataviewExpr(trimmed, fullQuery);
+  if (!tokens.length) return null;
+
+  let cursor = 0;
+  const peek = () => tokens[cursor] || null;
+  const consume = () => tokens[cursor++] || null;
+  const failAt = (tok, msg) => {
+    throw new DataviewSyntaxError(msg, { position: tok ? tok.pos : trimmed.length, query: fullQuery || trimmed });
+  };
+
+  function parseOr() {
+    let left = parseAnd();
+    while (peek() && ((peek().type === 'kw' && peek().value === 'OR') || (peek().type === 'op' && peek().value === '||'))) {
+      consume();
+      if (!peek()) failAt(null, 'FROM 子句 OR 后缺少来源条件');
+      left = { kind: 'or', left, right: parseAnd() };
+    }
+    return left;
+  }
+
+  function parseAnd() {
+    let left = parseNot();
+    while (peek() && ((peek().type === 'kw' && peek().value === 'AND') || (peek().type === 'op' && peek().value === '&&'))) {
+      consume();
+      if (!peek()) failAt(null, 'FROM 子句 AND 后缺少来源条件');
+      left = { kind: 'and', left, right: parseNot() };
+    }
+    return left;
+  }
+
+  function parseNot() {
+    const t = peek();
+    if (t && ((t.type === 'kw' && t.value === 'NOT') || (t.type === 'op' && (t.value === '!' || t.value === '-')))) {
+      consume();
+      if (!peek()) failAt(t, 'FROM 子句否定符后缺少来源条件');
+      return { kind: 'not', operand: parseNot() };
+    }
+    return parseAtom();
+  }
+
+  function parseAtom() {
+    const t = peek();
+    if (!t) failAt(null, 'FROM 子句缺少目录或 #标签');
+    if (t.type === 'punct' && t.value === '(') {
+      consume();
+      const inner = parseOr();
+      const close = consume();
+      if (!close || close.type !== 'punct' || close.value !== ')') failAt(t, 'FROM 子句括号未闭合');
+      return inner;
+    }
+    if (t.type === 'tag') {
+      consume();
+      return { kind: 'tag', tag: t.value.toLocaleLowerCase() };
+    }
+    if (t.type === 'string') {
+      consume();
+      return { kind: 'folder', folder: t.value.replace(/^\/+|\/+$/g, '').trim() };
+    }
+    if (t.type === 'wikilink') {
+      consume();
+      return { kind: 'link', target: t.value.toLocaleLowerCase() };
+    }
+    if (t.type === 'ident') {
+      consume();
+      let pathStr = t.value;
+      // Allow unquoted folder/sub paths if present
+      return { kind: 'folder', folder: pathStr.replace(/^\/+|\/+$/g, '').trim() };
+    }
+    failAt(t, `FROM 子句存在无效来源标记「${t.value}」`);
+  }
+
+  const ast = parseOr();
+  if (cursor < tokens.length) {
+    failAt(tokens[cursor], `FROM 子句存在多余标记「${tokens[cursor].value}」`);
+  }
+  return ast;
+}
+
+function splitTopLevelByComma(str = '') {
+  const parts = [];
+  let current = '';
+  let depth = 0;
+  let inQuote = '';
+  for (let i = 0; i < str.length; i++) {
+    const ch = str[i];
+    if (inQuote) {
+      current += ch;
+      if (ch === '\\' && i + 1 < str.length) {
+        current += str[++i];
+      } else if (ch === inQuote) {
+        inQuote = '';
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      current += ch;
+    } else if (ch === '(' || ch === '[') {
+      depth++;
+      current += ch;
+    } else if (ch === ')' || ch === ']') {
+      depth = Math.max(0, depth - 1);
+      current += ch;
+    } else if (ch === ',' && depth === 0) {
+      if (current.trim()) parts.push(current.trim());
+      current = '';
+    } else {
+      current += ch;
+    }
+  }
+  if (current.trim()) parts.push(current.trim());
+  return parts;
+}
+
+function findTopLevelClauses(body = '', fullQuery = '') {
+  const clauseKeywords = new Set(['FROM', 'WHERE', 'SORT', 'LIMIT', 'FLATTEN', 'GROUP']);
+  const hits = [];
+  let depth = 0;
+  let inQuote = '';
+  let i = 0;
+
+  while (i < body.length) {
+    const ch = body[i];
+    if (inQuote) {
+      if (ch === '\\' && i + 1 < body.length) i += 2;
+      else {
+        if (ch === inQuote) inQuote = '';
+        i++;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      inQuote = ch;
+      i++;
+      continue;
+    }
+    if (ch === '[' && body[i + 1] === '[') {
+      const close = body.indexOf(']]', i + 2);
+      i = close >= 0 ? close + 2 : body.length;
+      continue;
+    }
+    if (ch === '(' || ch === '[') {
+      depth++;
+      i++;
+      continue;
+    }
+    if (ch === ')' || ch === ']') {
+      if (depth === 0) {
+        throw new DataviewSyntaxError(`多余的右括号「${ch}」`, { position: i, query: fullQuery });
+      }
+      depth--;
+      i++;
+      continue;
+    }
+
+    if (depth === 0 && (i === 0 || /[\s)]/.test(body[i - 1]))) {
+      const wordMatch = /^([A-Za-z]+)(?=$|[\s("'!#\[])/.exec(body.slice(i));
+      if (wordMatch) {
+        const upper = wordMatch[1].toUpperCase();
+        if (clauseKeywords.has(upper)) {
+          if (upper === 'FLATTEN' || upper === 'GROUP') {
+            throw new DataviewSyntaxError(`当前声明式 Dataview DQL 暂不支持「${upper}」子句（支持 FROM / WHERE / SORT / LIMIT）`, {
+              position: i,
+              query: fullQuery,
+            });
+          }
+          hits.push({ keyword: upper, start: i, contentStart: i + wordMatch[1].length });
+          i += wordMatch[1].length;
+          continue;
+        }
+      }
+    }
+    i++;
+  }
+
+  if (inQuote) {
+    throw new DataviewSyntaxError('查询语句中存在未闭合的引号', { query: fullQuery });
+  }
+  if (depth > 0) {
+    throw new DataviewSyntaxError('查询语句中存在未闭合的括号', { query: fullQuery });
+  }
+  return hits;
+}
+
 /**
- * Parse an Obsidian Dataview DQL query (`TABLE ...`, `LIST ...`, `TASK ...`).
+ * Parse an Obsidian Dataview DQL query (`TABLE ...`, `LIST ...`, `TASK ...`) with strict validation.
  */
 export function parseDataviewQuery(dql = '') {
   const cleaned = String(dql || '')
-    .replace(/^```\s*dataview\s*/i, '')
+    .replace(/^```\s*dataview\b[^\n]*\n?/i, '')
     .replace(/```\s*$/i, '')
     .trim();
   if (!cleaned) {
-    throw new Error('Dataview 查询语句不能为空');
+    throw new DataviewSyntaxError('Dataview 查询语句不能为空', { query: String(dql || '') });
   }
-  const normalized = cleaned.replace(/\s+/g, ' ').trim();
-  const modeMatch = /^(TABLE(?:\s+WITHOUT\s+ID)?|LIST|TASK)\b([\s\S]*)$/i.exec(normalized);
+
+  const modeMatch = /^(TABLE(?:\s+WITHOUT\s+ID)?|LIST(?:\s+WITHOUT\s+ID)?|TASK)(?=$|\s)([\s\S]*)$/i.exec(cleaned);
   if (!modeMatch) {
-    throw new Error('不支持的 Dataview 查询类型（支持 TABLE / LIST / TASK）');
+    throw new DataviewSyntaxError('不支持的 Dataview 查询类型（仅支持 TABLE / LIST / TASK 声明式查询）', { query: cleaned });
   }
-  const rawMode = modeMatch[1].toUpperCase();
-  const mode = rawMode.startsWith('TABLE') ? 'TABLE' : rawMode;
-  let rest = modeMatch[2].trim();
+  const rawMode = modeMatch[1].toUpperCase().replace(/\s+/g, ' ');
+  const withoutId = rawMode.includes('WITHOUT ID');
+  const mode = rawMode.startsWith('TABLE') ? 'TABLE' : rawMode.startsWith('LIST') ? 'LIST' : 'TASK';
+  const body = modeMatch[2].trim();
+
+  const hits = findTopLevelClauses(body, cleaned);
+  const headSegment = hits.length > 0 ? body.slice(0, hits[0].start).trim() : body;
+
+  const seenClauses = new Set();
+  let fromSource = '';
+  let whereExpr = '';
+  let rawSort = '';
+  let rawLimit = '';
+
+  for (let idx = 0; idx < hits.length; idx++) {
+    const cur = hits[idx];
+    const nextStart = idx + 1 < hits.length ? hits[idx + 1].start : body.length;
+    const content = body.slice(cur.contentStart, nextStart).trim();
+    if (seenClauses.has(cur.keyword)) {
+      throw new DataviewSyntaxError(`重复的「${cur.keyword}」子句`, { position: cur.start, query: cleaned });
+    }
+    seenClauses.add(cur.keyword);
+    if (!content) {
+      throw new DataviewSyntaxError(`「${cur.keyword}」子句内容不能为空`, { position: cur.start, query: cleaned });
+    }
+    if (cur.keyword === 'FROM') fromSource = content;
+    else if (cur.keyword === 'WHERE') whereExpr = content;
+    else if (cur.keyword === 'SORT') rawSort = content;
+    else if (cur.keyword === 'LIMIT') rawLimit = content;
+  }
+
+  if (mode === 'TASK' && headSegment) {
+    throw new DataviewSyntaxError(`TASK 查询后存在无法识别的子句「${headSegment}」`, { query: cleaned });
+  }
+
+  let listExprAst = null;
+  if (mode === 'LIST' && headSegment) {
+    listExprAst = compileDataviewWhereAst(headSegment, cleaned);
+  }
+
+  const fields = [];
+  if (mode === 'TABLE' && headSegment) {
+    const rawItems = splitTopLevelByComma(headSegment);
+    for (const rawField of rawItems) {
+      // Match trailing `AS "Label"` or `AS Label` outside parens
+      const asMatch = /^([\s\S]+?)\s+AS\s+(?:"([^"]+)"|'([^']+)'|([A-Za-z0-9_.\u4e00-\u9fa5-]+))\s*$/i.exec(rawField);
+      const exprText = asMatch ? asMatch[1].trim() : rawField.trim();
+      const label = asMatch ? (asMatch[2] ?? asMatch[3] ?? asMatch[4]).trim() : exprText;
+      const ast = compileDataviewWhereAst(exprText, cleaned);
+      fields.push({ key: exprText, label, ast });
+    }
+  }
+
+  const resolvedFields = fields.length
+    ? fields
+    : mode === 'TABLE'
+      ? [
+          { key: 'status', label: 'status', ast: { kind: 'field', name: 'status' } },
+          { key: 'date', label: 'date', ast: { kind: 'field', name: 'date' } },
+          { key: 'tags', label: 'tags', ast: { kind: 'field', name: 'tags' } },
+        ]
+      : [];
+
+  const fromAst = fromSource ? compileDataviewFromAst(fromSource, cleaned) : null;
+  const whereAst = whereExpr ? compileDataviewWhereAst(whereExpr, cleaned) : null;
 
   let limit = 50;
-  const limitMatch = /\bLIMIT\s+(\d+)\s*$/i.exec(rest);
-  if (limitMatch) {
-    limit = Math.max(1, Math.min(200, Number(limitMatch[1]) || 50));
-    rest = rest.slice(0, limitMatch.index).trim();
+  if (rawLimit) {
+    if (!/^\d+$/.test(rawLimit)) {
+      throw new DataviewSyntaxError(`LIMIT 必须为正整数，收到「${rawLimit}」`, { query: cleaned });
+    }
+    const parsedLimit = Number(rawLimit);
+    if (parsedLimit < 1) {
+      throw new DataviewSyntaxError('LIMIT 数值必须大于等于 1', { query: cleaned });
+    }
+    limit = Math.min(500, parsedLimit);
   }
 
-  let sortField = '';
-  let sortDir = 'asc';
-  const sortMatch = /\bSORT\s+([A-Za-z0-9_.\u4e00-\u9fa5-]+)(?:\s+(ASC|DESC|ASCENDING|DESCENDING))?\s*$/i.exec(rest);
-  if (sortMatch) {
-    sortField = sortMatch[1].trim();
-    sortDir = /^DESC/i.test(sortMatch[2] || '') ? 'desc' : 'asc';
-    rest = rest.slice(0, sortMatch.index).trim();
+  const sortSpecs = [];
+  if (rawSort) {
+    for (const part of splitTopLevelByComma(rawSort)) {
+      const m = /^([\s\S]+?)(?:\s+(ASC|DESC|ASCENDING|DESCENDING))?$/i.exec(part.trim());
+      if (!m || !m[1].trim()) {
+        throw new DataviewSyntaxError(`无效的 SORT 排序项「${part}」`, { query: cleaned });
+      }
+      const fieldText = m[1].trim();
+      const fieldAst = compileDataviewWhereAst(fieldText, cleaned);
+      const dir = /^DESC/i.test(m[2] || '') ? 'desc' : 'asc';
+      sortSpecs.push({ field: fieldText, ast: fieldAst, dir });
+    }
   }
-
-  let whereExpr = '';
-  const whereMatch = /\bWHERE\s+([\s\S]+)$/i.exec(rest);
-  if (whereMatch) {
-    whereExpr = whereMatch[1].trim();
-    rest = rest.slice(0, whereMatch.index).trim();
-  }
-
-  let fromSource = '';
-  const fromMatch = /\bFROM\s+("[^"]*"|'[^']*'|#[A-Za-z0-9_/\u4e00-\u9fa5-]+|[^\s]+)\s*$/i.exec(rest);
-  if (fromMatch) {
-    fromSource = fromMatch[1].trim();
-    rest = rest.slice(0, fromMatch.index).trim();
-  }
-
-  const fields = mode === 'TABLE'
-    ? rest.split(',').map(f => f.trim()).filter(Boolean).map(rawField => {
-        const asMatch = /^([A-Za-z0-9_.\u4e00-\u9fa5-]+)\s+AS\s+["']?([^"']+)["']?$/i.exec(rawField);
-        if (asMatch) return { key: asMatch[1].trim(), label: asMatch[2].trim() };
-        return { key: rawField, label: rawField };
-      })
-    : [];
 
   return {
     mode,
-    fields: fields.length ? fields : (mode === 'TABLE' ? [{ key: 'status', label: 'status' }, { key: 'date', label: 'date' }, { key: 'tags', label: 'tags' }] : []),
+    withoutId,
+    fields: resolvedFields,
+    listExprAst,
     fromSource,
+    fromAst,
     whereExpr,
-    sortField,
-    sortDir,
+    whereAst,
+    sortField: sortSpecs[0]?.field || '',
+    sortDir: sortSpecs[0]?.dir || 'asc',
+    sortSpecs,
     limit,
   };
 }
 
-function readNoteFieldForDataview(note = {}, fm = {}, fieldKey = '') {
-  const key = String(fieldKey || '').replace(/^file\./i, '').trim();
-  if (!key) return '';
-  if (key === 'name' || key === 'title') return stripNumericPrefix(note.cleanTitle || note.title || fm.metadata?.title || note.name || '');
-  if (key === 'folder' || key === 'path') return note.folder || note.relativePath || '';
-  if (key === 'tags' || key === 'etags') {
-    const tags = note.tags || fm.metadata?.tags || [];
-    return Array.isArray(tags) ? tags.map(t => `#${String(t).replace(/^#+/, '')}`).join(' ') : String(tags);
+function parseYamlRawValue(rawVal) {
+  if (rawVal === null || rawVal === undefined) return '';
+  if (Array.isArray(rawVal)) return rawVal;
+  const s = String(rawVal).trim();
+  if (!s) return '';
+  if (s.startsWith('[') && s.endsWith(']')) {
+    const inner = s.slice(1, -1).trim();
+    if (!inner) return [];
+    return inner.split(',').map(v => v.trim().replace(/^["']|["']$/g, '')).filter(Boolean);
   }
-  if (key === 'status') return note.status || fm.metadata?.status || '';
-  if (key === 'date' || key === 'cday' || key === 'mday') return note.date || fm.metadata?.date || '';
-  if (key === 'category') return note.category || fm.metadata?.category || '';
-  const entry = (fm.entries || []).find(e => e.key.toLowerCase() === key.toLowerCase());
-  return entry ? String(entry.value ?? '') : '';
+  if (/^(?:true|false)$/i.test(s)) return s.toLowerCase() === 'true';
+  return s.replace(/^["']|["']$/g, '');
 }
 
-function matchesDataviewWhere(note, fm, whereExpr = '') {
-  const expr = String(whereExpr || '').trim();
-  if (!expr) return true;
-  const containsMatch = /^contains\(\s*([A-Za-z0-9_.\u4e00-\u9fa5-]+)\s*,\s*["']([^"']*)["']\s*\)$/i.exec(expr);
-  if (containsMatch) {
-    const val = readNoteFieldForDataview(note, fm, containsMatch[1]);
-    return val.toLocaleLowerCase().includes(containsMatch[2].toLocaleLowerCase());
+function isConfidentialNoteForDataview(note = {}, fm = {}) {
+  const entryMap = Object.fromEntries((fm.entries || []).map(e => [String(e.key || '').toLowerCase(), String(e.value || '').trim()]));
+  const privacy = String(note.metadata?.privacy || fm.metadata?.privacy || entryMap.privacy || '').trim().toLowerCase();
+  const encrypted = Boolean(
+    note.metadata?.encrypted ||
+    fm.metadata?.encrypted ||
+    entryMap.encrypted === 'true' ||
+    String(note.source || '').includes('```inkloom-aes256gcm'),
+  );
+  return privacy === 'confidential' || privacy === 'secret' || privacy === 'locked' || encrypted;
+}
+
+function buildDataviewNoteContext(note = {}) {
+  const src = String(note.source || '').replace(/^\uFEFF/, '');
+  const fm = parseFrontMatter(src);
+  const rel = String(note.relativePath || note.name || '').replace(/\\/g, '/');
+  const folder = note.folder !== undefined
+    ? (note.folder === '根目录' ? '' : String(note.folder))
+    : (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
+  const cleanTitle = stripNumericPrefix(note.cleanTitle || note.title || fm.metadata?.title || note.name || '未命名').replace(/\.(md|markdown)$/i, '');
+  const rawTags = note.tags || fm.metadata?.tags || [];
+  const tagList = (Array.isArray(rawTags) ? rawTags : String(rawTags).split(/[,\s]+/))
+    .map(t => String(t || '').trim().replace(/^#+/, ''))
+    .filter(Boolean);
+  const rawAliases = note.aliases || fm.metadata?.aliases || [];
+  const aliasList = (Array.isArray(rawAliases) ? rawAliases : [rawAliases])
+    .map(a => String(a || '').trim())
+    .filter(Boolean);
+  const outlinks = extractWikiLinks(src, nonCodeLineRanges(src))
+    .filter(l => !l.embed && l.target)
+    .map(l => String(l.target).trim());
+
+  const props = new Map();
+  for (const [k, v] of Object.entries(fm.metadata || {})) {
+    props.set(k.toLowerCase(), parseYamlRawValue(v));
   }
-  const eqMatch = /^([A-Za-z0-9_.\u4e00-\u9fa5-]+)\s*(=|!=)\s*["']([^"']*)["']$/i.exec(expr);
-  if (eqMatch) {
-    const val = readNoteFieldForDataview(note, fm, eqMatch[1]);
-    const isEq = val.toLocaleLowerCase() === eqMatch[3].toLocaleLowerCase();
-    return eqMatch[2] === '!=' ? !isEq : isEq;
+  for (const entry of fm.entries || []) {
+    if (entry?.key && !props.has(entry.key.toLowerCase())) {
+      props.set(entry.key.toLowerCase(), parseYamlRawValue(entry.value));
+    }
   }
+  for (const [k, v] of Object.entries(note.metadata || {})) {
+    if (!props.has(k.toLowerCase())) props.set(k.toLowerCase(), parseYamlRawValue(v));
+  }
+
+  return {
+    note,
+    fm,
+    src,
+    rel,
+    folder,
+    cleanTitle,
+    tagsLower: tagList.map(t => t.toLocaleLowerCase()),
+    tagPrefixed: tagList.map(t => `#${t}`),
+    aliasList,
+    outlinks,
+    outlinksLower: outlinks.map(l => l.toLocaleLowerCase()),
+    sizeBytes: src.length,
+    props,
+    confidential: isConfidentialNoteForDataview(note, fm),
+  };
+}
+
+function readTypedFieldFromContext(ctx, rawFieldName = '', taskRow = null) {
+  const raw = String(rawFieldName || '').trim();
+  if (!raw) return null;
+  const lower = raw.toLowerCase();
+
+  if (taskRow) {
+    if (lower === 'completed' || lower === 'checked' || lower === 'fullycompleted') return Boolean(taskRow.done);
+    if (lower === 'text') return taskRow.text;
+    if (lower === 'task.status') return taskRow.statusChar;
+    if (lower === 'status' && !raw.toLowerCase().startsWith('file.')) {
+      return taskRow.done ? 'done' : (taskRow.statusChar === '/' ? 'in-progress' : 'open');
+    }
+  }
+
+  const key = lower.startsWith('file.') ? lower.slice(5) : lower;
+  if (key === 'name' || key === 'title') return ctx.cleanTitle;
+  if (key === 'link') return `[[${ctx.cleanTitle}]]`;
+  if (key === 'folder') return ctx.folder;
+  if (key === 'path') return ctx.rel;
+  if (key === 'size') return ctx.sizeBytes;
+  if (key === 'tags' || key === 'etags') return ctx.tagPrefixed;
+  if (key === 'aliases') return ctx.aliasList;
+  if (key === 'outlinks') return ctx.outlinks;
+  if (key === 'status') return ctx.note.status ?? ctx.props.get('status') ?? '';
+  if (key === 'date' || key === 'day' || key === 'cday' || key === 'mday') {
+    return ctx.note.date ?? ctx.props.get('date') ?? '';
+  }
+  if (key === 'category') return ctx.note.category ?? ctx.props.get('category') ?? '';
+
+  if (ctx.props.has(key)) return ctx.props.get(key);
+  return null;
+}
+
+function formatDataviewValueForCell(val) {
+  if (val === null || val === undefined || val === '') return '';
+  if (Array.isArray(val)) return val.map(v => formatDataviewValueForCell(v)).filter(Boolean).join(' ');
+  if (typeof val === 'boolean') return val ? 'true' : 'false';
+  return String(val);
+}
+
+function isDataviewTruthy(val) {
+  if (val === null || val === undefined || val === false || val === '') return false;
+  if (typeof val === 'number') return val !== 0 && !Number.isNaN(val);
+  if (Array.isArray(val)) return val.length > 0;
   return true;
+}
+
+function toFiniteNumber(val) {
+  if (typeof val === 'number') return Number.isFinite(val) ? val : NaN;
+  if (typeof val === 'boolean' || val === null || val === undefined || Array.isArray(val)) return NaN;
+  const s = String(val).trim();
+  if (!s || !/^-?\d+(?:\.\d+)?$/.test(s)) return NaN;
+  const n = Number(s);
+  return Number.isFinite(n) ? n : NaN;
+}
+
+function extractIsoDatePrefix(val) {
+  if (typeof val !== 'string') return '';
+  const m = /^(\d{4}-\d{2}-\d{2})/.exec(val.trim());
+  return m ? m[1] : '';
+}
+
+function compareDataviewValues(left, right, op) {
+  // Null / empty equality checks
+  const leftEmpty = left === null || left === undefined || left === '';
+  const rightEmpty = right === null || right === undefined || right === '';
+  if (leftEmpty && rightEmpty) {
+    return op === '=' || op === '>=' || op === '<=';
+  }
+  if ((left === null || right === null) && (op === '=' || op === '!=')) {
+    const eq = leftEmpty === rightEmpty;
+    return op === '=' ? eq : !eq;
+  }
+
+  // Boolean comparison
+  if (typeof left === 'boolean' || typeof right === 'boolean') {
+    const bl = typeof left === 'boolean' ? left : String(left).toLowerCase() === 'true';
+    const br = typeof right === 'boolean' ? right : String(right).toLowerCase() === 'true';
+    if (op === '=') return bl === br;
+    if (op === '!=') return bl !== br;
+  }
+
+  // Numeric comparison
+  const nl = toFiniteNumber(left);
+  const nr = toFiniteNumber(right);
+  if (Number.isFinite(nl) && Number.isFinite(nr)) {
+    if (op === '=') return Math.abs(nl - nr) < 1e-9;
+    if (op === '!=') return Math.abs(nl - nr) >= 1e-9;
+    if (op === '>') return nl > nr;
+    if (op === '>=') return nl >= nr;
+    if (op === '<') return nl < nr;
+    if (op === '<=') return nl <= nr;
+  }
+
+  // ISO date comparison
+  const dl = extractIsoDatePrefix(String(left ?? ''));
+  const dr = extractIsoDatePrefix(String(right ?? ''));
+  if (dl && dr) {
+    if (op === '=') return dl === dr;
+    if (op === '!=') return dl !== dr;
+    if (op === '>') return dl > dr;
+    if (op === '>=') return dl >= dr;
+    if (op === '<') return dl < dr;
+    if (op === '<=') return dl <= dr;
+  }
+
+  // String comparison (case-insensitive)
+  const sl = formatDataviewValueForCell(left).trim().toLocaleLowerCase();
+  const sr = formatDataviewValueForCell(right).trim().toLocaleLowerCase();
+  if (op === '=') return sl === sr;
+  if (op === '!=') return sl !== sr;
+  if (leftEmpty || rightEmpty) return false;
+  const cmp = sl.localeCompare(sr, 'zh-CN', { numeric: true });
+  if (op === '>') return cmp > 0;
+  if (op === '>=') return cmp >= 0;
+  if (op === '<') return cmp < 0;
+  if (op === '<=') return cmp <= 0;
+  return false;
+}
+
+export function evaluateDataviewAst(ast, ctx, taskRow = null) {
+  if (!ast) return true;
+
+  switch (ast.kind) {
+    case 'literal': {
+      if (ast.dataType === 'tag') return `#${ast.value}`;
+      return ast.value;
+    }
+    case 'array':
+      return ast.items.map(item => evaluateDataviewAst(item, ctx, taskRow));
+    case 'field':
+      return readTypedFieldFromContext(ctx, ast.name, taskRow);
+    case 'not':
+      return !isDataviewTruthy(evaluateDataviewAst(ast.operand, ctx, taskRow));
+    case 'negate': {
+      const v = toFiniteNumber(evaluateDataviewAst(ast.operand, ctx, taskRow));
+      return Number.isFinite(v) ? -v : 0;
+    }
+    case 'logical': {
+      if (ast.op === 'and') {
+        return isDataviewTruthy(evaluateDataviewAst(ast.left, ctx, taskRow)) &&
+          isDataviewTruthy(evaluateDataviewAst(ast.right, ctx, taskRow));
+      }
+      return isDataviewTruthy(evaluateDataviewAst(ast.left, ctx, taskRow)) ||
+        isDataviewTruthy(evaluateDataviewAst(ast.right, ctx, taskRow));
+    }
+    case 'binary': {
+      const l = evaluateDataviewAst(ast.left, ctx, taskRow);
+      const r = evaluateDataviewAst(ast.right, ctx, taskRow);
+      const nl = toFiniteNumber(l);
+      const nr = toFiniteNumber(r);
+      if (Number.isFinite(nl) && Number.isFinite(nr)) {
+        return ast.op === '+' ? nl + nr : nl - nr;
+      }
+      if (ast.op === '+') return `${formatDataviewValueForCell(l)}${formatDataviewValueForCell(r)}`;
+      return 0;
+    }
+    case 'compare': {
+      const l = evaluateDataviewAst(ast.left, ctx, taskRow);
+      const r = evaluateDataviewAst(ast.right, ctx, taskRow);
+      return compareDataviewValues(l, r, ast.op);
+    }
+    case 'call': {
+      const fn = ast.name;
+      if (fn === 'date') {
+        const argNode = ast.args[0];
+        if (argNode?.kind === 'field' && ['today', 'now'].includes(argNode.name.toLowerCase())) {
+          return localDate();
+        }
+        const rawVal = String(evaluateDataviewAst(argNode, ctx, taskRow) ?? '').trim();
+        if (rawVal.toLowerCase() === 'today' || rawVal.toLowerCase() === 'now') return localDate();
+        return extractIsoDatePrefix(rawVal) || rawVal;
+      }
+      const evalArgs = ast.args.map(a => evaluateDataviewAst(a, ctx, taskRow));
+      if (fn === 'contains' || fn === 'icontains' || fn === 'econtains') {
+        const [hay, needleRaw] = evalArgs;
+        const caseSensitive = fn === 'econtains';
+        const needleStr = String(needleRaw ?? '').trim();
+        const normNeedle = caseSensitive ? needleStr : needleStr.toLocaleLowerCase();
+        const normNeedleNoHash = normNeedle.replace(/^#+/, '');
+        if (Array.isArray(hay)) {
+          return hay.some(item => {
+            const itemStr = String(item ?? '').trim();
+            const normItem = caseSensitive ? itemStr : itemStr.toLocaleLowerCase();
+            const normItemNoHash = normItem.replace(/^#+/, '');
+            if (fn === 'econtains') return normItem === normNeedle || normItemNoHash === normNeedleNoHash;
+            return (
+              normItem === normNeedle ||
+              normItemNoHash === normNeedleNoHash ||
+              normItemNoHash.startsWith(normNeedleNoHash + '/') ||
+              normItem.includes(normNeedle)
+            );
+          });
+        }
+        const hayStr = formatDataviewValueForCell(hay);
+        if (!hayStr) return needleStr === '';
+        return caseSensitive ? hayStr.includes(needleStr) : hayStr.toLocaleLowerCase().includes(normNeedle);
+      }
+      if (fn === 'startswith') {
+        const hay = formatDataviewValueForCell(evalArgs[0]).toLocaleLowerCase();
+        const pre = String(evalArgs[1] ?? '').toLocaleLowerCase();
+        return Boolean(pre) && hay.startsWith(pre);
+      }
+      if (fn === 'endswith') {
+        const hay = formatDataviewValueForCell(evalArgs[0]).toLocaleLowerCase();
+        const suf = String(evalArgs[1] ?? '').toLocaleLowerCase();
+        return Boolean(suf) && hay.endsWith(suf);
+      }
+      if (fn === 'lower') return formatDataviewValueForCell(evalArgs[0]).toLocaleLowerCase();
+      if (fn === 'upper') return formatDataviewValueForCell(evalArgs[0]).toLocaleUpperCase();
+      if (fn === 'length') {
+        const v = evalArgs[0];
+        if (v === null || v === undefined) return 0;
+        if (Array.isArray(v)) return v.length;
+        return String(v).length;
+      }
+      if (fn === 'empty') return !isDataviewTruthy(evalArgs[0]);
+      if (fn === 'nonempty') return isDataviewTruthy(evalArgs[0]);
+      if (fn === 'number') {
+        const n = toFiniteNumber(evalArgs[0]);
+        return Number.isFinite(n) ? n : null;
+      }
+      if (fn === 'string') return formatDataviewValueForCell(evalArgs[0]);
+      if (fn === 'round') {
+        const n = toFiniteNumber(evalArgs[0]);
+        if (!Number.isFinite(n)) return 0;
+        const digits = evalArgs.length > 1 ? Math.max(0, Math.min(8, Math.floor(toFiniteNumber(evalArgs[1]) || 0))) : 0;
+        const factor = 10 ** digits;
+        return Math.round(n * factor) / factor;
+      }
+      if (fn === 'min' || fn === 'max') {
+        const nums = evalArgs.map(toFiniteNumber).filter(Number.isFinite);
+        if (!nums.length) return null;
+        return fn === 'min' ? Math.min(...nums) : Math.max(...nums);
+      }
+      if (fn === 'coalesce' || fn === 'default') {
+        for (const v of evalArgs) {
+          if (isDataviewTruthy(v)) return v;
+        }
+        return evalArgs[evalArgs.length - 1] ?? null;
+      }
+      if (fn === 'regexmatch') {
+        const pattern = String(evalArgs[0] ?? '');
+        const text = formatDataviewValueForCell(evalArgs[1]);
+        try {
+          return new RegExp(pattern, 'i').test(text);
+        } catch (err) {
+          throw new DataviewSyntaxError(`函数「regexmatch()」正则表达式无效：${err.message}`);
+        }
+      }
+      throw new DataviewSyntaxError(`不支持的 Dataview 函数「${fn}()」`);
+    }
+    default:
+      return false;
+  }
+}
+
+function evaluateDataviewFromAst(fromAst, ctx) {
+  if (!fromAst) return true;
+  switch (fromAst.kind) {
+    case 'or':
+      return evaluateDataviewFromAst(fromAst.left, ctx) || evaluateDataviewFromAst(fromAst.right, ctx);
+    case 'and':
+      return evaluateDataviewFromAst(fromAst.left, ctx) && evaluateDataviewFromAst(fromAst.right, ctx);
+    case 'not':
+      return !evaluateDataviewFromAst(fromAst.operand, ctx);
+    case 'tag':
+      return ctx.tagsLower.some(t => t === fromAst.tag || t.startsWith(fromAst.tag + '/'));
+    case 'folder':
+      if (!fromAst.folder) return true;
+      return (
+        ctx.folder.toLocaleLowerCase() === fromAst.folder.toLocaleLowerCase() ||
+        ctx.rel.toLocaleLowerCase().startsWith(fromAst.folder.toLocaleLowerCase() + '/')
+      );
+    case 'link':
+      return ctx.outlinksLower.some(target => {
+        const cleanTarget = stripNumericPrefix(target.split('/').pop() || target).replace(/\.(md|markdown)$/i, '').toLocaleLowerCase();
+        return cleanTarget === fromAst.target || target === fromAst.target;
+      });
+    default:
+      return true;
+  }
 }
 
 /**
  * Execute a parsed or raw Dataview DQL query against vault notes and return structured rows + Markdown.
+ * Throws `DataviewSyntaxError` on any invalid query/WHERE syntax instead of silently returning all notes.
  */
 export function executeDataviewQuery(notes = [], dql = '') {
-  const spec = typeof dql === 'string' ? parseDataviewQuery(dql) : dql;
+  const spec = typeof dql === 'string'
+    ? parseDataviewQuery(dql)
+    : (dql && typeof dql === 'object'
+        ? {
+            ...dql,
+            fromAst: dql.fromAst !== undefined ? dql.fromAst : (dql.fromSource ? compileDataviewFromAst(dql.fromSource) : null),
+            whereAst: dql.whereAst !== undefined ? dql.whereAst : (dql.whereExpr ? compileDataviewWhereAst(dql.whereExpr) : null),
+          }
+        : parseDataviewQuery(''));
+
   const realNotes = (notes || []).filter(n => n && n.exists !== false && !n.ghost);
-
   const scoped = [];
+
   for (const note of realNotes) {
-    const src = String(note.source || '').replace(/^\uFEFF/, '');
-    const fm = parseFrontMatter(src);
-    const rel = String(note.relativePath || note.name || '').replace(/\\/g, '/');
-    const folder = note.folder || (rel.includes('/') ? rel.slice(0, rel.lastIndexOf('/')) : '');
-    const tags = (note.tags || fm.metadata?.tags || []).map(t => String(t).replace(/^#+/, '').toLocaleLowerCase());
-
-    if (spec.fromSource) {
-      if (spec.fromSource.startsWith('#')) {
-        const wantedTag = spec.fromSource.slice(1).toLocaleLowerCase();
-        if (!tags.includes(wantedTag)) continue;
-      } else {
-        const wantedFolder = spec.fromSource.replace(/^["']|["']$/g, '').replace(/^\/+|\/+$/g, '').trim();
-        if (wantedFolder && folder !== wantedFolder && !rel.startsWith(wantedFolder + '/')) continue;
-      }
+    const ctx = buildDataviewNoteContext(note);
+    if (ctx.confidential) continue;
+    if (spec.fromAst && !evaluateDataviewFromAst(spec.fromAst, ctx)) continue;
+    if (spec.mode !== 'TASK' && spec.whereAst) {
+      if (!isDataviewTruthy(evaluateDataviewAst(spec.whereAst, ctx, null))) continue;
     }
-
-    if (spec.mode !== 'TASK' && !matchesDataviewWhere(note, fm, spec.whereExpr)) {
-      continue;
-    }
-
-    scoped.push({ note, fm, rel, cleanTitle: stripNumericPrefix(note.cleanTitle || note.title || fm.metadata?.title || note.name || '未命名') });
+    scoped.push(ctx);
   }
 
-  if (spec.sortField) {
+  const sortSpecs = Array.isArray(spec.sortSpecs) && spec.sortSpecs.length
+    ? spec.sortSpecs
+    : (spec.sortField ? [{ field: spec.sortField, ast: compileDataviewWhereAst(spec.sortField), dir: spec.sortDir || 'asc' }] : []);
+
+  if (sortSpecs.length && spec.mode !== 'TASK') {
     scoped.sort((a, b) => {
-      const va = readNoteFieldForDataview(a.note, a.fm, spec.sortField);
-      const vb = readNoteFieldForDataview(b.note, b.fm, spec.sortField);
-      const cmp = String(va).localeCompare(String(vb), 'zh-CN', { numeric: true });
-      return spec.sortDir === 'desc' ? -cmp : cmp;
+      for (const s of sortSpecs) {
+        const va = evaluateDataviewAst(s.ast, a, null);
+        const vb = evaluateDataviewAst(s.ast, b, null);
+        const na = toFiniteNumber(va);
+        const nb = toFiniteNumber(vb);
+        let cmp = 0;
+        if (Number.isFinite(na) && Number.isFinite(nb)) {
+          cmp = na - nb;
+        } else {
+          cmp = formatDataviewValueForCell(va).localeCompare(formatDataviewValueForCell(vb), 'zh-CN', { numeric: true });
+        }
+        if (cmp !== 0) return s.dir === 'desc' ? -cmp : cmp;
+      }
+      return a.cleanTitle.localeCompare(b.cleanTitle, 'zh-CN');
     });
   }
 
   if (spec.mode === 'TASK') {
-    const tasks = [];
-    const wantUncompletedOnly = /!completed|status\s*!=\s*["']done["']/i.test(spec.whereExpr);
-    const wantCompletedOnly = /\bcompleted\b/i.test(spec.whereExpr) && !wantUncompletedOnly;
-    for (const item of scoped) {
-      const lines = String(item.note.source || '').split(/\r?\n/);
-      for (const line of lines) {
-        const m = /^\s*[-*]\s+\[([ xX/])\]\s+(.+)$/.exec(line);
+    const allTasks = [];
+    for (const ctx of scoped) {
+      for (const entry of nonCodeLineRanges(ctx.src, ctx.fm?.bodyFrom || 0)) {
+        const m = /^\s*[-*]\s+\[([ xX/])\]\s+(.+)$/.exec(entry.text);
         if (!m) continue;
         const done = m[1].toLowerCase() === 'x';
-        if (wantUncompletedOnly && done) continue;
-        if (wantCompletedOnly && !done) continue;
-        tasks.push({
-          noteTitle: item.cleanTitle,
+        const taskRow = {
+          noteId: ctx.note.id,
+          noteTitle: ctx.cleanTitle,
+          relativePath: ctx.rel,
+          line: entry.lineNum,
           statusChar: m[1],
           done,
           text: m[2].trim(),
-        });
-        if (tasks.length >= spec.limit) break;
+        };
+        if (spec.whereAst && !isDataviewTruthy(evaluateDataviewAst(spec.whereAst, ctx, taskRow))) {
+          continue;
+        }
+        allTasks.push({ ctx, taskRow });
       }
-      if (tasks.length >= spec.limit) break;
     }
+
+    if (sortSpecs.length) {
+      allTasks.sort((a, b) => {
+        for (const s of sortSpecs) {
+          const va = evaluateDataviewAst(s.ast, a.ctx, a.taskRow);
+          const vb = evaluateDataviewAst(s.ast, b.ctx, b.taskRow);
+          const cmp = formatDataviewValueForCell(va).localeCompare(formatDataviewValueForCell(vb), 'zh-CN', { numeric: true });
+          if (cmp !== 0) return s.dir === 'desc' ? -cmp : cmp;
+        }
+        return 0;
+      });
+    }
+
+    const tasks = allTasks.slice(0, spec.limit).map(item => item.taskRow);
     const mdLines = [
       `### ☑️ Dataview TASK 查询结果（共 ${tasks.length} 项）`,
       '',
@@ -379,27 +1312,49 @@ export function executeDataviewQuery(notes = [], dql = '') {
 
   const limited = scoped.slice(0, spec.limit);
   if (spec.mode === 'LIST') {
+    const rows = limited.map(ctx => {
+      const extraVal = spec.listExprAst
+        ? formatDataviewValueForCell(evaluateDataviewAst(spec.listExprAst, ctx, null))
+        : formatDataviewValueForCell(readTypedFieldFromContext(ctx, 'status'));
+      return {
+        noteId: ctx.note.id,
+        title: ctx.cleanTitle,
+        relativePath: ctx.rel,
+        extra: extraVal,
+      };
+    });
     const mdLines = [
-      `### 📋 Dataview LIST 查询结果（共 ${limited.length} 篇）`,
+      `### 📋 Dataview LIST 查询结果（共 ${rows.length} 篇）`,
       '',
-      ...(limited.length
-        ? limited.map(item => `- [[${item.cleanTitle}]]${readNoteFieldForDataview(item.note, item.fm, 'status') ? ` · \`${readNoteFieldForDataview(item.note, item.fm, 'status')}\`` : ''}`)
+      ...(rows.length
+        ? rows.map(r => spec.withoutId
+            ? `- ${r.extra || r.title}`
+            : `- [[${r.title}]]${r.extra ? ` · \`${r.extra}\`` : ''}`)
         : ['- _当前筛选条件下暂无匹配笔记_']),
     ];
     return {
       mode: 'LIST',
-      rowCount: limited.length,
-      rows: limited.map(i => ({ title: i.cleanTitle, relativePath: i.rel })),
+      withoutId: Boolean(spec.withoutId),
+      rowCount: rows.length,
+      rows,
       markdown: mdLines.join('\n'),
     };
   }
 
-  const headers = ['笔记 (File)', ...spec.fields.map(f => f.label)];
-  const rows = limited.map(item => {
-    const cells = spec.fields.map(f => readNoteFieldForDataview(item.note, item.fm, f.key) || '—');
+  const headers = spec.withoutId
+    ? spec.fields.map(f => f.label)
+    : ['笔记 (File)', ...spec.fields.map(f => f.label)];
+
+  const rows = limited.map(ctx => {
+    const cells = spec.fields.map(f => {
+      const ast = f.ast || compileDataviewWhereAst(f.key);
+      const val = formatDataviewValueForCell(evaluateDataviewAst(ast, ctx, null));
+      return val || '—';
+    });
     return {
-      title: item.cleanTitle,
-      relativePath: item.rel,
+      noteId: ctx.note.id,
+      title: ctx.cleanTitle,
+      relativePath: ctx.rel,
       cells,
     };
   });
@@ -409,11 +1364,16 @@ export function executeDataviewQuery(notes = [], dql = '') {
     '',
     `| ${headers.join(' | ')} |`,
     `| ${headers.map(() => '---').join(' | ')} |`,
-    ...rows.map(r => `| [[${r.title}]] | ${r.cells.map(c => String(c).replace(/\|/g, '\\|')).join(' | ')} |`),
+    ...rows.map(r => {
+      const escapedCells = r.cells.map(c => String(c).replace(/\|/g, '\\|'));
+      const rowCells = spec.withoutId ? escapedCells : [`[[${r.title}]]`, ...escapedCells];
+      return `| ${rowCells.join(' | ')} |`;
+    }),
   ].join('\n');
 
   return {
     mode: 'TABLE',
+    withoutId: Boolean(spec.withoutId),
     rowCount: rows.length,
     headers,
     rows,

@@ -1,4 +1,4 @@
-import { stringify } from '../app/node_modules/yaml/browser/index.js';
+import { parse as parseYaml, stringify } from '../app/node_modules/yaml/browser/index.js';
 
 export function noteReference(relativePath, block = '') {
   if (typeof relativePath !== 'string' || !relativePath || /[\[\]#|\r\n]/.test(relativePath)) throw new Error('文件名包含引用保留字符，请先重命名');
@@ -262,19 +262,135 @@ export function parseRisEntries(rawText = '') {
   return entries;
 }
 
+export function parseCslJsonEntries(input) {
+  let rawItems = input;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    if (!trimmed) return [];
+    try {
+      rawItems = JSON.parse(trimmed);
+    } catch {
+      throw new Error('CSL-JSON 语法无效，请提供合法的 JSON 数组或文献对象');
+    }
+  }
+  const list = Array.isArray(rawItems)
+    ? rawItems
+    : (rawItems && typeof rawItems === 'object' ? [rawItems] : []);
+
+  const entries = [];
+  for (const item of list) {
+    if (!item || typeof item !== 'object') continue;
+    const title = String(item.title || item['title-short'] || '').replace(/[\r\n]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 160);
+    if (!title) continue;
+
+    const cslType = String(item.type || '').trim().toLowerCase();
+    const rawCreators = Array.isArray(item.author) && item.author.length
+      ? item.author
+      : (Array.isArray(item.editor) ? item.editor : []);
+    const author = rawCreators
+      .map(person => {
+        if (!person || typeof person !== 'object') return '';
+        if (typeof person.literal === 'string' && person.literal.trim()) return person.literal.trim();
+        const family = String(person.family || '').trim();
+        const given = String(person.given || '').trim();
+        if (family && given) {
+          return /^[\u4e00-\u9fa5]+$/.test(family + given) ? `${family}${given}` : `${family}, ${given}`;
+        }
+        return family || given;
+      })
+      .filter(Boolean)
+      .join('; ')
+      .slice(0, 200);
+
+    let year = '';
+    const dateParts = item.issued?.['date-parts']?.[0];
+    if (Array.isArray(dateParts) && dateParts.length > 0 && /^\d{4}$/.test(String(dateParts[0]))) {
+      year = String(dateParts[0]);
+    } else {
+      const rawDateStr = String(item.issued?.raw || item.issued?.literal || item.year || '').trim();
+      const ym = /\b(\d{4})\b/.exec(rawDateStr);
+      if (ym) year = ym[1];
+    }
+
+    const doi = String(item.DOI || item.doi || '')
+      .replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '')
+      .trim()
+      .slice(0, 240);
+
+    let url = String(item.URL || item.url || '').trim();
+    if (url) {
+      try {
+        const parsedUrl = new URL(url);
+        if (!['http:', 'https:'].includes(parsedUrl.protocol) || parsedUrl.username || parsedUrl.password) {
+          url = '';
+        }
+      } catch {
+        url = '';
+      }
+    }
+
+    const journal = String(item['container-title'] || item.journal || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 240);
+    const publisher = String(item.publisher || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 240);
+    const volume = String(item.volume ?? '').trim().slice(0, 60);
+    const issue = String(item.issue ?? '').trim().slice(0, 60);
+    const pages = String(item.page || item.pages || '').replace(/--+/g, '-').trim().slice(0, 80);
+    const abstract = String(item.abstract || item.note || '').trim().slice(0, 5000);
+    const isbn = String(item.ISBN || item.ISSN || '').trim();
+
+    let kind = 'other';
+    if (['book', 'chapter', 'monograph', 'edited-book'].includes(cslType)) kind = 'book';
+    else if ([
+      'article-journal', 'article-magazine', 'article-newspaper', 'paper-conference',
+      'thesis', 'report', 'manuscript', 'article', 'dataset',
+    ].includes(cslType)) kind = 'paper';
+    else if (['webpage', 'post-weblog', 'post'].includes(cslType) && url) kind = 'web';
+    else if (doi || journal) kind = 'paper';
+    else if (url) kind = 'web';
+
+    const locator = kind === 'web'
+      ? url
+      : (doi ? `DOI:${doi}` : (url || (isbn ? `ISBN/ISSN:${isbn}` : '')));
+    const rawCiteKey = String(item['citation-key'] || item.id || '').trim().replace(/[^A-Za-z0-9_.\u4e00-\u9fa5:-]/g, '').slice(0, 120);
+
+    entries.push({
+      citeKey: rawCiteKey,
+      entryType: cslType || 'csl-json',
+      kind,
+      title,
+      author,
+      year,
+      locator: locator.slice(0, 2048),
+      doi,
+      url,
+      journal,
+      publisher,
+      volume,
+      issue,
+      pages,
+      text: abstract,
+    });
+  }
+  return entries;
+}
+
 export function parseAcademicReferences(rawText = '') {
   if (typeof rawText !== 'string' || !rawText.trim()) {
-    throw new Error('请粘贴或选择非空的 BibTeX (.bib) 或 RIS (.ris) 文献内容');
+    throw new Error('请粘贴或选择非空的 BibTeX (.bib)、RIS (.ris) 或 CSL-JSON (.json) 文献内容');
   }
+  const trimmed = rawText.trim();
   const results = [];
-  if (/@[A-Za-z]+\s*\{/.test(rawText)) {
-    results.push(...parseBibtexEntries(rawText));
-  }
-  if (/^\s*TY\s*-/m.test(rawText)) {
-    results.push(...parseRisEntries(rawText));
+  if (trimmed.startsWith('[') || trimmed.startsWith('{')) {
+    results.push(...parseCslJsonEntries(trimmed));
+  } else {
+    if (/@[A-Za-z]+\s*\{/.test(rawText)) {
+      results.push(...parseBibtexEntries(rawText));
+    }
+    if (/^\s*TY\s*-/m.test(rawText)) {
+      results.push(...parseRisEntries(rawText));
+    }
   }
   if (!results.length) {
-    throw new Error('未解析出包含标题的有效 BibTeX 或 RIS 文献条目');
+    throw new Error('未解析出包含标题的有效 BibTeX、RIS 或 CSL-JSON 文献条目');
   }
   return results;
 }
@@ -1015,9 +1131,11 @@ export function compilePublicationManuscript(manuscript = {}, chapters = [], {
     const relNoExt = String(item.relativePath || '').replace(/\.(md|markdown)$/i, '').trim();
     const shortName = relNoExt.split('/').pop()?.trim() || '';
     const cleanTitle = String(item.title || '').trim();
+    const itemCiteKey = String(item.citeKey || item.metadata?.cite_key || '').trim();
     if (relNoExt) lookupMap.set(relNoExt.toLowerCase(), item);
     if (shortName) lookupMap.set(shortName.toLowerCase(), item);
     if (cleanTitle) lookupMap.set(cleanTitle.toLowerCase(), item);
+    if (itemCiteKey) lookupMap.set(`@${itemCiteKey.toLowerCase()}`, item);
   }
 
   const referencedTargets = new Set();
@@ -1028,6 +1146,13 @@ export function compilePublicationManuscript(manuscript = {}, chapters = [], {
       const [targetAndHeading, alias] = inner.split('|');
       const [target] = targetAndHeading.split('#');
       if (target && target.trim()) referencedTargets.add(target.trim());
+    }
+    for (const citeHit of extractBracketedCitationKeysFromMarkdown(out).citations) {
+      const matchedItem = lookupMap.get(`@${citeHit.citeKey.toLowerCase()}`);
+      if (matchedItem) {
+        const refPath = String(matchedItem.relativePath || matchedItem.title || '').replace(/\.(md|markdown)$/i, '').trim();
+        if (refPath) referencedTargets.add(refPath);
+      }
     }
     if (!purifyLinks) return out;
     return out
@@ -1299,4 +1424,510 @@ export function compileFolderManuscriptBinder(notes = [], {
     groups: [...groupMap.values()],
     markdown,
   };
+}
+
+/**
+ * MAJOR-320 (3.2.0): Zotero / CSL-JSON Bidirectional Bibliography Sync & In-Text Citation Lint
+ * Strictly honors citation-policy: never fabricates missing author, year, publisher, DOI, or pages.
+ */
+function normalizeSourceMetadataFromNote(note = {}) {
+  let fm = {};
+  if (typeof note.source === 'string') {
+    const raw = note.source.replace(/^\uFEFF/, '');
+    const m = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(raw);
+    if (m) {
+      try {
+        const parsed = parseYaml(m[1]);
+        if (parsed && typeof parsed === 'object') fm = parsed;
+      } catch {}
+    }
+  }
+  const meta = { ...(note.metadata || {}), ...fm };
+  const category = String(note.category || meta.category || '').trim().toLowerCase();
+  const rel = String(note.relativePath || note.name || '').replaceAll('\\', '/');
+  const title = String(note.title || meta.title || rel.split('/').pop()?.replace(/\.(md|markdown)$/i, '') || '').trim();
+  const sourceType = String(note.sourceType || meta.source_type || '').trim().toLowerCase();
+  const locator = String(note.locator || meta.source_locator || '').trim();
+  const author = String(note.author ?? meta.author ?? '').trim();
+  const year = /^\d{4}$/.test(String(note.year ?? meta.year ?? '').trim()) ? String(note.year ?? meta.year).trim() : '';
+  const citeKey = String(note.citeKey ?? meta.cite_key ?? '').trim();
+  const journal = String(note.journal ?? meta.journal ?? '').trim();
+  const publisher = String(note.publisher ?? meta.publisher ?? '').trim();
+  const volume = String(note.volume ?? meta.volume ?? '').trim();
+  const issue = String(note.issue ?? meta.issue ?? '').trim();
+  const pages = String(note.pages ?? meta.pages ?? '').trim();
+  const rawDoi = String(note.doi ?? meta.doi ?? '').trim() || (/^DOI:\s*(.+)$/i.exec(locator)?.[1]?.trim() || '');
+  const doi = rawDoi.replace(/^https?:\/\/(?:dx\.)?doi\.org\//i, '').trim();
+  let url = '';
+  if (/^https?:\/\//i.test(locator)) {
+    try {
+      const u = new URL(locator);
+      if (['http:', 'https:'].includes(u.protocol) && !u.username && !u.password) url = u.href;
+    } catch {}
+  }
+
+  return {
+    id: note.id || rel || title,
+    category,
+    relativePath: rel,
+    title,
+    sourceType,
+    locator,
+    author,
+    year,
+    citeKey,
+    journal,
+    publisher,
+    volume,
+    issue,
+    pages,
+    doi,
+    url,
+  };
+}
+
+export function deriveDeterministicCiteKey(sourceItem = {}, occupiedKeys = new Set()) {
+  const existing = String(sourceItem.citeKey || sourceItem.cite_key || '').trim().replace(/[^A-Za-z0-9_.\u4e00-\u9fa5:-]/g, '');
+  const lowerOccupied = new Set([...occupiedKeys].map(k => String(k || '').toLowerCase()));
+  if (existing && !lowerOccupied.has(existing.toLowerCase())) {
+    return existing;
+  }
+
+  const authorRaw = String(sourceItem.author || '').split(/[;；]/)[0]?.trim() || '';
+  const familyPart = authorRaw.split(',')[0]?.trim() || '';
+  const authorSlug = familyPart
+    .toLowerCase()
+    .replace(/[^a-z0-9\u4e00-\u9fa5]+/g, '')
+    .slice(0, 16);
+
+  const yearSlug = /^\d{4}$/.test(String(sourceItem.year || '').trim()) ? String(sourceItem.year).trim() : '';
+
+  const stopWords = new Set(['the', 'and', 'for', 'with', 'from', 'into', 'how', 'on', 'in', 'of', 'to', 'a', 'an']);
+  const titleWords = String(sourceItem.title || '')
+    .toLowerCase()
+    .split(/[^a-z0-9\u4e00-\u9fa5]+/)
+    .filter(w => w && !stopWords.has(w));
+  const titleSlug = (titleWords[0] || 'source').slice(0, 14);
+
+  const base = [authorSlug || 'ref', yearSlug, titleSlug].filter(Boolean).join('') || 'ref_source';
+  let candidate = base;
+  let seq = 2;
+  while (lowerOccupied.has(candidate.toLowerCase())) {
+    candidate = `${base}_${seq}`;
+    seq++;
+  }
+  return candidate;
+}
+
+export function exportSourcesToCslJson(notes = [], { today = '' } = {}) {
+  const normalizedSources = (Array.isArray(notes) ? notes : [])
+    .filter(n => n && n.exists !== false && !n.ghost)
+    .map(normalizeSourceMetadataFromNote)
+    .filter(item => item.category === 'source' && item.title);
+
+  const usedIds = new Set();
+  const cslItems = normalizedSources.map(item => {
+    const id = deriveDeterministicCiteKey(item, usedIds);
+    usedIds.add(id.toLowerCase());
+
+    let cslType = 'document';
+    if (item.sourceType === 'book') cslType = 'book';
+    else if (item.sourceType === 'paper') cslType = 'article-journal';
+    else if (item.sourceType === 'web') cslType = 'webpage';
+    else if (item.sourceType === 'interview') cslType = 'interview';
+
+    const csl = {
+      id,
+      'citation-key': id,
+      type: cslType,
+      title: item.title,
+    };
+
+    if (item.author) {
+      csl.author = item.author
+        .split(/\s*[;；]\s*/)
+        .filter(Boolean)
+        .map(part => {
+          const commaIdx = part.indexOf(',');
+          if (commaIdx > 0) {
+            return {
+              family: part.slice(0, commaIdx).trim(),
+              given: part.slice(commaIdx + 1).trim(),
+            };
+          }
+          return { literal: part.trim() };
+        });
+    }
+    if (item.year) {
+      csl.issued = { 'date-parts': [[Number(item.year)]] };
+    }
+    if (item.journal) csl['container-title'] = item.journal;
+    if (item.publisher) csl.publisher = item.publisher;
+    if (item.volume) csl.volume = item.volume;
+    if (item.issue) csl.issue = item.issue;
+    if (item.pages) csl.page = item.pages;
+    if (item.doi) csl.DOI = item.doi;
+    if (item.url) csl.URL = item.url;
+
+    return csl;
+  });
+
+  const stamp = /^\d{4}-\d{2}-\d{2}$/.test(today) ? today : new Date().toISOString().slice(0, 10);
+  return {
+    itemCount: cslItems.length,
+    items: cslItems,
+    fileName: `inkloom-bibliography-${stamp}.csl.json`,
+    jsonText: JSON.stringify(cslItems, null, 2) + '\n',
+  };
+}
+
+export function exportSourcesToBibtex(notes = [], { today = '' } = {}) {
+  const normalizedSources = (Array.isArray(notes) ? notes : [])
+    .filter(n => n && n.exists !== false && !n.ghost)
+    .map(normalizeSourceMetadataFromNote)
+    .filter(item => item.category === 'source' && item.title);
+
+  const usedIds = new Set();
+  const blocks = normalizedSources.map(item => {
+    const key = deriveDeterministicCiteKey(item, usedIds);
+    usedIds.add(key.toLowerCase());
+    return formatResearchCitation({ ...item, citeKey: key }, 'bibtex');
+  });
+
+  const stamp = /^\d{4}-\d{2}-\d{2}$/.test(today) ? today : new Date().toISOString().slice(0, 10);
+  return {
+    itemCount: blocks.length,
+    fileName: `inkloom-bibliography-${stamp}.bib`,
+    bibtexText: blocks.length ? blocks.join('\n\n') + '\n' : '',
+  };
+}
+
+export function planCslJsonVaultSync(existingNotes = [], rawCslInput = '') {
+  const incoming = typeof rawCslInput === 'string' && !rawCslInput.trim().startsWith('[') && !rawCslInput.trim().startsWith('{')
+    ? parseAcademicReferences(rawCslInput)
+    : parseCslJsonEntries(rawCslInput);
+  if (!incoming.length) {
+    throw new Error('未解析出包含标题的有效 CSL-JSON 题录条目');
+  }
+
+  const existingSources = (Array.isArray(existingNotes) ? existingNotes : [])
+    .filter(n => n && n.exists !== false && !n.ghost)
+    .map(normalizeSourceMetadataFromNote)
+    .filter(item => item.category === 'source' && item.title);
+
+  const knownCiteKeys = new Set();
+  const knownDois = new Set();
+  const knownTitleYears = new Set();
+
+  for (const src of existingSources) {
+    if (src.citeKey) knownCiteKeys.add(src.citeKey.toLowerCase());
+    if (src.doi) knownDois.add(src.doi.toLowerCase());
+    knownTitleYears.add(`${src.title.toLowerCase()}|${src.year}`);
+  }
+
+  const toCreate = [];
+  const duplicatesSkipped = [];
+
+  for (const entry of incoming) {
+    const normTitleYear = `${entry.title.toLowerCase()}|${entry.year || ''}`;
+    const isDupByKey = Boolean(entry.citeKey && knownCiteKeys.has(entry.citeKey.toLowerCase()));
+    const isDupByDoi = Boolean(entry.doi && knownDois.has(entry.doi.toLowerCase()));
+    const isDupByTitle = knownTitleYears.has(normTitleYear);
+
+    if (isDupByKey || isDupByDoi || isDupByTitle) {
+      duplicatesSkipped.push({
+        ...entry,
+        reason: isDupByKey ? 'cite_key 已存在' : (isDupByDoi ? 'DOI 已存在' : '同名同年题录已存在'),
+      });
+      continue;
+    }
+
+    const assignedKey = deriveDeterministicCiteKey(entry, knownCiteKeys);
+    knownCiteKeys.add(assignedKey.toLowerCase());
+    if (entry.doi) knownDois.add(entry.doi.toLowerCase());
+    knownTitleYears.add(normTitleYear);
+
+    toCreate.push({
+      ...entry,
+      citeKey: assignedKey,
+    });
+  }
+
+  return {
+    totalIncoming: incoming.length,
+    toCreate,
+    duplicatesSkipped,
+  };
+}
+
+const RESERVED_TASK_AT_KEYS = new Set([
+  'due', 'time', 'priority', 'repeat', 'every', 'days', 'start', 'until', 'sr',
+]);
+
+export function extractBracketedCitationKeysFromMarkdown(markdownSource = '') {
+  if (typeof markdownSource !== 'string' || !markdownSource) {
+    return { citations: [], adjacentBracketHazards: [] };
+  }
+
+  const normalized = markdownSource.replace(/^\uFEFF/, '');
+  const lines = normalized.split(/\r?\n/);
+  let inFrontmatter = false;
+  let inFence = false;
+  let fenceMarker = '';
+
+  const citations = [];
+  const adjacentBracketHazards = [];
+
+  for (let i = 0; i < lines.length; i++) {
+    const lineNum = i + 1;
+    const rawLine = lines[i];
+
+    if (i === 0 && rawLine.trim() === '---') {
+      inFrontmatter = true;
+      continue;
+    }
+    if (inFrontmatter) {
+      if (rawLine.trim() === '---' || rawLine.trim() === '...') {
+        inFrontmatter = false;
+      }
+      continue;
+    }
+
+    const fenceMatch = /^\s*(`{3,}|~{3,})/.exec(rawLine);
+    if (fenceMatch) {
+      const markerChar = fenceMatch[1][0];
+      if (!inFence) {
+        inFence = true;
+        fenceMarker = markerChar;
+      } else if (markerChar === fenceMarker) {
+        inFence = false;
+        fenceMarker = '';
+      }
+      continue;
+    }
+    if (inFence) continue;
+
+    // Mask inline code spans (`...`) with spaces to preserve line character positions
+    const lineNoCode = rawLine.replace(/`+[^`]*`+/g, match => ' '.repeat(match.length));
+
+    // Check CommonMark adjacent numeric reference bracket hazard e.g. [1][2] without space
+    for (const haz of lineNoCode.matchAll(/(\[\d+\]\[\d+\])/g)) {
+      adjacentBracketHazards.push({
+        lineNum,
+        match: haz[1],
+      });
+    }
+
+    // Match single-bracket groups [...] that are NOT [[WikiLinks]] and NOT followed by (...) or [...]
+    const bracketRegex = /(?<!\[)\[([^\[\]\r\n]{2,240})\](?!\[|\()/g;
+    let m;
+    while ((m = bracketRegex.exec(lineNoCode)) !== null) {
+      const inner = m[1];
+      if (/^(?:x|X|\/|\s|!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION))$/.test(inner.trim())) continue;
+      if (!inner.includes('@')) continue;
+
+      // Extract Pandoc/Zotero @citekey tokens inside the bracket (not preceded by email word char)
+      for (const km of inner.matchAll(/(?:^|[\s;,(+-])@([A-Za-z0-9_\u4e00-\u9fa5][A-Za-z0-9_.:\u4e00-\u9fa5-]{1,79})/g)) {
+        const key = km[1].replace(/[.,;:]+$/, '');
+        if (!key || RESERVED_TASK_AT_KEYS.has(key.toLowerCase())) continue;
+        citations.push({
+          citeKey: key,
+          lineNum,
+          bracketText: `[${inner}]`,
+        });
+      }
+    }
+  }
+
+  return { citations, adjacentBracketHazards };
+}
+
+export function auditVaultCitations(notes = [], { scopeFolder = '' } = {}) {
+  const cleanScope = String(scopeFolder || '')
+    .replaceAll('\\', '/')
+    .replace(/^\/+|\/+$/g, '')
+    .trim();
+  const scopePrefix = cleanScope ? `${cleanScope.toLowerCase()}/` : '';
+
+  const validNotes = (Array.isArray(notes) ? notes : []).filter(n => n && n.exists !== false && !n.ghost);
+  const sourceRecords = [];
+  const proseNotes = [];
+
+  for (const note of validNotes) {
+    const parsedMeta = normalizeSourceMetadataFromNote(note);
+    if (parsedMeta.category === 'whiteboard') continue;
+    if (parsedMeta.category === 'source') {
+      sourceRecords.push({ ...parsedMeta, rawNote: note });
+      continue;
+    }
+    const rel = parsedMeta.relativePath;
+    if (scopePrefix && !rel.toLowerCase().startsWith(scopePrefix)) continue;
+    proseNotes.push({ ...parsedMeta, source: String(note.source || '') });
+  }
+
+  const byCiteKey = new Map();
+  const byWikiTarget = new Map();
+  const missingCiteKeySources = [];
+  const occupiedKeys = new Set(
+    sourceRecords.map(s => s.citeKey.toLowerCase()).filter(Boolean)
+  );
+
+  for (const src of sourceRecords) {
+    const relNoExt = src.relativePath.replace(/\.(md|markdown)$/i, '').trim();
+    const shortStem = relNoExt.split('/').pop()?.trim() || '';
+    if (relNoExt) byWikiTarget.set(relNoExt.toLowerCase(), src);
+    if (shortStem) byWikiTarget.set(shortStem.toLowerCase(), src);
+    if (src.title) byWikiTarget.set(src.title.toLowerCase(), src);
+
+    if (!src.citeKey) {
+      const suggested = deriveDeterministicCiteKey(src, occupiedKeys);
+      occupiedKeys.add(suggested.toLowerCase());
+      missingCiteKeySources.push({
+        noteId: src.id,
+        title: src.title,
+        relativePath: src.relativePath,
+        suggestedCiteKey: suggested,
+      });
+    } else {
+      const keyLower = src.citeKey.toLowerCase();
+      if (!byCiteKey.has(keyLower)) byCiteKey.set(keyLower, []);
+      byCiteKey.get(keyLower).push(src);
+    }
+  }
+
+  const duplicateCiteKeys = [];
+  for (const [, group] of byCiteKey) {
+    if (group.length > 1) {
+      duplicateCiteKeys.push({
+        citeKey: group[0].citeKey,
+        notes: group.map(item => ({
+          noteId: item.id,
+          title: item.title,
+          relativePath: item.relativePath,
+        })),
+      });
+    }
+  }
+
+  const citedSourceIds = new Set();
+  const resolvedMap = new Map();
+  const missingMap = new Map();
+  const adjacentBracketHazards = [];
+  let totalCitationMentions = 0;
+
+  for (const pNote of proseNotes) {
+    // 1. Scan bracketed [@citekey] citations
+    const { citations, adjacentBracketHazards: hazards } = extractBracketedCitationKeysFromMarkdown(pNote.source);
+    for (const haz of hazards) {
+      adjacentBracketHazards.push({
+        noteId: pNote.id,
+        noteTitle: pNote.title,
+        relativePath: pNote.relativePath,
+        lineNum: haz.lineNum,
+        match: haz.match,
+      });
+    }
+
+    for (const hit of citations) {
+      totalCitationMentions++;
+      const keyLower = hit.citeKey.toLowerCase();
+      const matchedList = byCiteKey.get(keyLower);
+      const occurrence = {
+        noteId: pNote.id,
+        noteTitle: pNote.title,
+        relativePath: pNote.relativePath,
+        lineNum: hit.lineNum,
+        bracketText: hit.bracketText,
+      };
+      if (matchedList && matchedList.length > 0) {
+        const primary = matchedList[0];
+        citedSourceIds.add(primary.id);
+        if (!resolvedMap.has(keyLower)) {
+          resolvedMap.set(keyLower, {
+            citeKey: primary.citeKey,
+            sourceNoteId: primary.id,
+            sourceTitle: primary.title,
+            occurrences: [],
+          });
+        }
+        resolvedMap.get(keyLower).occurrences.push(occurrence);
+      } else {
+        if (!missingMap.has(keyLower)) {
+          missingMap.set(keyLower, {
+            citeKey: hit.citeKey,
+            occurrences: [],
+          });
+        }
+        missingMap.get(keyLower).occurrences.push(occurrence);
+      }
+    }
+
+    // 2. Scan [[WikiLink]] references to source notes so WikiLink citations also count as cited
+    for (const wm of pNote.source.matchAll(/!?\[\[([^\][\r\n]+?)\]\]/g)) {
+      const targetPart = wm[1].split('|')[0].split('#')[0].trim().toLowerCase();
+      if (!targetPart) continue;
+      const matchedSrc = byWikiTarget.get(targetPart);
+      if (matchedSrc) citedSourceIds.add(matchedSrc.id);
+    }
+  }
+
+  const uncitedSources = sourceRecords
+    .filter(src => !citedSourceIds.has(src.id))
+    .map(src => ({
+      noteId: src.id,
+      title: src.title,
+      relativePath: src.relativePath,
+      citeKey: src.citeKey,
+      author: src.author,
+      year: src.year,
+    }));
+
+  return {
+    scopeFolder: cleanScope,
+    scannedProseCount: proseNotes.length,
+    totalSources: sourceRecords.length,
+    citedSourceCount: citedSourceIds.size,
+    totalCitationMentions,
+    resolvedCitations: [...resolvedMap.values()],
+    missingCitations: [...missingMap.values()],
+    duplicateCiteKeys,
+    missingCiteKeySources,
+    uncitedSources,
+    adjacentBracketHazards,
+  };
+}
+
+export function buildSampleCslJsonText() {
+  return JSON.stringify(
+    [
+      {
+        id: 'luhmann1992slipbox',
+        'citation-key': 'luhmann1992slipbox',
+        type: 'article-journal',
+        title: 'Communicating with Slip Boxes: An Empirical Account',
+        author: [{ family: 'Luhmann', given: 'Niklas' }],
+        issued: { 'date-parts': [[1992]] },
+        'container-title': 'Empirical Studies of Literature',
+        volume: '19',
+        issue: '2',
+        page: '53-61',
+      },
+      {
+        id: 'kleppmann2019localfirst',
+        'citation-key': 'kleppmann2019localfirst',
+        type: 'paper-conference',
+        title: 'Local-First Software: You Own Your Data, in spite of the Cloud',
+        author: [
+          { family: 'Kleppmann', given: 'Martin' },
+          { family: 'Wiggins', given: 'Adam' },
+        ],
+        issued: { 'date-parts': [[2019]] },
+        'container-title': 'ACM SIGPLAN Onward! 2019',
+        page: '154-178',
+        DOI: '10.1145/3359591.3359737',
+      },
+    ],
+    null,
+    2
+  );
 }

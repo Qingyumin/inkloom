@@ -11,13 +11,13 @@ export function mountUserGuide({ insertSnippet, openView }) {
       </div>
       <div class="about-content guide-content">
         <div class="guide-toolbar">
-          <div class="segmented-control ux-pill-bar" id="guide-chapter-tabs" role="tablist">
-            <button type="button" class="ux-pill-option" data-guide-chapter="all" data-pill-tone="teal" aria-selected="true">全景总览</button>
-            <button type="button" class="ux-pill-option" data-guide-chapter="topbar" data-pill-tone="blue">① 顶部工具栏</button>
-            <button type="button" class="ux-pill-option" data-guide-chapter="left" data-pill-tone="emerald">② 左侧活动与导航</button>
-            <button type="button" class="ux-pill-option" data-guide-chapter="center" data-pill-tone="purple">③ 中央双栏与语法</button>
-            <button type="button" class="ux-pill-option" data-guide-chapter="right" data-pill-tone="rose">④ 右侧脉络与双链</button>
-            <button type="button" class="ux-pill-option" data-guide-chapter="workbenches" data-pill-tone="amber">⑤ 五大工作台与架构</button>
+          <div class="segmented-control ux-pill-bar" id="guide-chapter-tabs" role="tablist" aria-label="操作手册章节切换">
+            <button type="button" role="tab" class="ux-pill-option" data-guide-chapter="all" data-pill-tone="teal" aria-selected="true" tabindex="0">全景总览</button>
+            <button type="button" role="tab" class="ux-pill-option" data-guide-chapter="topbar" data-pill-tone="blue" aria-selected="false" tabindex="-1">① 顶部工具栏</button>
+            <button type="button" role="tab" class="ux-pill-option" data-guide-chapter="left" data-pill-tone="emerald" aria-selected="false" tabindex="-1">② 左侧活动与导航</button>
+            <button type="button" role="tab" class="ux-pill-option" data-guide-chapter="center" data-pill-tone="purple" aria-selected="false" tabindex="-1">③ 中央双栏与语法</button>
+            <button type="button" role="tab" class="ux-pill-option" data-guide-chapter="right" data-pill-tone="rose" aria-selected="false" tabindex="-1">④ 右侧脉络与双链</button>
+            <button type="button" role="tab" class="ux-pill-option" data-guide-chapter="workbenches" data-pill-tone="amber" aria-selected="false" tabindex="-1">⑤ 五大工作台与架构</button>
           </div>
           <input type="search" id="guide-search-input" placeholder="搜索界面按钮、语法或算法关键词（如：智能双链、RRule、余弦、孤岛织网）..." aria-label="搜索操作手册">
         </div>
@@ -39,7 +39,7 @@ export function mountUserGuide({ insertSnippet, openView }) {
               <tr><td>活动栏 1~4</td><td>知识库 / 标签 / 星标 / 大纲</td><td>点击切换左侧导航；再次点击可收起。默认宽度 260px，可拖动内侧边界调节；支持顶部<strong>四维排序切换（名称 A→Z / Z→A / 最近日期 / ★星标优先）</strong>与<strong>鼠标直接拖拽笔记/目录移动（悬停 450ms 自动展开折叠目录）</strong>。在任意目录或笔记上<strong>点击右键</strong>可执行「在此目录新建笔记」「新建子目录」「重命名此目录」「移动此目录至」「移动至目录」「在本地文件夹中定位」「删除笔记/目录并自动清理全库双链引用」。</td></tr>
               <tr><td>活动栏 5~6</td><td>今日手记 / 搜索笔记 (Ctrl+K)</td><td>「今日手记」点击直达 <code>YYYY-MM-DD.md</code>，悬停或右键展开「周期手记」二级菜单（一键生成或打开本周周报 <code>YYYY-Www</code>、本月复盘 <code>YYYY-MM</code>、本季规划 <code>YYYY-Qn</code>）；「搜索笔记」支持按标题、别名、#标签、待建节点或全局命令快速跳转。</td></tr>
               <tr><td>活动栏 7~11</td><td>工作台 / 笔记视图 / 知识图谱 / 白板 / 研究 / 智识</td><td>切换主舞台视图，离开视图时自动销毁后台 DOM 与布局 Worker，不留内存残留。其中知识图谱寻路器支持展开「路径依据 (N 跳)」查看每跳源文件与行号；智识编译器「审校」支持上游笔记变更后的 Wiki 证据失效增量重算与概念实体关系原位采纳。</td></tr>
-              <tr><td>活动栏底部</td><td>导入与库管理 / 刷新知识库 / 设置</td><td>向下箭头菜单提供<strong>全库便携归档（.inkloom-vault.zip 含 SHA-256 验签还原）</strong>、OneNote 迁入与知识库管理。设置按七组折叠，点击分类展开；主题包、Obsidian 配色、图标与 CSS 位于「外观与主题 → 主题包与外观扩展」。切换暗色色系会同步正文底色和文字；已有字号偏好保留，新配置默认正文 15px、行距 1.75。</td></tr>
+              <tr><td>活动栏底部</td><td>导入与库管理 / 刷新知识库 / 设置</td><td>向下箭头菜单提供<strong>网页剪藏与富文本净化入库</strong>、<strong>本地图片与附件管家（孤立附件清理与内嵌 Base64 图外置瘦身）</strong>、<strong>全库便携归档（.inkloom-vault.zip 含 SHA-256 验签还原）</strong>、OneNote 迁入与知识库管理。设置按七组折叠，点击分类展开；主题包、Obsidian 配色、图标与 CSS 位于「外观与主题 → 主题包与外观扩展」。切换暗色色系会同步正文底色和文字；已有字号偏好保留，新配置默认正文 15px、行距 1.75。</td></tr>
             </tbody>
           </table>
         </section>
@@ -78,9 +78,14 @@ export function mountUserGuide({ insertSnippet, openView }) {
                 <td><button type="button" class="small-command" data-guide-insert="[[00-墨图导览与万象星图|墨图导览]]">插入双链</button></td>
               </tr>
               <tr>
-                <td>只读嵌入（段落/行内/白板矢量图）</td>
-                <td><code>![[笔记名#章节]]</code> 或 <code>![[笔记名#^block-id]]</code>；整篇共享 24 处/80,000 字展开预算，导出时自动展开为静态正文</td>
-                <td><button type="button" class="small-command" data-guide-insert="![[01-双链笔记与卡片盒方法#双链语法与自动补全]]">插入嵌入示例</button></td>
+                <td>PDF 页码与包围盒双向坐标双链（<code>6.2.0</code> 新增）</td>
+                <td><code>[[raw/文献.pdf#page=2&amp;bbox=0.12,0.18,0.76,0.22|显示别名]]</code>；点击双链即刻正向瞬跳至原件阅读器对应页并高亮目标 BBox，在阅读器侧栏或画布反向引用框点击 <strong>「↩ 笔记标题 · #L行号」</strong> 可精准跳回笔记引用行</td>
+                <td><button type="button" class="small-command" data-guide-insert="[[raw/智能制造与双链溯源规范.pdf#page=1&bbox=0.12,0.18,0.76,0.22|智能制造规范 P.1 核心框选]]">插入 PDF 坐标双链</button></td>
+              </tr>
+              <tr>
+                <td>原位双向同步块与矢量嵌入（<code>6.1.0</code> 升级）</td>
+                <td><code>![[笔记名#章节]]</code> 或 <code>![[笔记名#^block-id]]</code>；书卷视图点击卡片右上角 <strong>「✎ 原位同步」</strong> 可直接就地改写并乐观锁原子回写源笔记（无损保留 YAML、CRLF 与 <code>^block-id</code> 锚点，支持一键 <strong>「↩ 撤销同步」</strong>；<code>PRIV-001</code> 机密笔记自动锁定为只读）</td>
+                <td><button type="button" class="small-command" data-guide-insert="![[01-双链笔记与卡片盒方法#双链语法与自动补全]]">插入同步嵌入</button></td>
               </tr>
               <tr>
                 <td>Callout 提示框（或空行输入 <code>/</code>）</td>
@@ -106,13 +111,25 @@ export function mountUserGuide({ insertSnippet, openView }) {
                 <li><strong>识别引擎（<code>#smart-wikilink-engine</code>）</strong>：① <strong>离线余弦相似度+词法</strong>（128 维向量余弦 + 标题/别名扫描）；② <strong>本地小模型 SmolLM2/Ollama</strong>（调用本机 <code>127.0.0.1:11435</code> 确认语义）；③ <strong>在线大模型 Gemini 4</strong>。</li>
               </ul>
             </li>
-            <li><strong>底部可折叠微复习栏：🧠 今日到期微闪卡（<code>#context-micro-flashcards</code> · 1.7.9 新增）</strong>：在右侧关联栏底部常驻展示今日最急需巩固的 3 张到期闪卡（优先难点错题），无需切出当前写作流即可原位翻转看答案并点击「重来 / 掌握」回写 SM-2 进度。</li>
+            <li><strong>底部可折叠微复习栏：🧠 今日到期微闪卡（<code>#context-micro-flashcards</code> · 4.5.0 升级 FSRS-5）</strong>：在右侧关联栏底部常驻展示今日最急需巩固的 3 张到期闪卡（优先难点错题），实时显示「重来 / 掌握」精确间隔天数，无需切出当前写作流即可原位翻转看答案并回写 FSRS-5 / SM-2 进度。</li>
           </ul>
         </section>
 
         <section class="guide-section" data-chapter="workbenches">
           <h3>五、 五大专业工作台、2.0 多模态 OCR 与极简菜单体系</h3>
           <ul>
+            <li><strong>6.1 原位双向同步块（Live Synced Blocks）与空间白板 Canvas DAG 拓扑编译器（ITER-13 · LIVE-BLOCK &amp; CANVAS-DAG）</strong>：
+              <ul>
+                <li><strong>书卷视图原位双向同步块（<code>.note-embed-sync-edit-btn</code>）</strong>：对任意 <code>![[目标笔记#^block-id]]</code> 或 <code>![[目标笔记#章节标题]]</code> 嵌入卡片点击「✎ 原位同步」，直接展开行内编辑器（支持 <code>Ctrl+Enter</code> 快捷回写），通过 FNV-1a 内容指纹乐观锁与循环引用守卫原子更新源笔记并支持「↩ 撤销同步」。</li>
+                <li><strong>空间白板「DAG 编译成稿 ▾」菜单（<code>#whiteboard-dag-menu</code>）</strong>：在白板编辑器顶栏展开「DAG 编译成稿 ▾」，基于空间坐标优先 Kahn 拓扑排序与确定性 DFS 反馈破环算法，将画布上的笔记卡片与有向箭头一键编译为 <code>wiki/canvas/</code> 下的分章推演长稿（含 <code>#L&lt;行号&gt;</code> 引文溯源）或 Marp 拓扑幻灯片大纲，支持本地 GGUF GBNF 核心论点提炼与一键无损撤销。</li>
+              </ul>
+            </li>
+            <li><strong>5.9 声明式关系计算引擎、跨双链 Rollup 聚合与原位 <code>inkloom-query</code> 视图（ITER-11 · CORE-BASES）</strong>：
+              <ul>
+                <li><strong>多维视图「计算与汇总 ▾」菜单（<code>#database-bases-menu</code>）</strong>：在「笔记视图」右上角展开「计算与汇总 ▾」，可添加沿反向双链/正向出链/双向邻居聚合的 <strong>Rollup 汇总列</strong>（支持计数、求和、均值、完成率、待办进度等 8 种聚合）与零 <code>eval</code> <strong>沙箱公式计算列</strong>（如 <code>round(wordCount / 100 + degree * 2, 1)</code>），自动追加列底合计/均值行，并可在「视图管理 ▾」一键复制为内联查询代码块。</li>
+                <li><strong>正文原位 <code>\`\`\`inkloom-query</code> 动态表格/卡片与 YAML 单元格直改</strong>：在笔记正文输入 <code>/bases-query</code> 或粘贴 <code>\`\`\`inkloom-query</code> 块，书卷视图实时渲染带汇总底栏的交互表格或卡片网格；直接在表格输入框修改 YAML 属性回车失焦即刻无损回写目标 <code>.md</code> 文件并自动重算关联 Rollup 与公式列（全程遵循 <code>PRIV-001</code> 自动隔离机密与加密笔记）。</li>
+              </ul>
+            </li>
             <li><strong>2.7 EPUB 3.0 电子书离线打包出版与多维视图 CSV 双向批处理（MAJOR-270）</strong>：
               <ul>
                 <li><strong>标准 EPUB 3.0 电子书离线打包（<code>#export-format</code> / <code>#manuscript-export-epub-btn</code>）</strong>：在顶栏「导出文档」弹窗或「研究 → 长稿 → 出版定稿」中一键导出包含 <code>content.opf</code>、<code>nav.xhtml</code>、<code>toc.ncx</code> 与分章 XHTML 的 <code>.epub</code> 电子书，并可直入原件精读器翻阅。</li>
@@ -183,7 +200,7 @@ export function mountUserGuide({ insertSnippet, openView }) {
               <ul>
                 <li><strong>研究 → 阅读器与引文联动（1.7.1 ~ 1.7.5）</strong>：支持 <code>raw/</code> PDF 按页、EPUB/DOCX/MD 按章节阅读，选段划词五色摘录并生成 <code>[[raw/xxx.pdf#page=N]]</code> 精确锚点；右侧分屏对照栏支持「引用此段」一键插入光标处；原件更新后顶部自动弹出 <code>SHA-256</code> 哈希漂移提醒条；「研究 → 资料」支持导入 <code>.bib</code> / <code>.ris</code> 文献并一键切换 <code>WikiLink</code> / <code>GB/T 7714</code> / <code>APA 7th</code> / <code>BibTeX</code> 四种引用格式。</li>
                 <li><strong>笔记视图自定义页签与多选批处理（1.7.6 ~ 1.7.7）</strong>：多维数据库顶部支持将「筛选 + 分组 + 排序 + 展示模式」保存为持久化的自定义视图页签（如「🔥 进行中重点」）；左侧文档树与数据库表格支持 <code>Shift</code> 连续多选、<code>Ctrl</code> 跳选与顶部浮动批处理栏（批量加减标签、改状态、移动目录）；<code>Ctrl+K</code> 空输入时自动展示最近访问的 8 项笔记、章节与 PDF 页码（MRU 栈）。</li>
-                <li><strong>Zen 禅定聚光灯、表格列对齐与 SM-2 闪卡牌组（1.7.8 ~ 1.7.9）</strong>：按 <code>Ctrl+Shift+F</code>（或点击顶栏 <code>禅定</code> 按钮）开启打字机段落聚光灯模式；Markdown 表格工具栏支持列左/中/右对齐与一键复制整列数据，代码块与 Mermaid 图表支持右上角一键复制源码或 SVG；「智识 → 记忆闪卡」支持按<strong>来源目录 / <code>#标签</code> / 🔥 难点错题本</strong>精准筛选牌组。</li>
+                <li><strong>Zen 禅定聚光灯、版本证书验签与保留 GGUF 模型仓的离线差分升级器、MCP 五端配置无损合并回滚与 OneNote 本机环境探针、中文 IME 组合态防冲突与屏幕阅读器 ARIA 无障碍矩阵、Anki .apkg 内嵌图片与音频媒体字节双向无损同步、万篇星图 WebGL 硬件加速与无损 2D 降级、随库便携 SQLite 向量仓与多步受控 ReAct 检索、Skill 方法卡与问答反哺自进化闭环、写作原位实时事实与双链冲突护栏、侧边栏 6 项精密阻尼微交互、本地 GGUF 流式增量推理、2-Hop 双链激活扩散检索与 KIWI 跨篇冲突受控裁决回写 / 因果推理桥 / FSRS-5 个性化拟合闭环（1.7.8 ~ 5.8.0）</strong>：按 <code>Ctrl+Shift+F</code>（或点击顶栏 <code>禅定</code> 按钮）开启打字机段落聚光灯模式；「智识 → 守护与体检中心 → 🛠️ 全库维护与归档 ▾」与左侧活动栏底部「导入与库管理」全面实装 <strong>版本证书验签引导与保留 GGUF 模型仓的离线差分升级器（<code>RELEASE-001</code>：内置确定性 SHA-256/RSA/Ed25519 签名清单核验、Windows Authenticode 诚实分级与 SmartScreen 指引，支持在独立 <code>staged-release</code> 目录应用离线 <code>.inkloom-delta.zip</code> / <code>.zip</code> 增量升级与一键原子回滚，100% 物理保护本地 <code>models/*.gguf</code> 权重与全部知识库零触碰）</strong>；「智识 → 工具协议」与「从 OneNote 迁入」全面实装 <strong>MCP 五端无损配置合并诊断与 OneNote 本机环境探针（<code>AI-007 / ONENOTE</code>：支持 VS Code Copilot / Claude Desktop / Cursor / Windsurf / DeepSeek Harness 五端配置生成、<code>.inkloom-bak</code> 备份无损合并与一键回滚、真实 Node 子进程回环及 <code>PRIV-001</code> 六维自检，以及只读探测 Windows 注册表 ProgID/CLSID 与进程的诚实环境探针）</strong>；全工作区实装 <strong>真实中文输入法（IME 组合态）防冲突与屏幕阅读器 WAI-ARIA 1.2 无障碍矩阵（<code>UX-003 / QA-002</code>：在 <code>[[双链]]</code> 补全、<code>/</code> 斜杠命令、<code>Ctrl+K</code> 快跳与智识问答中精准识别拼音组合态及 <code>48ms</code> 选词上屏保护窗，杜绝中文回车/空格选词误触菜单提交或双链胶囊提前折叠；全站页签栏支持左右/上下方向键与 <code>Home/End</code> 纯键盘游走，<code>Escape</code> 关闭弹窗后自动将焦点归还触发控件，并配备 <code>#sr-live-announcer</code> 礼貌无障碍播报）</strong>；「智识 → 闪卡温习」全面打通 <strong>Anki <code>.apkg</code> 内嵌本地图片与音频媒体字节双向无损同步（<code>ANKI-MEDIA</code>：闪卡正反面直接渲染高清内嵌配图与原生音频播放条；导出 <code>.apkg</code> 自动打包引用的图片与音频并执行 SHA-256 去重及 PRIV-001 私密隔离；导入 <code>.apkg</code> 自动解包媒体至 <code>assets/anki-media/</code> 并重写相对路径零断链，且在「牌组与制卡 ▾」提供 <code>↩ 撤销上次导入（含媒体）</code> 一键原子回滚）</strong>；全维「知识图谱」与右侧「局部图谱」全面接入<strong>万篇知识星图 WebGL 硬件加速批量渲染引擎与无损降级（<code>GRAPH-001</code>：采用 GPU SDF 节点/抗锯齿边点批次渲染、视锥裁剪与 O(1) 均匀空间网格拾取，在「🧭 图谱寻路 ▾」菜单内可一键切换 WebGL 硬件加速与 Canvas 2D 兼容模式，遭遇 GPU 上下文丢失时毫秒级零黑屏无损自愈回退）</strong>；「智识 → 模型连接 → 🧬 向量索引管理 ▾」与「笔记问答」全面打通 <strong>随库便携 SQLite 向量仓与受控多步 ReAct 检索（<code>KIWI-530 / ALGO-014</code>：向量索引直接编码为随库标准 SQLite 3 文件 <code>.inkloom/vector-index.sqlite</code>，复制笔记库至新电脑基于 <code>relative_path + content_sha256</code> 零重算即刻复用并支持导出/导入；笔记问答默认开启上限 3 步只读 ReAct 闭环「初检 → 双链跨跳精读 → 事实口径核查」，在回答上方可折叠展开 <code>🧭 受控多步 ReAct 推理轨迹</code> 核对每步跨跳路径）</strong>；「智识 → 方法卡」与「笔记问答」全面打通 <strong>Skill 方法卡与问答反哺自进化闭环（<code>KIWI-520</code>：在受控修订与原位副驾驶应用修订时自动脱敏提取个人术语与结构偏好，点击「🧬 从修订轨迹蒸馏风格卡」即可生成 7/7 合规方法卡，支持一键切换「⚡ 启用挂载 / ⏸ 停用挂载」实时约束问答与写作副驾驶；高价值循证回答自动亮起价值徽标并支持一键反哺存入 <code>wiki/qa/</code> 专页、同步内化方法卡及一键无损撤销；上游源笔记修改后由 KIWI 自检无损重算过期方法卡并保留手写 <code>##</code> 章节）</strong>；双栏编辑器内置<strong>写作原位实时事实与双链冲突护栏（<code>KIWI-510</code>：停顿期实时比对全库公开数值/极性断言、<code>wiki/arbitrations/</code> 已裁决口径与近似悬空 <code>[[双链]]</code>，渲染非打断式波浪下划线与按需显现的 <code>#inline-guardrail-pill</code>，点击实底浮窗即可核对原文、跳源、一键原位对齐或无损撤销）</strong>；全站侧边栏内置 <strong>6 项精密阻尼微交互（<code>UX-500</code>：高对比莹白/珠光白 GPU <code>translate3d</code> 滑动激活胶囊、<code>180ms</code> 阻尼开合与星图重绘门禁、<code>0fr → 1fr</code> 平滑手风琴展开、收起态边缘悬停快览抽屉与「笔记视图」多维表/看板悬停快跳浮层、<code>1.5px</code> 锐利调宽导轨线与双击恢复默认 <code>260px / 272px</code> 宽度、活动栏图标与星标/书签原位指针拖拽排序及 FLIP 平滑让位）</strong>；「笔记问答」（内置 <strong>2-Hop 双向双链阻尼激活扩散与滑窗紧密度重排</strong>，对多跳召回证据自动标注 <code>1-Hop / 2-Hop 经由《中介笔记》</code>）、原位 AI 写作浮窗与「模型连接 → 实测诊断台」全面支持 <strong>SSE 实时流式逐字输出、首字耗时（TTFT）遥测与中途随时停止</strong>；「智识 → 知识编译器 → 自检」与「一致性核查」支持<strong>跨笔记隐性数值/极性/过期断言冲突自检、裁决备忘生成与三策略逐行受控 Diff 回写闭环（<code>wiki/arbitrations/</code> → 展开「⚡ 裁决回写 ▾」选择口径统一或历史归档策略，确认后同步回写源笔记并将裁决单晋升为 <code>verification: resolved</code>）</strong>及<strong>跨孤岛 2-Hop 隐含因果推理桥自动自写（<code>wiki/bridges/</code>）</strong>，统一支持多文件原子一键字节级无损回滚；「智识 → 闪卡温习」默认采用开源 <strong>FSRS-5 幂律遗忘曲线排程</strong>，可在「牌组与制卡 ▾」点击<strong>「拟合个性化 FSRS 权重」</strong>基于本地匿名复习账本（<code>wiki/fsrs-review-log.md</code>）零外网自适应优化 19 维记忆参数（诚实展示对数损失 <code>LogLoss</code> 与 <code>RMSE</code>，支持一键「恢复默认 FSRS 权重」），亦支持切换经典 SM-2、调节 0.80~0.95 目标留存率、点击「🧬 KIWI 全库概念闪卡内化」及按<strong>来源目录 / <code>#标签</code> / 🔥 难点错题本</strong>精准筛选。</li>
               </ul>
             </li>
             <li><strong>工作台</strong>：默认“总览”展示笔记日期活动、最近记录、待办与星标；“面板”保留六个完整模块及拖拽布局、任务、日历和模板导出。热图不是编辑次数，缺日期不会补造。</li>
@@ -199,12 +216,16 @@ export function mountUserGuide({ insertSnippet, openView }) {
             <li><strong>Karpathy 知识编译器与认知演进史（「智识 → Karpathy 知识编译器 / 认知演进史」）</strong>：
               <ul>
                 <li><strong>Karpathy <code>raw/ → wiki/</code> 三大算子（Ingest / Query / Lint）</strong>：① <strong>Ingest</strong>：支持将 PDF、Word (<code>.docx</code>)、PPT (<code>.pptx</code>)、Excel (<code>.xlsx</code>)、CSV、网页 (<code>.html</code>)、TXT 直接拖入窗口或点击「+ 导入资料」放入 <code>raw/</code>（100% 只读保护），自动生成或增量更新 <code>wiki/sources/</code> 文献笔记、<code>wiki/entities/</code> 概念百科与 <code>wiki/topics/</code> 跨源专题综合页（含多源结论对照矩阵，重编译自动保留 <code>## ✍️ 人工研读批注</code>），并支持在右侧分屏对照栏直接阅读 <code>raw/</code> 原件；② <strong>Query</strong>：智识问答支持「Wiki 百科优先 + 原文穿透」检索并一键将高价值回答反哺存入 <code>wiki/</code>；③ <strong>Lint</strong>：审校台支持一键同步待摄取 <code>raw/</code> 文件、一键修复缺失概念页与索引、一键将胡克张力冲突写入 <code>wiki/</code> 正反边界辨析节。</li>
-                <li><strong>认知演进史</strong>：按笔记记录中的真实有效日期展示轨迹与本地规则指标，点击右上角可保存为 <code>chronicles/认知演进史.md</code>。</li>
+                <li><strong>认知演进史与认知晨报（KIWI-GBNF）</strong>：按笔记真实有效日期展示轨迹与本地指标，支持在编译台「⚙️ 守护设置 ▾」或工作台「📅 周期手记 ▾」一键生成带 <code>#L行号</code> 出处的每日认知晨报（<code>wiki/briefs/YYYY-MM-DD-morning-brief.md</code>）并支持无损撤销；在「模型连接 → 🧩 GBNF 语法约束 ▾」可对本机免费小模型执行 GBNF 零幻觉 JSON/YAML 解码实测。</li>
               </ul>
             </li>
-            <li><strong>OneNote 迁入与外部 MCP 评估</strong>：
+            <li><strong>OneNote 迁入、外部 MCP、零知识分块同步、移动端离线随行伴侣、增量静态数字花园与团队签名只读母库（<code>SYNC-E2EE / COMPANION-PWA / PUBLISH-GARDEN / TEAM-CANON</code> · <code>6.6.0</code> 升级）</strong>：
               <ul>
-                <li><strong>OneNote</strong>：活动栏底部“工具与迁移” → OneNote 迁入 → 明确选择来源 → 勾选页面并填写目录 → 核对迁入 → 展开预览 → 确认迁入。初始未连接；浏览器只预览，Windows 才写入。缺少附件原字节时阻止迁入；真实 COM 和复杂图文无损迁移尚未认证，请先用副本。</li>
+                <li><strong>SYNC-E2EE 零知识内容定义分块同步与 <code>diff3</code> 三方行级合并</strong>：进入「智识 → 文件夹增量同步」→ 点击右上角 <strong>「🔐 零知识E2EE与跨平台 ▾」</strong> 菜单，可切换 <code>local-cas</code>、<code>webdav</code> (RFC 4918)、<code>s3-sigv4</code> (S3/MinIO AWS Signature V4) 与 <code>inkloom-relay</code> 四种传输协议；采用 <code>PBKDF2-HMAC-SHA256</code> 双子密钥派生与 <code>FastCDC</code> 滚动哈希分块去重（修改长文局部段落仅重加密受影响的 1~2 个分块，块级 AAD 防调包），并支持 <strong>「🔀 三方行级增量拉取与无冲突合并 (diff3)」</strong> 及 <strong>「↩ 撤销最近一次 E2EE 合并写回」</strong> 一键无损回退。</li>
+                <li><strong>移动端离线优先随行伴侣（<code>COMPANION-PWA</code>）</strong>：在同一 <strong>「🔐 零知识E2EE与跨平台 ▾」</strong> 菜单内，点击 <strong>「📱 生成/导出移动端离线伴侣 PWA (COMPANION-PWA)」</strong> 可导出自包含离线 PWA 套件（<code>index.html</code> + <code>manifest.webmanifest</code> + <code>sw.js</code>），严格执行 <code>PRIV-001</code> 物理剥离私密/机密笔记；支持手机端 3 秒离线灵感与语音备忘速记（归入 <code>inbox/YYYY-MM-DD-HHmmss-&lt;slug&gt;.md</code>）以及通勤离线 FSRS-5 闪卡四档评分温习，并通过 <strong>「⚡ 汇入伴侣端 3 秒速记 (inbox/) 与通勤 FSRS-5 复习」</strong> 与 <strong>「↩ 撤销最近一次伴侣端同步汇入」</strong> 实现跨端零知识闭环与一键无损回退。</li>
+                <li><strong>增量多页静态数字花园编译器（<code>PUBLISH-GARDEN</code>）</strong>：在同一菜单内点击 <strong>「🌱 增量编译导出多页静态数字花园 (PUBLISH-GARDEN)」</strong>，即可将公开目录或带发布标记的笔记编译为多页面静态 HTML 知识网站（含 <code>index.html</code>、<code>notes/*.html</code>、<code>hover-cards.json</code> 双链悬停卡片、每页局部双链微星图 SVG、<code>search-index.json</code> 客户端零外网倒排秒搜、可选 <code>PBKDF2 + AES-256-GCM</code> 访问口令门禁以及 <code>garden-manifest.json</code> 增量 SHA-256 缓存），100% 物理剥离 <code>private/confidential</code> 私密笔记并支持 <strong>「🧹 清理已导出的数字花园静态目录」</strong> 一键清理。</li>
+                <li><strong>团队签名只读知识母库与联邦挂载（<code>TEAM-CANON</code> · <code>6.6.0</code> 新增）</strong>：在同一菜单内点击 <strong>「🏛️ 签发并挂载团队只读知识母库 (@canon · TEAM-CANON)」</strong>，即可将公开标准与规范编译为带 Ed25519 数字签名与 64 位 SHA-256 摘要的只读母库包（<code>inkloom.team-canon/v1</code>），100% 物理剥离个人私密笔记；挂载后支持在个人笔记中通过 <code>[[@canon/词条#章节|别名]]</code> 只读引用团队标准，并可点击 <strong>「🔍 联邦跨库检索 (@canon) 与 KIWI-510 规范偏离巡检」</strong> 或 <strong>「⏏ 卸载已挂载的团队只读知识母库」</strong>。</li>
+                <li><strong>OneNote</strong>：活动栏底部“导入与库管理” → OneNote 迁入 → 明确选择来源（桌面连接或 <code>.zip/.xml/.mht/.html</code> 多分区导出包） → 按分区组/分区/子页勾选并填写目录 → 核对迁入（右上角「迁入选项与门禁 ▾」收纳 SHA-256 去重、OMML 公式转 LaTeX 与合并表格展平；核对页提供字节级核验单） → 展开预览 → 确认迁入。初始未连接；浏览器只预览，Windows 写入并经 SHA-256 回读核验。对缺失附件字节、损坏 XML 节点或超 16 MiB 媒体显式阻断迁入；真实商业 COM 环境尚未统一认证，请先用副本。</li>
                 <li><strong>外部 MCP</strong>：“智识 → 受控 Agent 工具箱 → 外部 AI 接入”保留实验配置。本轮未认证 Copilot、Claude、Cursor 的完整互操作及权限边界，只应在隔离测试库中评估。</li>
               </ul>
             </li>
@@ -244,7 +265,9 @@ export function mountUserGuide({ insertSnippet, openView }) {
     if (!btn) return;
     activeChapter = btn.dataset.guideChapter;
     for (const child of chapterTabs.children) {
-      child.setAttribute('aria-selected', String(child === btn));
+      const selected = child === btn;
+      child.setAttribute('aria-selected', String(selected));
+      child.tabIndex = selected ? 0 : -1;
     }
     applyFilter();
   });
@@ -267,15 +290,18 @@ export function mountUserGuide({ insertSnippet, openView }) {
   });
 
   return {
-    open: () => {
+    open: (opener = document.activeElement) => {
       activeChapter = 'all';
       if (searchInput) searchInput.value = '';
       if (chapterTabs) {
         for (const child of chapterTabs.children) {
-          child.setAttribute('aria-selected', String(child.dataset.guideChapter === 'all'));
+          const selected = child.dataset.guideChapter === 'all';
+          child.setAttribute('aria-selected', String(selected));
+          child.tabIndex = selected ? 0 : -1;
         }
       }
       applyFilter();
+      dialog.__opener = opener;
       dialog.showModal();
     },
     close: () => dialog.close(),

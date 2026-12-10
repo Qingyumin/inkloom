@@ -1,8 +1,100 @@
 import { parseFrontMatter, extractWikiLinks, stripNumericPrefix, localDate } from './vault-graph.mjs';
 import { searchVaultContext, filterNotesByScope } from './ai-retrieval.mjs';
 import { compressOrthogonalContext } from './karpathy-wiki-chronicle.mjs';
+import {
+  scanKiwiCrossNoteContradictions,
+  synthesizeKiwiContradictionArbitrationMarkdown,
+  buildKiwiArbitrationResolutionBundle,
+} from './kiwi-evolution-engine.mjs';
 
 const allowedProviders = new Set(['local-grounded', 'local-gguf', 'openai-compatible', 'ollama']);
+
+export const LOCAL_GGUF_MODEL_CATALOG = [
+  {
+    id: 'smollm2-135m',
+    profileId: 'local-ollama-smollm2',
+    label: 'SmolLM2-135M · 超轻量极速兜底（87.5 MB · 零外网）',
+    shortLabel: 'SmolLM2-135M (87.5 MB)',
+    model: 'smollm2:135m-instruct-q4_0',
+    fileName: 'smollm2-135m-instruct-q4_0.gguf',
+    contextSize: 2048,
+    approxBytes: 91726912,
+    expectedMinBytes: 50000000,
+    license: 'Apache-2.0',
+    languageStrength: '英文极速 / 轻量标签提取',
+    mirrors: [
+      'https://hf-mirror.com/HuggingFaceTB/SmolLM2-135M-Instruct-GGUF/resolve/main/smollm2-135m-instruct-q4_0.gguf',
+      'https://huggingface.co/HuggingFaceTB/SmolLM2-135M-Instruct-GGUF/resolve/main/smollm2-135m-instruct-q4_0.gguf',
+    ],
+  },
+  {
+    id: 'qwen2.5-0.5b',
+    profileId: 'local-gguf-qwen25-05b',
+    label: 'Qwen2.5-0.5B-Instruct · 免费中文双链与原位改写主力（~469 MB）',
+    shortLabel: 'Qwen2.5-0.5B 中文主力 (~469 MB)',
+    model: 'qwen2.5:0.5b-instruct-q4_k_m',
+    fileName: 'qwen2.5-0.5b-instruct-q4_k_m.gguf',
+    contextSize: 4096,
+    approxBytes: 491400032,
+    expectedMinBytes: 300000000,
+    license: 'Apache-2.0',
+    languageStrength: '中英双语流畅 / 双链推荐 / 原位润色',
+    mirrors: [
+      'https://hf-mirror.com/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf',
+      'https://modelscope.cn/models/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/master/qwen2.5-0.5b-instruct-q4_k_m.gguf',
+      'https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf',
+    ],
+  },
+  {
+    id: 'qwen2.5-1.5b',
+    profileId: 'local-gguf-qwen25-15b',
+    label: 'Qwen2.5-1.5B-Instruct · 深度中文百科自写与冲突辨析（~1.04 GB）',
+    shortLabel: 'Qwen2.5-1.5B 深度自写 (~1.04 GB)',
+    model: 'qwen2.5:1.5b-instruct-q4_k_m',
+    fileName: 'qwen2.5-1.5b-instruct-q4_k_m.gguf',
+    contextSize: 4096,
+    approxBytes: 1117320704,
+    expectedMinBytes: 800000000,
+    license: 'Apache-2.0',
+    languageStrength: '长文深度合成 / KIWI 概念自写 / 张力辨析',
+    mirrors: [
+      'https://hf-mirror.com/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf',
+      'https://modelscope.cn/models/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/master/qwen2.5-1.5b-instruct-q4_k_m.gguf',
+      'https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf',
+    ],
+  },
+];
+
+export function resolveLocalGgufSpec(query = '') {
+  const key = String(query || '').trim().toLocaleLowerCase();
+  if (!key) return LOCAL_GGUF_MODEL_CATALOG[0];
+  const hit = LOCAL_GGUF_MODEL_CATALOG.find(item =>
+    item.id.toLocaleLowerCase() === key
+    || item.profileId.toLocaleLowerCase() === key
+    || item.model.toLocaleLowerCase() === key
+    || item.fileName.toLocaleLowerCase() === key,
+  );
+  if (hit) return hit;
+  if (key.endsWith('.gguf')) {
+    const safeName = key.replace(/[^a-z0-9._-]/gi, '');
+    return {
+      id: safeName.replace(/\.gguf$/i, ''),
+      profileId: 'local-gguf-custom',
+      label: `自定义本地 GGUF 模型（${safeName}）`,
+      shortLabel: safeName,
+      model: safeName.replace(/\.gguf$/i, ''),
+      fileName: safeName,
+      contextSize: 4096,
+      approxBytes: 0,
+      expectedMinBytes: 1048576,
+      license: 'Custom',
+      custom: true,
+      languageStrength: '用户本地导入 GGUF 模型',
+      mirrors: [],
+    };
+  }
+  return LOCAL_GGUF_MODEL_CATALOG[0];
+}
 
 export function defaultModelProfiles() {
   return [
@@ -13,6 +105,22 @@ export function defaultModelProfiles() {
       model: 'smollm2:135m-instruct-q4_0',
       endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
       maxContextChars: 8000,
+    },
+    {
+      id: 'local-gguf-qwen25-05b',
+      name: '本地免费中文主力 Qwen2.5-0.5B（内置 GGUF · ~469 MB · 零外网）',
+      provider: 'local-gguf',
+      model: 'qwen2.5:0.5b-instruct-q4_k_m',
+      endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+      maxContextChars: 16000,
+    },
+    {
+      id: 'local-gguf-qwen25-15b',
+      name: '本地深度自写模型 Qwen2.5-1.5B（内置 GGUF · ~1.04 GB · 零外网）',
+      provider: 'local-gguf',
+      model: 'qwen2.5:1.5b-instruct-q4_k_m',
+      endpoint: 'http://127.0.0.1:11435/v1/chat/completions',
+      maxContextChars: 24000,
     },
     {
       id: 'copilot-gemini-4',
@@ -222,6 +330,10 @@ export function answerWithGroundedContext({ question, retrieval, providerConfig 
       lineTo: group.lineTo,
       citation: group.citation,
       score: group.score,
+      graphHop: group.graphHop || 0,
+      graphVia: group.graphVia || '',
+      graphScore: group.graphScore || 0,
+      rerankScore: group.rerankScore || 0,
       bodyText,
     };
   });
@@ -271,8 +383,13 @@ export function answerWithGroundedContext({ question, retrieval, providerConfig 
       lineTo: chunk.lineTo,
       citation: chunk.citation,
       score: chunk.score,
+      graphHop: chunk.graphHop || 0,
+      graphVia: chunk.graphVia || '',
+      graphScore: chunk.graphScore || 0,
+      rerankScore: chunk.rerankScore || 0,
       snippet: chunk.mergedTexts.join(' ').slice(0, 180),
     })),
+    retrievalStats: retrieval?.retrievalStats || { seedNoteCount: 0, graphExpandedNoteCount: 0, graphExpandedChunkCount: 0, rerankedCount: 0 },
     model: providerConfig.model || 'inkloom-grounded-v1',
     provider: providerConfig.provider || 'local-grounded',
     usage: { promptChars: q.length, contextChars, citedChunks: topGroups.length },
@@ -288,11 +405,12 @@ export function crystallizeAnswerToNote({
   today = localDate(),
 } = {}) {
   const q = String(question || response?.question || '专题洞察').trim();
-  const isWikiTarget = String(targetFolder || '').toLowerCase().startsWith('wiki');
+  const normTarget = String(targetFolder || 'notes').replaceAll('\\', '/').replace(/^\/+|\/+$/g, '').trim();
+  const isWikiTarget = normTarget.toLowerCase().startsWith('wiki');
   const defaultPrefix = isWikiTarget ? 'Wiki · ' : '智识洞察 · ';
   const rawTitle = String(customTitle || '').trim() || `${defaultPrefix}${q.replace(/[？?！!。，,\/\\|:：\[\]#]/g, '').trim().slice(0, 24)}`;
   const cleanNoteTitle = rawTitle.replace(/[\[\]#|\/\\]/g, '-').trim() || `${defaultPrefix}${today}`;
-  const resolvedFolder = isWikiTarget ? 'wiki' : (targetFolder || 'notes');
+  const resolvedFolder = isWikiTarget ? (normTarget.toLowerCase() === 'wiki/qa' ? 'wiki/qa' : 'wiki') : (normTarget || 'notes');
 
   const seenIds = new Set();
   const linkedNotes = [];
@@ -377,7 +495,16 @@ export function crystallizeAnswerToNote({
   };
 }
 
-export function buildRevisionProposal({ noteId, title = '', source = '', version = '', revision = 0, mode = 'summary-callout', instruction = '' }) {
+export function buildRevisionProposal({
+  noteId,
+  title = '',
+  source = '',
+  version = '',
+  revision = 0,
+  mode = 'summary-callout',
+  instruction = '',
+  skillDirective = null,
+}) {
   if (typeof noteId !== 'string' || !noteId || typeof source !== 'string') throw new Error('修订目标笔记无效');
   const newline = source.includes('\r\n') ? '\r\n' : '\n';
   const bom = source.startsWith('\uFEFF') ? '\uFEFF' : '';
@@ -387,22 +514,24 @@ export function buildRevisionProposal({ noteId, title = '', source = '', version
   const body = clean.slice(fm.bodyFrom);
   let proposedBody = body;
   let summary = '';
+  const calloutHeader = String(skillDirective?.calloutHeadingHint || '').trim() || '[!NOTE] 要点提炼';
+  const checklistHeading = String(skillDirective?.checklistHeadingHint || '').trim() || '下一步行动';
 
   if (mode === 'summary-callout') {
     const firstLines = body.split(/\r?\n/).map(line => line.trim()).filter(line => line && !line.startsWith('#') && !line.startsWith('>')).slice(0, 2);
     const digestLine = firstLines.join(' ').slice(0, 140) || (instruction.trim() || '本篇核心要点整理。');
-    const callout = `> [!NOTE] 要点提炼${newline}> ${digestLine}${newline}${newline}`;
-    if (!body.includes('[!NOTE] 要点提炼')) {
+    const callout = `> ${calloutHeader}${newline}> ${digestLine}${newline}${newline}`;
+    if (!body.includes(calloutHeader)) {
       const headingMatch = /^(\s*#\s+[^\r\n]+\r?\n(?:\r?\n)?)/.exec(body);
       proposedBody = headingMatch
         ? body.slice(0, headingMatch[1].length) + callout + body.slice(headingMatch[1].length)
         : callout + body;
     }
-    summary = '在正文顶部插入受控 [!NOTE] 要点提炼提示块';
+    summary = `在正文顶部插入受控 ${calloutHeader} 提示块`;
   } else if (mode === 'action-checklist') {
     const taskLine = `- [ ] 跟进：${(instruction.trim() || title || '复核本篇核心事项').replace(/[\r\n]/g, ' ')}`;
-    proposedBody = body.replace(/(?:\r?\n)+$/, '') + newline + newline + '## 下一步行动' + newline + newline + taskLine + newline;
-    summary = '在文末追加「下一步行动」待办清单章节';
+    proposedBody = body.replace(/(?:\r?\n)+$/, '') + newline + newline + `## ${checklistHeading}` + newline + newline + taskLine + newline;
+    summary = `在文末追加「${checklistHeading}」待办清单章节`;
   } else {
     throw new Error('不支持的修订模式');
   }
@@ -541,6 +670,42 @@ export function checkManuscriptConsistency(notes, { scope = { kind: 'vault' }, v
       });
     }
   }
+
+  // KIWI-480..490 / ALGO-009 + ALGO-011: Natural-language cross-note contradiction scan + controlled resolution plans
+  const nlContradictions = scanKiwiCrossNoteContradictions(scoped, { maxFindings: 8 });
+  for (const cf of nlContradictions) {
+    const bracketKey = `${cf.subject}::${cf.attribute}`;
+    if (entityAttributes.has(bracketKey)) continue; // Avoid duplicating explicit 【实体·属性】 findings
+    const stemA = String(cf.noteAPath || cf.noteACleanTitle || '').replace(/\.(md|markdown)$/i, '');
+    const stemB = String(cf.noteBPath || cf.noteBCleanTitle || '').replace(/\.(md|markdown)$/i, '');
+    const srcNoteA = scoped.find(n => n.id === cf.noteAId || String(n.relativePath || '').toLocaleLowerCase() === String(cf.noteAPath || '').toLocaleLowerCase());
+    const srcNoteB = scoped.find(n => n.id === cf.noteBId || String(n.relativePath || '').toLocaleLowerCase() === String(cf.noteBPath || '').toLocaleLowerCase());
+    const existingArb = scoped.find(n => String(n.relativePath || '').replaceAll('\\', '/').toLocaleLowerCase() === String(cf.targetPath || '').toLocaleLowerCase());
+    const resolutionBundle = buildKiwiArbitrationResolutionBundle(cf, {
+      noteA: srcNoteA || null,
+      noteB: srcNoteB || null,
+      existingArbitrationSource: existingArb?.source || '',
+      existingArbitrationId: existingArb?.id || '',
+    });
+    findings.push({
+      kind: cf.contradictionKind,
+      severity: 'warning',
+      title: `${cf.kindLabel}：${cf.subject} 的「${cf.attribute}」跨篇不一致`,
+      detail: `${cf.summary}（可生成待审裁决备忘 \`${cf.targetPath}\`，或经受控 Diff 确认直接闭环回写）`,
+      citations: [`[[${stemA}]]`, `[[${stemB}]]`],
+      arbitration: {
+        targetPath: cf.targetPath,
+        folder: cf.folder || 'wiki/arbitrations',
+        cleanName: cf.cleanName,
+        conflict: cf,
+        markdown: synthesizeKiwiContradictionArbitrationMarkdown(cf, { existingSource: existingArb?.source || '' }),
+        resolutionBundle,
+      },
+    });
+  }
+
+  // Prioritize genuine warning-severity conflicts ahead of informational unresolved-link hints
+  findings.sort((a, b) => (a.severity === 'warning' ? 0 : 1) - (b.severity === 'warning' ? 0 : 1));
 
   return {
     checkedScope: scope.kind || 'vault',
@@ -736,5 +901,223 @@ export function buildCrossChapterEntityTimelineMatrix(notes = [], {
     entities,
     timelineEntries,
     markdown,
+  };
+}
+
+export function parseAiStreamLine(rawLine = '', provider = 'openai-compatible') {
+  const trimmed = String(rawLine || '').replace(/\r$/, '').trim();
+  if (!trimmed || trimmed.startsWith(':') || /^(?:event|id|retry)\s*:/i.test(trimmed)) {
+    return { done: false, delta: '', model: '', recognized: false };
+  }
+  if (/^data\s*:/i.test(trimmed)) {
+    const payload = trimmed.replace(/^data\s*:\s*/i, '').trim();
+    if (!payload) return { done: false, delta: '', model: '', recognized: true };
+    if (payload === '[DONE]') return { done: true, delta: '', model: '', recognized: true };
+    try {
+      const obj = JSON.parse(payload);
+      const choice = Array.isArray(obj?.choices) ? obj.choices[0] : null;
+      const delta = String(
+        choice?.delta?.content
+          ?? choice?.message?.content
+          ?? choice?.text
+          ?? obj?.delta?.text
+          ?? obj?.message?.content
+          ?? obj?.response
+          ?? obj?.answer
+          ?? '',
+      );
+      return {
+        done: Boolean(obj?.done === true),
+        delta,
+        model: typeof obj?.model === 'string' ? obj.model : '',
+        recognized: true,
+      };
+    } catch {
+      return { done: false, delta: '', model: '', recognized: false };
+    }
+  }
+  if (trimmed.startsWith('{') && trimmed.endsWith('}')) {
+    try {
+      const obj = JSON.parse(trimmed);
+      const choice = Array.isArray(obj?.choices) ? obj.choices[0] : null;
+      const isPlainCompletion = Boolean(choice?.message || typeof obj?.answer === 'string');
+      const delta = String(
+        choice?.delta?.content
+          ?? choice?.message?.content
+          ?? obj?.message?.content
+          ?? obj?.response
+          ?? obj?.answer
+          ?? '',
+      );
+      return {
+        done: Boolean(obj?.done === true),
+        delta,
+        model: typeof obj?.model === 'string' ? obj.model : '',
+        recognized: true,
+        plainCompletion: isPlainCompletion && provider !== 'ollama',
+      };
+    } catch {
+      return { done: false, delta: '', model: '', recognized: false };
+    }
+  }
+  return { done: false, delta: '', model: '', recognized: false };
+}
+
+function createAbortError(message = '已取消流式模型生成') {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+export async function consumeAiStreamResponse(response, {
+  provider = 'openai-compatible',
+  fallbackModel = '',
+  onDelta = null,
+  signal = null,
+  nowFn = () => performance.now(),
+} = {}) {
+  if (signal?.aborted) throw createAbortError();
+  const t0 = nowFn();
+  const contentType = String(response?.headers?.get?.('content-type') || '').toLowerCase();
+  const isExplicitPlainJson = contentType.includes('application/json')
+    && !contentType.includes('ndjson')
+    && !contentType.includes('event-stream');
+
+  if (isExplicitPlainJson || !response?.body || typeof response.body.getReader !== 'function') {
+    const data = await response.json();
+    if (signal?.aborted) throw createAbortError();
+    const answer = String(
+      data?.answer
+        ?? data?.choices?.[0]?.message?.content
+        ?? data?.message?.content
+        ?? data?.response
+        ?? '',
+    );
+    const latencyMs = Math.max(0, Math.round(nowFn() - t0));
+    const ttftMs = typeof data?.ttftMs === 'number' ? data.ttftMs : latencyMs;
+    const chunkCount = answer ? 1 : 0;
+    if (answer && typeof onDelta === 'function') {
+      onDelta({ delta: answer, text: answer, chunkCount, ttftMs });
+    }
+    return {
+      answer,
+      model: data?.model || fallbackModel,
+      provider: data?.provider || provider,
+      streamed: Boolean(data?.streamed),
+      chunkCount: data?.chunkCount ?? chunkCount,
+      ttftMs,
+      latencyMs: data?.latencyMs ?? latencyMs,
+    };
+  }
+
+  const reader = response.body.getReader();
+  const decoder = new TextDecoder('utf-8');
+  let buffer = '';
+  let rawTranscript = '';
+  let accumulated = '';
+  let chunkCount = 0;
+  let ttftMs = null;
+  let detectedModel = fallbackModel;
+  let recognizedStreamFrame = false;
+  let streamFinished = false;
+
+  const abortListener = () => {
+    try { void reader.cancel(); } catch {}
+  };
+  if (signal && typeof signal.addEventListener === 'function') {
+    signal.addEventListener('abort', abortListener, { once: true });
+  }
+
+  const handleLine = line => {
+    const parsed = parseAiStreamLine(line, provider);
+    if (!parsed.recognized) return;
+    if (!parsed.plainCompletion) recognizedStreamFrame = true;
+    if (parsed.model) detectedModel = parsed.model;
+    if (parsed.delta) {
+      accumulated += parsed.delta;
+      chunkCount += 1;
+      if (ttftMs === null) {
+        ttftMs = Math.max(0, Math.round(nowFn() - t0));
+      }
+      if (typeof onDelta === 'function') {
+        onDelta({
+          delta: parsed.delta,
+          text: accumulated,
+          chunkCount,
+          ttftMs,
+        });
+      }
+    }
+    if (parsed.done) streamFinished = true;
+  };
+
+  try {
+    while (!streamFinished) {
+      if (signal?.aborted) throw createAbortError();
+      const { value, done } = await reader.read();
+      if (signal?.aborted) throw createAbortError();
+      if (done) break;
+      const decoded = decoder.decode(value, { stream: true });
+      rawTranscript += decoded;
+      buffer += decoded;
+      let newlineIdx = buffer.indexOf('\n');
+      while (newlineIdx >= 0) {
+        const line = buffer.slice(0, newlineIdx);
+        buffer = buffer.slice(newlineIdx + 1);
+        handleLine(line);
+        if (streamFinished) break;
+        newlineIdx = buffer.indexOf('\n');
+      }
+    }
+    const tail = decoder.decode();
+    if (tail) {
+      rawTranscript += tail;
+      buffer += tail;
+    }
+    if (!streamFinished && buffer.trim()) {
+      handleLine(buffer);
+    }
+  } finally {
+    if (signal && typeof signal.removeEventListener === 'function') {
+      signal.removeEventListener('abort', abortListener);
+    }
+    try { reader.releaseLock(); } catch {}
+  }
+
+  if (!recognizedStreamFrame && !accumulated && rawTranscript.trim().startsWith('{')) {
+    try {
+      const fallbackObj = JSON.parse(rawTranscript.trim());
+      const fallbackAns = String(
+        fallbackObj?.answer
+          ?? fallbackObj?.choices?.[0]?.message?.content
+          ?? fallbackObj?.message?.content
+          ?? fallbackObj?.response
+          ?? '',
+      );
+      const latencyMs = Math.max(0, Math.round(nowFn() - t0));
+      if (fallbackAns && typeof onDelta === 'function') {
+        onDelta({ delta: fallbackAns, text: fallbackAns, chunkCount: 1, ttftMs: latencyMs });
+      }
+      return {
+        answer: fallbackAns,
+        model: fallbackObj?.model || detectedModel || fallbackModel,
+        provider,
+        streamed: false,
+        chunkCount: fallbackAns ? 1 : 0,
+        ttftMs: latencyMs,
+        latencyMs,
+      };
+    } catch {}
+  }
+
+  const latencyMs = Math.max(0, Math.round(nowFn() - t0));
+  return {
+    answer: accumulated,
+    model: detectedModel || fallbackModel,
+    provider,
+    streamed: recognizedStreamFrame,
+    chunkCount,
+    ttftMs: ttftMs ?? latencyMs,
+    latencyMs,
   };
 }
